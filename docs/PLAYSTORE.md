@@ -59,7 +59,7 @@ Sugestões de texto alternativo para as capturas do kit
 | Criação de conta | O app não cria conta com o desenvolvedor. A senha opcional protege a instância escolhida. |
 | Público-alvo | Sugestão de lançamento: adultos (18+). Confirme a faixa de público que você pretende alcançar. |
 | Classificação indicativa | Responda ao questionário IARC. Informe a geração opcional de texto por IA quando perguntado. O app não tem feed público de usuários nem conversas entre usuários. |
-| Política de privacidade | Hospede [a página HTML pronta](../frontend/public/privacy.html) em uma URL pública e cole a URL publicada. A mesma página está no app em **Configurações → Principais → Política de privacidade**. |
+| Política de privacidade | Cole o [endereço público da política](https://marcosviniicius.github.io/HiAnoter/) após a [publicação no GitHub Pages](privacy-policy.md). A mesma página está no app em **Configurações → Principais → Política de privacidade**. |
 
 ### Serviço em primeiro plano — microfone
 
