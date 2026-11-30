@@ -8,24 +8,14 @@ import {
   Zap,
 } from "lucide-react";
 import { Select } from "./ui/select";
+import { FieldHelp } from "./ui/field-help";
 import { languageOptions } from "@/lib/languages";
 import { useHealth } from "@/hooks/queries";
 import { cn } from "@/lib/utils";
-
-const TRANSCRIPTION_PROVIDERS = [
-  {
-    value: "local",
-    label: "Whisper Local (Offline / No seu Computador)",
-    badge: "100% Privado",
-    description: "Execução direta na sua GPU ou CPU. Sem custos de API e com máxima privacidade.",
-  },
-  {
-    value: "openrouter",
-    label: "Nuvem (OpenRouter Audio API)",
-    badge: "Sem Carga no PC",
-    description: "Processamento de áudio ultra-rápido na nuvem via OpenRouter (whisper-large-v3-turbo).",
-  },
-];
+import { isNativeApp } from "@/lib/native";
+import { TRANSCRIPTION_PROVIDERS } from "@/lib/transcription";
+import type { SettingsResponse } from "@/types";
+import { CloudTranscriptionSettings } from "./CloudTranscriptionSettings";
 
 const LOCAL_WHISPER_MODELS = [
   {
@@ -129,11 +119,13 @@ const SPEED_PRESET_OPTIONS = [
 export function TranscriptionConfigCard({
   values,
   onChange,
+  settings,
 }: {
   values: Record<string, string>;
   onChange: (key: string, value: string) => void;
+  settings?: SettingsResponse;
 }) {
-  const currentProvider = values["transcription_provider"] || "local";
+  const currentProvider = values["transcription_provider"] || "openrouter";
   const currentModel = values["whisper_model"] || "large-v3";
   const currentLanguage = values["whisper_language"] || "";
   const currentDevice = values["whisper_device"] || "auto";
@@ -151,7 +143,7 @@ export function TranscriptionConfigCard({
         value: "",
         label: "Detecção Automática (Auto-detect)",
         badge: "Auto",
-        description: "O Whisper detectará automaticamente o idioma falado.",
+        description: "O modelo detectará automaticamente o idioma falado.",
       },
       ...languageOptions.map((lang) => ({
         value: lang.value,
@@ -172,24 +164,26 @@ export function TranscriptionConfigCard({
           <h3 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
             <span>Motor de Reconhecimento de Voz & Transcrição</span>
             <span className="rounded bg-accent/15 px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-accent">
-              Whisper
+              Áudio
             </span>
           </h3>
           <p className="text-[11px] text-ink-soft">
-            Aceleração em GPU/CPU para transcrever reuniões, áudios e gravações com alta precisão.
+            Escolha o provedor e o modelo para transcrever arquivos e gravações.
           </p>
         </div>
       </div>
 
       {/* 1. Provedor de Transcrição */}
       <div className="space-y-1.5">
-        <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+        <label htmlFor="transcription-provider" className="text-xs font-bold uppercase tracking-wider text-ink-soft">
           1. Provedor de Transcrição:
         </label>
+        <FieldHelp k="transcription_provider" />
         <Select
+          id="transcription-provider"
           value={currentProvider}
           onChange={(val) => onChange("transcription_provider", val)}
-          options={TRANSCRIPTION_PROVIDERS}
+          options={[...TRANSCRIPTION_PROVIDERS]}
         />
       </div>
 
@@ -200,8 +194,9 @@ export function TranscriptionConfigCard({
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
               2. Modelo Whisper Local (Offline):
             </label>
+            <FieldHelp k="whisper_model" />
             <span className="text-[10px] text-accent font-semibold">
-              Padrão: large-v3
+              {isNativeApp() ? "Padrão no app: small" : "Padrão: large-v3"}
             </span>
           </div>
           <Select
@@ -209,20 +204,17 @@ export function TranscriptionConfigCard({
             onChange={(val) => onChange("whisper_model", val)}
             options={LOCAL_WHISPER_MODELS}
           />
+          {isNativeApp() && (
+            <p className="text-[10px] leading-relaxed text-ink-faint">
+              No app Android o modelo é baixado uma única vez para o próprio aparelho e fica
+              disponível offline: tiny ≈ 75 MB · base ≈ 142 MB · small ≈ 466 MB · medium ≈ 1,5 GB ·
+              large-v3-turbo ≈ 1,6 GB · large-v3 ≈ 3,1 GB. O download mostra progresso na
+              transcrição.
+            </p>
+          )}
         </div>
       ) : (
-        <div className="space-y-1.5 animate-fade-in">
-          <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-            2. Modelo de Áudio na Nuvem (OpenRouter):
-          </label>
-          <input
-            type="text"
-            value={values["openrouter_whisper_model"] || "openai/whisper-large-v3-turbo"}
-            onChange={(e) => onChange("openrouter_whisper_model", e.target.value)}
-            placeholder="openai/whisper-large-v3-turbo"
-            className="w-full rounded-xl border border-line bg-surface2 px-3.5 py-2.5 text-xs font-mono text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
-          />
-        </div>
+        <CloudTranscriptionSettings values={values} onChange={onChange} settings={settings} />
       )}
 
       {/* 3. Idioma de Transcrição */}
@@ -231,6 +223,7 @@ export function TranscriptionConfigCard({
           <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
             <Globe2 className="h-3.5 w-3.5 text-accent" />
             <span>3. Idioma Principal do Áudio:</span>
+            <FieldHelp k="whisper_language" />
           </label>
           <span className="text-[10px] text-ink-faint">Pesquisa em tempo real</span>
         </div>
@@ -244,7 +237,7 @@ export function TranscriptionConfigCard({
       </div>
 
       {/* 4. Aceleração de Hardware & Desempenho (Colapsável) */}
-      <div className="pt-2 border-t border-line/60">
+      {currentProvider === "local" && <div className="pt-2 border-t border-line/60">
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
@@ -288,6 +281,7 @@ export function TranscriptionConfigCard({
               <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
                 <Zap className="h-3.5 w-3.5 text-accent" />
                 <span>Dispositivo de Aceleração:</span>
+                <FieldHelp k="whisper_device" />
               </label>
               <Select
                 value={currentDevice}
@@ -301,6 +295,7 @@ export function TranscriptionConfigCard({
               <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
                 <Sliders className="h-3.5 w-3.5 text-accent" />
                 <span>Preset de Velocidade & Fidelidade:</span>
+                <FieldHelp k="whisper_mode" />
               </label>
               <Select
                 value={currentSpeedMode}
@@ -313,7 +308,7 @@ export function TranscriptionConfigCard({
             {currentSpeedMode === "custom" && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-line">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">Beam Size (1..5):</label>
+                  <label className="text-[10px] font-semibold text-ink-soft">Beam Size (1..5): <FieldHelp k="whisper_beam_size" /></label>
                   <input
                     type="number"
                     min={1}
@@ -324,7 +319,7 @@ export function TranscriptionConfigCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">Threads CPU (0=Auto):</label>
+                  <label className="text-[10px] font-semibold text-ink-soft">Threads CPU (0=Auto): <FieldHelp k="whisper_cpu_threads" /></label>
                   <input
                     type="number"
                     min={0}
@@ -335,7 +330,7 @@ export function TranscriptionConfigCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">Multi-pass Fallback:</label>
+                  <label className="text-[10px] font-semibold text-ink-soft">Multi-pass Fallback: <FieldHelp k="whisper_temperature_fallback" /></label>
                   <Select
                     value={values["whisper_temperature_fallback"] === "true" || values["whisper_temperature_fallback"] === "1" ? "true" : "false"}
                     onChange={(val) => onChange("whisper_temperature_fallback", val)}
@@ -349,7 +344,7 @@ export function TranscriptionConfigCard({
             )}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

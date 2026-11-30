@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo } from "react";
 import {
   Download,
   RotateCcw,
@@ -7,248 +7,37 @@ import {
   Move,
 } from "lucide-react";
 import { Button } from "../ui/button";
+import { useCanvasViewport } from "@/hooks/useCanvasViewport";
 import type { MindmapNode } from "@/types";
-
-const DEFAULT_COLORS = [
-  "#f97316", // Laranja vibrante
-  "#10b981", // Verde esmeralda
-  "#3b82f6", // Azul royal
-  "#ef4444", // Vermelho coral
-  "#8b5cf6", // Roxo púrpura
-  "#f59e0b", // Âmbar
-  "#06b6d4", // Ciano
-  "#ec4899", // Rosa choque
-  "#14b8a6", // Teal
-  "#6366f1", // Índigo
-];
+import { layoutMindmap, mindmapBounds } from "@/lib/mindmap";
 
 export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
   data,
   title,
   icon = "🧠",
+  fullscreen = false,
 }: {
   data: MindmapNode;
   title?: string;
   icon?: string;
+  fullscreen?: boolean;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
-
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [isPanningState, setIsPanningState] = useState(false);
-
-  const panRef = useRef({ x: 0, y: 0 });
-  const zoomRef = useRef(1);
-  const isPanningRef = useRef(false);
-  const startPanPosRef = useRef({ mouseX: 0, mouseY: 0, panX: 0, panY: 0 });
-
-  const CANVAS_WIDTH = 2400;
-  const CANVAS_HEIGHT = 1800;
-  const HALF_W = CANVAS_WIDTH / 2;
-  const HALF_H = CANVAS_HEIGHT / 2;
-
-  useEffect(() => {
-    panRef.current = pan;
-  }, [pan]);
-
-  useEffect(() => {
-    zoomRef.current = zoom;
-  }, [zoom]);
-
-  // Non-passive wheel handler: scroll simples = zoom centrado no cursor
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // Scroll simples com a roda do mouse faz Zoom centrado no cursor
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const currentZoom = zoomRef.current;
-      const newZoom = Math.min(2.8, Math.max(0.3, Number((currentZoom * factor).toFixed(3))));
-
-      const rect = container.getBoundingClientRect();
-      const cx = e.clientX - rect.left - rect.width / 2;
-      const cy = e.clientY - rect.top - rect.height / 2;
-
-      const currentPan = panRef.current;
-      // Reposiciona o pan pra manter o ponto sob o cursor perfeitamente fixo
-      const newPan = {
-        x: cx - (cx - currentPan.x) * (newZoom / currentZoom),
-        y: cy - (cy - currentPan.y) * (newZoom / currentZoom),
-      };
-
-      zoomRef.current = newZoom;
-      panRef.current = newPan;
-      setZoom(newZoom);
-      setPan(newPan);
-
-      if (svgRef.current) {
-        svgRef.current.style.transform = `translate(${Math.round(newPan.x)}px, ${Math.round(newPan.y)}px) scale(${newZoom})`;
-      }
-    };
-
-    container.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      container.removeEventListener("wheel", onWheel);
-    };
-  }, []);
-
-  // Pointer Drag Handlers with PointerCapture & Direct DOM transform
-  const handlePointerDown = (e: React.PointerEvent) => {
-    e.preventDefault();
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {}
-    isPanningRef.current = true;
-    setIsPanningState(true);
-    startPanPosRef.current = {
-      mouseX: e.clientX,
-      mouseY: e.clientY,
-      panX: panRef.current.x,
-      panY: panRef.current.y,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!isPanningRef.current) return;
-    const dx = e.clientX - startPanPosRef.current.mouseX;
-    const dy = e.clientY - startPanPosRef.current.mouseY;
-    const newPan = {
-      x: startPanPosRef.current.panX + dx,
-      y: startPanPosRef.current.panY + dy,
-    };
-    panRef.current = newPan;
-
-    // Mutate DOM transform directly avoiding GPU bitmap blur (uses 2D translate with rounded pixels)
-    if (svgRef.current) {
-      svgRef.current.style.transform = `translate(${Math.round(newPan.x)}px, ${Math.round(newPan.y)}px) scale(${zoomRef.current})`;
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent) => {
-    if (isPanningRef.current) {
-      try {
-        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch {}
-      isPanningRef.current = false;
-      setIsPanningState(false);
-      // Sync state once on gesture finish
-      setPan(panRef.current);
-    }
-  };
-
-  // Dynamic tree layout that calculates true bounding height for each branch
   const layout = useMemo(() => {
-    if (!data) return { nodes: [], connections: [] };
-
-    const nodes: any[] = [];
-    const connections: any[] = [];
-
-    const mainBranches = data.subbranches || [];
-    const totalMain = mainBranches.length;
-
-    const rootX = -500;
-    const rootY = 0;
-
-    nodes.push({
-      id: "root",
-      x: rootX,
-      y: rootY,
-      node: data,
-      color: "#0f766e",
-      level: 0,
-    });
-
-    if (totalMain === 0) return { nodes, connections };
-
-    const SUB_NODE_HEIGHT = 44;
-    const SUB_SPACING_Y = 56;
-    const MIN_BRANCH_GAP = 28;
-
-    // Calculate vertical height required for each branch based on its leaf nodes
-    const branchHeights = mainBranches.map((branch) => {
-      const subs = branch.subbranches || [];
-      if (subs.length === 0) return 90;
-      return Math.max(90, (subs.length - 1) * SUB_SPACING_Y + SUB_NODE_HEIGHT + 24);
-    });
-
-    const totalHeight = branchHeights.reduce((acc, h) => acc + h + MIN_BRANCH_GAP, -MIN_BRANCH_GAP);
-    let currentY = rootY - totalHeight / 2;
-
-    mainBranches.forEach((branch, bIdx) => {
-      const bHeight = branchHeights[bIdx];
-      const branchY = currentY + bHeight / 2;
-      currentY += bHeight + MIN_BRANCH_GAP;
-
-      const branchX = rootX + 370;
-      const branchColor = branch.color || DEFAULT_COLORS[bIdx % DEFAULT_COLORS.length];
-      const branchId = `branch-${bIdx}`;
-
-      nodes.push({
-        id: branchId,
-        x: branchX,
-        y: branchY,
-        node: branch,
-        color: branchColor,
-        order: branch.order ?? bIdx + 1,
-        level: 1,
-      });
-
-      connections.push({
-        from: { x: rootX + 135, y: rootY },
-        to: { x: branchX - 115, y: branchY },
-        color: branchColor,
-        level: 1,
-      });
-
-      const subs = branch.subbranches || [];
-      if (subs.length > 0) {
-        const subTotalH = (subs.length - 1) * SUB_SPACING_Y;
-        const subStartY = branchY - subTotalH / 2;
-
-        subs.forEach((sub, sIdx) => {
-          const subX = branchX + 330;
-          const subY = subStartY + sIdx * SUB_SPACING_Y;
-          const subId = `sub-${bIdx}-${sIdx}`;
-
-          nodes.push({
-            id: subId,
-            x: subX,
-            y: subY,
-            node: sub,
-            color: sub.color || branchColor,
-            level: 2,
-          });
-
-          connections.push({
-            from: { x: branchX + 115, y: branchY },
-            to: { x: subX - 90, y: subY },
-            color: sub.color || branchColor,
-            level: 2,
-          });
-        });
-      }
-    });
-
+    const nodes = layoutMindmap(data);
+    const connections = nodes.filter((node) => node.parentPos).map((node) => ({
+      from: { x: node.parentPos!.x + (node.level === 1 ? 135 : node.level === 2 ? 115 : 90), y: node.parentPos!.y },
+      to: { x: node.x - (node.level === 1 ? 115 : 90), y: node.y },
+      color: node.color, level: node.level,
+    }));
     return { nodes, connections };
   }, [data]);
+  const bounds = useMemo(() => mindmapBounds(layout.nodes), [layout]);
+  const CANVAS_WIDTH = bounds.width;
+  const CANVAS_HEIGHT = bounds.height;
 
-  const handleZoom = (delta: number) => {
-    setZoom((prev) => {
-      const newZoom = Math.min(2.5, Math.max(0.35, Number((prev + delta).toFixed(2))));
-      zoomRef.current = newZoom;
-      return newZoom;
-    });
-  };
-
-  const handleResetView = () => {
-    setZoom(1);
-    zoomRef.current = 1;
-    setPan({ x: 0, y: 0 });
-    panRef.current = { x: 0, y: 0 };
-  };
+  const surfaceWidth = Math.max(640, CANVAS_WIDTH * 0.9);
+  const surfaceHeight = Math.max(480, CANVAS_HEIGHT * 0.9);
+  const { containerRef, svgRef, zoomLabelRef, fitView, zoomBy } = useCanvasViewport(surfaceWidth, surfaceHeight, fullscreen);
 
   const handleExportPNG = () => {
     if (!svgRef.current) return;
@@ -268,11 +57,11 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
       const image = new Image();
       image.onload = () => {
         const canvas = document.createElement("canvas");
-        const scale = 3; // Ultra alta resolução 3x
+        const scale = Math.min(2, 4096 / Math.max(CANVAS_WIDTH, CANVAS_HEIGHT)); // Exporta sem alocar centenas de MB; alta resolução 3x
         canvas.width = CANVAS_WIDTH * scale;
         canvas.height = CANVAS_HEIGHT * scale;
         const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        if (!ctx) { URL.revokeObjectURL(blobURL); return; }
 
         ctx.fillStyle = "#faf9f6";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -287,6 +76,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
         document.body.removeChild(downloadLink);
         URL.revokeObjectURL(blobURL);
       };
+      image.onerror = () => URL.revokeObjectURL(blobURL);
       image.src = blobURL;
     } catch (err) {
       console.error("Erro ao exportar PNG:", err);
@@ -294,24 +84,22 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
   };
 
   return (
-    <div className="relative flex flex-col w-full h-full min-h-[480px] sm:min-h-[620px] max-h-[820px] rounded-2xl sm:rounded-3xl border border-line bg-paper overflow-hidden select-none shadow-soft">
+    <div className={`relative flex flex-col w-full rounded-2xl sm:rounded-3xl border border-line bg-paper overflow-hidden select-none shadow-soft ${fullscreen ? "h-full min-h-0" : "h-[460px] sm:h-[580px] min-h-[280px] max-h-[75dvh]"}`}>
       {/* Controls */}
       <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex items-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
         <div className="flex items-center gap-0.5 sm:gap-1 font-mono text-xs text-ink-soft">
           <button
             type="button"
-            onClick={() => handleZoom(-0.15)}
+            onClick={() => zoomBy(1 / 1.2)}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
             title="Diminuir Zoom"
           >
             <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
-          <span className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs">
-            {Math.round(zoom * 100)}%
-          </span>
+          <output ref={zoomLabelRef} aria-label="Nível de zoom" className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs">100%</output>
           <button
             type="button"
-            onClick={() => handleZoom(0.15)}
+            onClick={() => zoomBy(1.2)}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
             title="Aumentar Zoom"
           >
@@ -319,9 +107,9 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
           </button>
           <button
             type="button"
-            onClick={handleResetView}
+            onClick={fitView}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
-            title="Resetar Zoom"
+            title="Ajustar mapa à tela"
           >
             <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
@@ -343,32 +131,31 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
 
       <div className="absolute bottom-2.5 left-2.5 sm:bottom-4 sm:left-4 z-20 flex items-center gap-1.5 rounded-lg sm:rounded-xl bg-surface/90 backdrop-blur-xs border border-line/60 px-2.5 py-1 text-[10px] sm:text-[11px] text-ink-faint shadow-xs pointer-events-none">
         <Move className="h-3 w-3 text-accent shrink-0" />
-        <span className="hidden xs:inline">Arraste para navegar · Scroll para Zoom</span>
-        <span className="xs:hidden">Arraste para mover</span>
+        <span className="hidden sm:inline">Arraste para mover · Role para ampliar</span>
+        <span className="sm:hidden">{fullscreen ? "Arraste para mover · Pinça para ampliar" : "Use dois dedos para mover e ampliar"}</span>
       </div>
 
       {/* Interactive Drag Canvas */}
       <div
         ref={containerRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onDragStart={(e) => e.preventDefault()}
-        className={`w-full h-full min-h-[480px] sm:min-h-[620px] overflow-hidden touch-none select-none ${
-          isPanningState ? "cursor-grabbing" : "cursor-grab"
-        }`}
+        role="region"
+        aria-label="Árvore interativa"
+        tabIndex={0}
+        style={{ touchAction: fullscreen ? "none" : "auto" }}
+        className="w-full h-full min-h-0 overflow-hidden select-none cursor-grab data-[interacting=true]:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
         <svg
           ref={svgRef}
           width="100%"
           height="100%"
-          viewBox={`${-HALF_W} ${-HALF_H} ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`}
+          viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}
           shapeRendering="geometricPrecision"
           textRendering="optimizeLegibility"
           style={{
-            transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${zoom})`,
-            transformOrigin: "center center",
+            width: surfaceWidth,
+            height: surfaceHeight,
+            maxWidth: "none",
+            transformOrigin: "0 0",
             userSelect: "none",
           }}
           className="overflow-visible w-full h-full pointer-events-none"
@@ -397,7 +184,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
             {layout.nodes.map((n) => {
               if (n.level === 0) {
                 return (
-                  <g key={n.id} transform={`translate(${n.x}, ${n.y})`}>
+                  <g key={n.id} transform={`translate(${n.x}, ${n.y})`}><title>{n.node.name}</title>
                     <rect
                       x="-135"
                       y="-42"
@@ -437,7 +224,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
 
               if (n.level === 1) {
                 return (
-                  <g key={n.id} transform={`translate(${n.x}, ${n.y})`}>
+                  <g key={n.id} transform={`translate(${n.x}, ${n.y})`}><title>{n.node.name}</title>
                     <rect
                       x="-115"
                       y="-32"
@@ -481,7 +268,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
               }
 
               return (
-                <g key={n.id} transform={`translate(${n.x}, ${n.y})`}>
+                <g key={n.id} transform={`translate(${n.x}, ${n.y})`}><title>{n.node.name}</title>
                   <rect
                     x="-90"
                     y="-22"

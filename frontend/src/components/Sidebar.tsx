@@ -1,6 +1,16 @@
 import { useMemo, useState } from "react";
-import { Check, Search, Settings as SettingsIcon, Trash2, X } from "lucide-react";
-import { useRecordings, useDeleteRecordings, useDeleteAllRecordings, useHealth } from "@/hooks/queries";
+import { Check, Loader2, Search, Settings as SettingsIcon, Trash2, X } from "lucide-react";
+import {
+  RECORDINGS_PAGE_SIZE,
+  useRecordings,
+  useRecordingSearch,
+  useLoadMoreRecordings,
+  useDeleteRecordings,
+  useDeleteAllRecordings,
+  useHealth,
+} from "@/hooks/queries";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useConfirm } from "./ui/confirm-dialog";
 import { StatusBadge } from "./StatusBadge";
 import { Logomark } from "./Logo";
 import { Skeleton } from "./ui/skeleton";
@@ -26,16 +36,25 @@ export function Sidebar({
   className?: string;
 }) {
   const health = useHealth();
-  const { data: recordings, isLoading, isFetching } = useRecordings();
+  const { data: recordings, isLoading, isFetching, isError, refetch } = useRecordings();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "COMPLETED" | "ACTIVE" | "DRAFT">("ALL");
   const [manage, setManage] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const delSelected = useDeleteRecordings();
   const delAll = useDeleteAllRecordings();
+  const loadMore = useLoadMoreRecordings();
+  const confirm = useConfirm();
+
+  const debouncedQuery = useDebouncedValue(query, 300);
+  const isSearching = debouncedQuery.trim().length >= 2;
+  const searchResults = useRecordingSearch(debouncedQuery);
+
+  // Busca server-side (título/transcrição/resumo) quando há termo; senão a lista local.
+  const sourceList = isSearching ? (searchResults.data ?? []) : (recordings ?? []);
 
   const filtered = useMemo(() => {
-    let list = recordings ?? [];
+    let list = sourceList;
 
     if (statusFilter === "COMPLETED") {
       list = list.filter((r) => r.status === "COMPLETED");
@@ -45,15 +64,12 @@ export function Sidebar({
       list = list.filter((r) => r.status === "DRAFT");
     }
 
-    if (!query.trim()) return list;
-    const q = query.trim().toLowerCase();
-    return list.filter(
-      (r) =>
-        r.title.toLowerCase().includes(q) ||
-        r.original_filename.toLowerCase().includes(q) ||
-        (r.summary_preview && r.summary_preview.toLowerCase().includes(q)),
-    );
-  }, [recordings, query, statusFilter]);
+    // A busca do servidor também considera a transcrição completa.
+    return list;
+  }, [sourceList, query, statusFilter, isSearching]);
+
+  const canLoadMore = !isSearching && (recordings?.length ?? 0) >= RECORDINGS_PAGE_SIZE;
+  const listBusy = isSearching ? searchResults.isFetching : isFetching;
 
   const totalCount = recordings?.length ?? 0;
   const activeCount = (recordings ?? []).filter((r) => isActive(r.status)).length;
@@ -80,10 +96,16 @@ export function Sidebar({
 
   const checkedList = (recordings ?? []).filter((r) => checked.has(r.id)).map((r) => r.id);
 
-  const removeChecked = () => {
+  const removeChecked = async () => {
     const ids = checkedList;
     if (!ids.length) return;
-    if (!window.confirm(`Excluir ${ids.length} gravação(ões)? Apaga o áudio e a transcrição (sem volta).`)) return;
+    const ok = await confirm({
+      title: `Excluir ${ids.length} gravação(ões)?`,
+      description: "Apaga o áudio e a transcrição. Esta ação não pode ser desfeita.",
+      tone: "danger",
+      confirmLabel: "Excluir",
+    });
+    if (!ok) return;
     delSelected.mutate(ids, {
       onSuccess: () => {
         setChecked(new Set());
@@ -93,10 +115,17 @@ export function Sidebar({
     });
   };
 
-  const removeAll = () => {
+  const removeAll = async () => {
     const all = recordings ?? [];
     if (!all.length) return;
-    if (!window.confirm(`Excluir TODAS (${all.length}) gravações? Apaga áudio e transcrição (sem volta).`)) return;
+    const ok = await confirm({
+      title: `Excluir TODAS as ${all.length} gravações?`,
+      description: "Apaga áudio e transcrição de tudo. Esta ação não pode ser desfeita.",
+      tone: "danger",
+      confirmLabel: "Excluir todas",
+      requireText: "EXCLUIR",
+    });
+    if (!ok) return;
     delAll.mutate(undefined, {
       onSuccess: () => {
         setChecked(new Set());
@@ -107,7 +136,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className={cn("flex h-full w-full shrink-0 flex-col border-r border-night-line bg-night text-night-text", className)}>
+    <aside data-tour="sidebar" className={cn("flex h-full w-full shrink-0 flex-col border-r border-night-line bg-night text-night-text", className)}>
       {/* -------------------------------------------- brand */}
       <div className="flex items-center justify-between px-5 pb-4 pt-5">
         <div className="flex items-center gap-2.5">
@@ -176,15 +205,19 @@ export function Sidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar gravações…"
+            placeholder="Buscar em títulos e transcrições…"
             className="h-8 w-full bg-transparent text-[13px] text-night-text placeholder:text-night-faint focus:outline-none"
           />
+          {isSearching && searchResults.isFetching && (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-night-faint" />
+          )}
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
               className="text-night-faint hover:text-night-text p-1"
               title="Limpar busca"
+              aria-label="Limpar busca"
             >
               <X className="h-3 w-3" />
             </button>
@@ -284,15 +317,32 @@ export function Sidebar({
 
       {/* -------------------------------------------- list */}
       <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4 pt-2">
-        {isLoading &&
+        {((isLoading && !isSearching) || (listBusy && filtered.length === 0)) &&
           Array.from({ length: 5 }).map((_, i) => (
             <Skeleton key={i} className="h-[74px] rounded-xl bg-night-soft" />
           ))}
 
-        {!isLoading && filtered.length === 0 && (
+        {isError && !isLoading && !isSearching && (
+          <div className="px-4 pt-8 text-center">
+            <p className="text-[13px] text-night-faint">Falha ao carregar gravações.</p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="mt-2 rounded-lg border border-night-line px-3 py-1.5 text-xs font-semibold text-night-text hover:bg-night-soft"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
+
+        {!listBusy && filtered.length === 0 && !(isError && !isSearching) && (
           <div className="px-4 pt-8 text-center">
             <p className="text-[13px] text-night-faint">
-              {query ? "Nenhuma gravação encontrada." : "Nenhuma gravação ainda."}
+              {isSearching
+                ? `Nada encontrado para "${debouncedQuery.trim()}" (título, transcrição ou resumo).`
+                : query
+                ? "Nenhuma gravação encontrada."
+                : "Nenhuma gravação ainda."}
             </p>
           </div>
         )}
@@ -305,8 +355,36 @@ export function Sidebar({
             checkable={manage}
             checked={checked.has(rec.id)}
             onToggle={() => handleItemClick(rec.id)}
+            onDelete={() => {
+              void (async () => {
+                const ok = await confirm({
+                  title: `Excluir "${rec.title || "esta gravação"}"?`,
+                  description: "Esta ação não pode ser desfeita.",
+                  tone: "danger",
+                  confirmLabel: "Excluir",
+                });
+                if (!ok) return;
+                delSelected.mutate([rec.id], {
+                  onSuccess: () => {
+                    onDeleted?.([rec.id]);
+                  },
+                });
+              })();
+            }}
           />
         ))}
+
+        {canLoadMore && filtered.length > 0 && (
+          <button
+            type="button"
+            onClick={() => loadMore.mutate(recordings?.length ?? 0)}
+            disabled={loadMore.isPending}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-night-line bg-night-soft py-2 text-[12px] font-semibold text-night-text transition-colors hover:border-accent/50 disabled:opacity-50"
+          >
+            {loadMore.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {loadMore.isPending ? "Carregando…" : "Carregar mais"}
+          </button>
+        )}
       </div>
 
       {/* -------------------------------------------- footer */}
@@ -328,23 +406,27 @@ function RecordingRow({
   checkable,
   checked,
   onToggle,
+  onDelete,
 }: {
   rec: Recording;
   selected: boolean;
   checkable: boolean;
   checked: boolean;
   onToggle: () => void;
+  onDelete?: () => void;
 }) {
   const active = isActive(rec.status);
   return (
-    <button
-      onClick={onToggle}
-      aria-current={selected ? "true" : undefined}
-      className={cn(
-        "group relative w-full rounded-xl px-3 py-2.5 text-left transition-colors duration-200",
-        selected ? "bg-night-soft ring-1 ring-inset ring-accent/50" : "hover:bg-night-soft/60",
-      )}
-    >
+    <div className="group relative">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-current={selected ? "true" : undefined}
+        className={cn(
+          "block w-full cursor-pointer rounded-xl px-3 py-2.5 text-left transition-colors duration-200",
+          selected ? "bg-night-soft ring-1 ring-inset ring-accent/50" : "hover:bg-night-soft/60",
+        )}
+      >
       {selected && <span className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-accent" />}
 
       <div className="flex items-start justify-between gap-2">
@@ -374,7 +456,7 @@ function RecordingRow({
             <Check className="h-3 w-3" />
           </span>
         ) : (
-          <StatusBadge status={rec.status} className="shrink-0" />
+          <StatusBadge status={rec.status} className="shrink-0 mt-0.5" />
         )}
       </div>
 
@@ -403,7 +485,24 @@ function RecordingRow({
           </span>
         )}
       </div>
-    </button>
+      </button>
+
+      {!checkable && onDelete && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onDelete();
+          }}
+          className="absolute right-2 top-2 rounded-md p-1 text-night-faint opacity-0 transition-all hover:bg-danger-bg/20 hover:text-danger-fg focus-visible:opacity-100 group-hover:opacity-100 touch-tap"
+          title="Excluir gravação"
+          aria-label={`Excluir gravação ${rec.title}`}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
   );
 }
 

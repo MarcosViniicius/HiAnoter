@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import { transcriptionEngineLabel } from "@/lib/transcription";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Sparkles,
@@ -22,6 +23,7 @@ import { Button } from "./ui/button";
 import { useSummarizeRecording, useUploadDocumentsBatch, useCreateDocumentNote, useRecordingDocuments } from "@/hooks/queries";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import type { Recording, SummaryStyle } from "@/types";
 
 interface NewNoteItem {
@@ -44,6 +46,8 @@ export function ReconfigureSummaryModal({
 }) {
   const { data: liveDocs } = useRecordingDocuments(recording.id);
   const existingDocs = liveDocs ?? recording.documents ?? [];
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(open, panelRef, onClose);
 
   const [selectedStyle, setSelectedStyle] = useState<SummaryStyle>(
     (recording.summary_style as SummaryStyle) || "ABSTRACT",
@@ -216,10 +220,11 @@ export function ReconfigureSummaryModal({
     <div
       role="dialog"
       aria-modal="true"
+      ref={panelRef}
       className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6 animate-fade-in"
     >
       <div
-        className="fixed inset-0 bg-ink/50 backdrop-blur-xs"
+        className="fixed inset-0 bg-night/50 backdrop-blur-xs"
         onClick={!isSubmitting ? onClose : undefined}
         aria-hidden="true"
       />
@@ -315,7 +320,7 @@ export function ReconfigureSummaryModal({
               >
                 {transcriptions.map((t) => (
                   <option key={t.id} value={t.id}>
-                    Versão {t.version_number} ({t.engine === "openrouter" ? "Nuvem" : "Local"} ·{" "}
+                    Versão {t.version_number} ({transcriptionEngineLabel(t.engine)} ·{" "}
                     {formatDate(t.created_at)})
                   </option>
                 ))}
@@ -507,17 +512,17 @@ export function ReconfigureSummaryModal({
                 >
                   <div className="flex items-center gap-2.5 truncate min-w-0">
                     <span className="shrink-0">
-                      <FileText className="h-4 w-4 text-emerald-600" />
+                      <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                     </span>
-                    <span className="truncate font-medium text-emerald-950">{file.name}</span>
-                    <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700 uppercase">
+                    <span className="truncate font-medium text-emerald-800 dark:text-emerald-200">{file.name}</span>
+                    <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">
                       Novo Anexo
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRemoveNewFile(idx)}
-                    className="text-emerald-700 hover:text-danger-fg p-1 transition-colors"
+                    className="text-emerald-700 dark:text-emerald-300 hover:text-danger-fg p-1 transition-colors"
                     title="Remover arquivo"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -534,20 +539,20 @@ export function ReconfigureSummaryModal({
                   <div className="flex items-center gap-2.5 truncate min-w-0">
                     <span className="shrink-0">
                       {note.type === "url" ? (
-                        <Link2 className="h-4 w-4 text-emerald-600" />
+                        <Link2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <FileText className="h-4 w-4 text-emerald-600" />
+                        <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                       )}
                     </span>
-                    <span className="truncate font-medium text-emerald-950">{note.title}</span>
-                    <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700 uppercase">
+                    <span className="truncate font-medium text-emerald-800 dark:text-emerald-200">{note.title}</span>
+                    <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">
                       Nova Nota
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRemoveNewNote(note.id)}
-                    className="text-emerald-700 hover:text-danger-fg p-1 transition-colors"
+                    className="text-emerald-700 dark:text-emerald-300 hover:text-danger-fg p-1 transition-colors"
                     title="Remover nota"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

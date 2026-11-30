@@ -1,4 +1,5 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BrainCircuit,
   Check,
@@ -19,6 +20,9 @@ import { cn } from "@/lib/utils";
 import type { MindmapNode, Recording } from "@/types";
 import { RadialMindmapCanvas } from "./mindmap/RadialMindmapCanvas";
 import { HorizontalTreeCanvas } from "./mindmap/HorizontalTreeCanvas";
+import { normalizeMindmap, mindmapMermaid } from "@/lib/mindmap";
+import { copyText } from "@/lib/clipboard";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 
 export const MindmapPanel = memo(function MindmapPanel({
   recording,
@@ -28,22 +32,41 @@ export const MindmapPanel = memo(function MindmapPanel({
   const [viewMode, setViewMode] = useState<"radial" | "horizontal" | "outline" | "mermaid">("radial");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeFullscreen = () => {
+    setIsFullscreen(false);
+    requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('[title="Tela Cheia"]')?.focus({ preventScroll: true }));
+  };
+  useFocusTrap(isFullscreen, panelRef, closeFullscreen);
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [isFullscreen]);
 
   const generateMindmapMutation = useGenerateMindmap();
+
+  const activeSv = (recording.summary_versions ?? []).find(
+    (sv) => sv.id === recording.active_summary_id,
+  ) || recording.summary_versions?.[0];
+
+  const effectiveMindmapJson = recording.mindmap_json || activeSv?.mindmap_json;
+  const effectiveSummaryMarkdown = recording.summary_markdown || activeSv?.summary_markdown;
 
   // Parse mindmap from recording
   const mindmapData: MindmapNode | null = useMemo(() => {
     // 1. Check if mindmap_json is a rich, valid mindmap (more than 1 branch)
-    if (recording.mindmap_json) {
+    if (effectiveMindmapJson) {
       try {
-        const parsed = JSON.parse(recording.mindmap_json);
+        const parsed = normalizeMindmap(effectiveMindmapJson);
         if (
           parsed &&
           typeof parsed === "object" &&
           parsed.name &&
           Array.isArray(parsed.subbranches) &&
-          parsed.subbranches.length > 1 &&
-          parsed.name !== "Conteúdo"
+          parsed.subbranches.length > 0
         ) {
           return parsed as MindmapNode;
         }
@@ -51,17 +74,17 @@ export const MindmapPanel = memo(function MindmapPanel({
     }
 
     // 2. Infer rich tree structure from summary markdown headers, numbered sections & bullets
-    if (recording.summary_markdown && recording.summary_markdown.trim()) {
-      const parsedFromMd = parseMarkdownToMindmap(recording.title, recording.summary_markdown);
+    if (effectiveSummaryMarkdown && effectiveSummaryMarkdown.trim()) {
+      const parsedFromMd = parseMarkdownToMindmap(recording.title, effectiveSummaryMarkdown);
       if (parsedFromMd.subbranches && parsedFromMd.subbranches.length > 0) {
         return parsedFromMd;
       }
     }
 
     // 3. Fallback to whatever mindmap_json had if available
-    if (recording.mindmap_json) {
+    if (effectiveMindmapJson) {
       try {
-        const parsed = JSON.parse(recording.mindmap_json);
+        const parsed = normalizeMindmap(effectiveMindmapJson);
         if (parsed && typeof parsed === "object" && parsed.name) {
           return parsed as MindmapNode;
         }
@@ -69,7 +92,7 @@ export const MindmapPanel = memo(function MindmapPanel({
     }
 
     return null;
-  }, [recording.mindmap_json, recording.summary_markdown, recording.title]);
+  }, [recording.id, effectiveMindmapJson, effectiveSummaryMarkdown, recording.title]);
 
   const handleGenerate = () => {
     generateMindmapMutation.mutate(recording.id);
@@ -77,16 +100,17 @@ export const MindmapPanel = memo(function MindmapPanel({
 
   const mermaidCode = useMemo(() => {
     if (!mindmapData) return "";
-    return generateMermaidMindmap(mindmapData);
+    return mindmapMermaid(mindmapData);
   }, [mindmapData]);
 
   const handleCopyMermaid = async () => {
     if (!mermaidCode) return;
     try {
-      await navigator.clipboard.writeText(mermaidCode);
+      setCopyError("");
+      await copyText(mermaidCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    } catch { setCopyError("Não foi possível copiar o mapa. Tente baixar o arquivo Mermaid."); }
   };
 
   const handleDownloadMermaid = () => {
@@ -120,7 +144,7 @@ export const MindmapPanel = memo(function MindmapPanel({
           variant="primary"
           size="lg"
           onClick={handleGenerate}
-          loading={generateMindmapMutation.isPending}
+          loading={generateMindmapMutation.isPending || recording.mindmap_generating}
           className="rounded-2xl px-6 font-semibold"
         >
           <Sparkles className="h-4 w-4 mr-2" />
@@ -130,15 +154,19 @@ export const MindmapPanel = memo(function MindmapPanel({
     );
   }
 
-  return (
+  const panel = (
     <div
+      ref={panelRef}
+      role={isFullscreen ? "dialog" : undefined}
+      aria-modal={isFullscreen || undefined}
+      aria-label={isFullscreen ? "Mapa mental em tela cheia" : undefined}
       className={cn(
         "flex flex-col gap-3 sm:gap-4 rounded-2xl sm:rounded-3xl border border-line bg-surface/85 p-3 sm:p-6 shadow-soft transition-all",
         isFullscreen && "fixed inset-2 sm:inset-4 z-50 overflow-hidden bg-paper shadow-2xl p-3 sm:p-6 border-accent/40",
       )}
     >
       {/* Mindmap Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 border-b border-line pb-3 sm:pb-4">
+      <div className="flex shrink-0 flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 border-b border-line pb-3 sm:pb-4">
         {/* Left: Title & Mode Switcher */}
         <div className="flex items-center justify-between sm:justify-start gap-2 overflow-x-auto no-scrollbar">
           <div className="flex items-center gap-1.5 mr-1 shrink-0">
@@ -212,7 +240,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             variant="surface"
             size="sm"
             onClick={handleGenerate}
-            loading={generateMindmapMutation.isPending}
+            loading={generateMindmapMutation.isPending || recording.mindmap_generating}
             className="text-xs h-8 sm:h-9"
             title="Regenerar Mapa Mental com IA"
           >
@@ -223,7 +251,7 @@ export const MindmapPanel = memo(function MindmapPanel({
           <Button
             variant="surface"
             size="sm"
-            onClick={() => setIsFullscreen((v) => !v)}
+            onClick={() => isFullscreen ? closeFullscreen() : setIsFullscreen(true)}
             className="text-xs h-8 sm:h-9"
             title={isFullscreen ? "Sair da Tela Cheia" : "Tela Cheia"}
           >
@@ -236,13 +264,15 @@ export const MindmapPanel = memo(function MindmapPanel({
         </div>
       </div>
 
+      {(copyError || generateMindmapMutation.error) && <p role="alert" className="text-sm text-danger-fg">{copyError || generateMindmapMutation.error?.message}</p>}
       {/* Mindmap Canvas / Views */}
-      <div className={cn("relative w-full overflow-hidden rounded-2xl", isFullscreen && "flex-1")}>
+      <div className={cn("relative w-full overflow-hidden rounded-2xl", isFullscreen && "flex-1 min-h-0 overflow-y-auto overscroll-contain")}>
         {viewMode === "radial" && (
           <RadialMindmapCanvas
             data={mindmapData}
             title={recording.title}
             icon={recording.icon || "🧠"}
+            fullscreen={isFullscreen}
           />
         )}
 
@@ -251,6 +281,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             data={mindmapData}
             title={recording.title}
             icon={recording.icon || "🧠"}
+            fullscreen={isFullscreen}
           />
         )}
 
@@ -279,7 +310,7 @@ export const MindmapPanel = memo(function MindmapPanel({
                   {copied ? (
                     <>
                       <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-                      <span className="text-emerald-600 font-semibold">Copiado!</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copiado!</span>
                     </>
                   ) : (
                     <>
@@ -302,6 +333,7 @@ export const MindmapPanel = memo(function MindmapPanel({
       </div>
     </div>
   );
+  return isFullscreen ? createPortal(panel, document.body) : panel;
 });
 
 function MindmapOutlineItem({ node, index }: { node: MindmapNode; index: number }) {
@@ -317,14 +349,21 @@ function MindmapOutlineItem({ node, index }: { node: MindmapNode; index: number 
       {subs.length > 0 && (
         <ul className="pl-8 space-y-1.5 list-disc marker:text-accent">
           {subs.map((sub, sIdx) => (
-            <li key={sIdx} className="text-xs sm:text-[13px] text-ink-soft leading-relaxed">
-              {sub.name}
-            </li>
+            <MindmapOutlineBranch key={sIdx} node={sub} />
           ))}
         </ul>
       )}
     </li>
   );
+}
+
+function MindmapOutlineBranch({ node }: { node: MindmapNode }) {
+  return <li className="text-xs sm:text-[13px] text-ink-soft leading-relaxed">
+    {node.name}
+    {node.subbranches?.length ? <ul className="mt-1 pl-5 list-disc space-y-1">
+      {node.subbranches.map((child, index) => <MindmapOutlineBranch key={index} node={child} />)}
+    </ul> : null}
+  </li>;
 }
 
 function parseMarkdownToMindmap(title: string, md: string): MindmapNode {
@@ -431,18 +470,4 @@ function parseMarkdownToMindmap(title: string, md: string): MindmapNode {
     name: title || "Mapa Mental",
     subbranches: branches.length > 0 ? branches : [{ name: "Tópicos Principais", subbranches: [] }],
   };
-}
-
-function generateMermaidMindmap(root: MindmapNode): string {
-  const sanitize = (text: string) => text.replace(/["()]/g, "'").trim();
-  const lines: string[] = ["mindmap", `  root(("${sanitize(root.name)}"))`];
-
-  for (const b of root.subbranches || []) {
-    lines.push(`    ["${sanitize(b.name)}"]`);
-    for (const sub of b.subbranches || []) {
-      lines.push(`      ("${sanitize(sub.name)}")`);
-    }
-  }
-
-  return lines.join("\n");
 }

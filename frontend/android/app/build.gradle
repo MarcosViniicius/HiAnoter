@@ -1,0 +1,237 @@
+plugins {
+    id 'com.chaquo.python'
+}
+
+apply plugin: 'com.android.application'
+
+// -----------------------------------------------------------------------------
+// Caminhos base (definidos antes do bloco android: usados no CMake e no staging)
+// -----------------------------------------------------------------------------
+def repoRoot = file("${rootProject.projectDir}/../..").canonicalFile
+def webProject = new File(repoRoot, "frontend")
+def isWindowsHost = System.getProperty("os.name").toLowerCase().contains("windows")
+
+def syncWebAssets = tasks.register("syncWebAssets", Exec) {
+    description = "Compila o frontend compartilhado e copia os assets para o Capacitor."
+    workingDir(webProject)
+    commandLine(isWindowsHost
+        ? ["cmd.exe", "/d", "/c", "npm", "run", "android:web"]
+        : ["npm", "run", "android:web"])
+    inputs.files(fileTree(webProject) {
+        include "src/**", "public/**", "index.html", "package*.json", "tsconfig*.json"
+        include "vite.config.*", "capacitor.config.*", "postcss.config.*", "tailwind.config.*", ".env*"
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.properties(System.getenv().findAll { key, value -> key.startsWith("VITE_") })
+    outputs.dir(new File(webProject, "dist-android/web"))
+    outputs.dir(file("src/main/assets/public"))
+    outputs.file(file("src/main/assets/capacitor.config.json"))
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncWebAssets) }
+
+// whisper.cpp fixado (baixado pela tarefa fetchWhisperCpp)
+def whisperTag = "v1.9.5"
+def whisperCppDir = file("${projectDir}/build/third-party/whisper.cpp")
+
+// Assinatura de release (opcional): create keystore.properties a partir do .example
+def keystorePropsFile = rootProject.file("keystore.properties")
+
+android {
+    namespace = "com.hianoter.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    ndkVersion = "27.2.12479018"
+    defaultConfig {
+        applicationId "com.hianoter.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // Python embarcado (Chaquopy) e whisper.cpp: 64-bit apenas.
+            abiFilters "arm64-v8a", "x86_64"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DWHISPER_DIR=${whisperCppDir.absolutePath}", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+            }
+        }
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            release {
+                def props = new Properties()
+                keystorePropsFile.withInputStream { props.load(it) }
+                storeFile = file("${rootProject.projectDir}/${props['storeFile'] ?: 'hianoter-release.jks'}")
+                storePassword = props["storePassword"]
+                keyAlias = props["keyAlias"]
+                keyPassword = props["keyPassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+// =============================================================================
+// Chaquopy: backend Python embarcado (FastAPI + Whisper via ponte nativa)
+// =============================================================================
+
+// O Chaquopy exige Python 3.13 no build machine (mesma versão do app).
+def py313Win = System.getenv("LOCALAPPDATA") == null ? null
+    : new File("${System.getenv('LOCALAPPDATA')}/Programs/Python/Python313/python.exe")
+def buildPythonArgs
+if (System.getenv("HIANOTER_BUILD_PYTHON")) {
+    buildPythonArgs = [System.getenv("HIANOTER_BUILD_PYTHON")]
+} else if (isWindowsHost && py313Win != null && py313Win.exists()) {
+    buildPythonArgs = [py313Win.absolutePath.replace("\\", "/")]
+} else if (isWindowsHost) {
+    buildPythonArgs = ["py", "-3.13"]
+} else {
+    buildPythonArgs = ["python3.13"]
+}
+
+// Diretório onde o backend (monorepo) é "estagiado" para ser embarcado:
+// apenas o pacote `app/` é incluído (sem .env, testes, caches, bancos).
+def stagedBackendDir = file("${projectDir}/build/staged-python-backend")
+
+tasks.register("stagePythonBackend", Sync) {
+    description = "Copia o backend Python (backend/app) para dentro do APK."
+    from("${repoRoot}/backend") {
+        include "app/**"
+        exclude "**/__pycache__/**", "**/*.pyc", "**/*.pyo"
+    }
+    into(stagedBackendDir)
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        buildPython(*buildPythonArgs)
+        pip {
+            // wheel nativo compilado para Android (scripts/build-android-wheels.ps1)
+            // O pydantic-core é resolvido por este diretório (não há wheel no PyPI).
+            options("--find-links", "${projectDir}/python-wheels")
+
+            // Web framework + servidor ASGI
+            install("fastapi==0.115.12")
+            install("uvicorn==0.34.3")
+            install("click==8.1.8")
+            install("h11==0.14.0")
+            install("python-multipart==0.0.20")
+
+            // Validação/configuração
+            install("pydantic==2.11.9")
+            install("pydantic-core==2.33.2")
+            install("pydantic-settings==2.9.1")
+
+            // Banco de dados
+            install("sqlalchemy==2.0.41")
+            // greenlet vem do repositório do Chaquopy (já alinhado a 16 KB)
+            install("greenlet==3.1.1")
+            install("aiosqlite==0.21.0")
+
+            // Rede/HTTP
+            install("httpx==0.28.1")
+            install("certifi==2025.4.26")
+            install("notion-client>=2.2,<3.0")
+
+            // Processamento de documentos (sem pymupdf/OCR: usam recursos nativos)
+            install("pypdf")
+            install("youtube-transcript-api")
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir("src/main/python")
+            srcDir(stagedBackendDir)
+        }
+    }
+}
+
+// Garante que o staging acontece antes de qualquer tarefa do Chaquopy.
+tasks.matching { it.name.toLowerCase().contains("python") && it.name != "stagePythonBackend" }
+    .configureEach { dependsOn(tasks.named("stagePythonBackend")) }
+
+// `tasks` do Android também devem enxergar o staged dir (ex.: IDE sync)
+tasks.matching { it.name.startsWith("preBuild") || it.name.startsWith("assemble") }
+    .configureEach { dependsOn(tasks.named("stagePythonBackend")) }
+
+// =============================================================================
+// whisper.cpp: código-fonte fixado, baixado no build (nada versionado no repo)
+// =============================================================================
+
+tasks.register("fetchWhisperCpp") {
+    description = "Baixa e fixa o whisper.cpp (${whisperTag}) para o bridge nativo."
+    def stamp = new File(whisperCppDir, ".tag")
+    outputs.upToDateWhen { stamp.exists() && stamp.text.trim() == whisperTag }
+    doLast {
+        def tmp = new File(project.layout.buildDirectory.get().asFile, "whisper-download")
+        tmp.mkdirs()
+        def tarball = new File(tmp, "whisper-${whisperTag}.tar.gz")
+        if (!tarball.exists()) {
+            ant.get(
+                src: "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${whisperTag}.tar.gz",
+                dest: tarball,
+            )
+        }
+        whisperCppDir.deleteDir()
+        whisperCppDir.mkdirs()
+        exec {
+            workingDir tmp
+            commandLine "tar", "-xzf", tarball.absolutePath, "-C", whisperCppDir.absolutePath, "--strip-components=1"
+        }
+        stamp.text = whisperTag
+    }
+}
+
+tasks.matching {
+    it.name.startsWith("preBuild") || it.name.contains("Native") || it.name.startsWith("assemble")
+}.configureEach { dependsOn(tasks.named("fetchWhisperCpp")) }

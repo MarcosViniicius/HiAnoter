@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import {
   AlertCircle,
   Bot,
@@ -7,9 +7,11 @@ import {
   Eye,
   EyeOff,
   Lock,
+  RefreshCw,
   ShieldCheck,
 } from "lucide-react";
 import { Select } from "./ui/select";
+import { FieldHelp } from "./ui/field-help";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { ModelInfo, SettingsResponse } from "@/types";
@@ -100,6 +102,8 @@ export function LLMConfigCard({
   const [fetchedModels, setFetchedModels] = useState<ModelInfo[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const [modelSource, setModelSource] = useState("");
 
   // Status de configuração de cada provedor
   const providerKeyMap: Record<string, string> = {
@@ -176,6 +180,9 @@ export function LLMConfigCard({
 
   // Função para buscar modelos ao vivo da API do provedor
   const handleFetchLiveModels = useCallback(async (force = false) => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setIsFetchingModels(true);
     setFetchError(null);
     try {
@@ -184,30 +191,35 @@ export function LLMConfigCard({
         apiKey: currentApiKey,
         baseUrl: currentBaseUrl,
         force,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
+      setModelSource(res.source);
       if (res.error) {
         setFetchError(res.error);
       }
-      if (res.models && res.models.length > 0) {
-        setFetchedModels(res.models);
-      }
+      setFetchedModels(res.models ?? []);
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       setFetchError(err?.message || "Falha ao sincronizar modelos com a API.");
     } finally {
-      setIsFetchingModels(false);
+      if (!controller.signal.aborted) setIsFetchingModels(false);
     }
   }, [currentProvider, currentApiKey, currentBaseUrl]);
 
   // Auto-busca inicial de modelos quando o provedor ou chave existirem
   useEffect(() => {
-    if (currentApiKey || isCurrentlyConfigured || currentProvider === "custom") {
-      handleFetchLiveModels(false);
-    }
+    setFetchedModels([]);
+    setFetchError(null);
+    setModelSource("");
+    const timer = window.setTimeout(() => void handleFetchLiveModels(false), 400);
+    return () => { window.clearTimeout(timer); requestRef.current?.abort(); };
   }, [currentProvider, currentApiKey, isCurrentlyConfigured, handleFetchLiveModels]);
 
   // Troca de provedor
   const handleProviderChange = (newProvider: string) => {
     onChange("llm_provider", newProvider);
+    onChange("llm_api_key", "");
     const defaultModel = PRESET_MODELS[newProvider]?.[0]?.value || "";
     onChange("llm_model", defaultModel);
     if (newProvider === "openrouter") {
@@ -250,14 +262,7 @@ export function LLMConfigCard({
   // Combina modelos pré-definidos com modelos buscados via API
   const modelOptions = useMemo(() => {
     const presets = PRESET_MODELS[currentProvider] || [];
-    if (fetchedModels.length === 0) {
-      return presets;
-    }
-
     const map = new Map<string, { value: string; label: string; badge?: string; description?: string }>();
-    for (const p of presets) {
-      map.set(p.value, p);
-    }
     for (const m of fetchedModels) {
       if (!map.has(m.id)) {
         map.set(m.id, {
@@ -268,8 +273,11 @@ export function LLMConfigCard({
         });
       }
     }
+    if (currentModel && !map.has(currentModel)) {
+      map.set(currentModel, { value: currentModel, label: currentModel, badge: "Atual", description: presets.find((item) => item.value === currentModel)?.description });
+    }
     return Array.from(map.values());
-  }, [currentProvider, fetchedModels]);
+  }, [currentProvider, fetchedModels, currentModel]);
 
   const keyLink = KEY_LINKS[currentProvider];
 
@@ -297,7 +305,7 @@ export function LLMConfigCard({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-            1. Provedor de Inteligência Artificial:
+            1. Provedor de Inteligência Artificial: <FieldHelp k="llm_provider" />
           </label>
           <span className="text-[10px] text-ink-faint">
             Chaves salvas individualmente
@@ -381,11 +389,12 @@ export function LLMConfigCard({
       <div className="space-y-1.5 animate-fade-in">
         <div className="flex items-center justify-between">
           <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-            3. Modelo de Linguagem (LLM):
+            3. Modelo de Linguagem (LLM): <FieldHelp k="llm_model" />
           </label>
-          <span className="text-[10px] text-ink-faint">
-            Busca automática na API · Digitação livre
-          </span>
+          <button type="button" onClick={() => void handleFetchLiveModels(true)} disabled={isFetchingModels} className="inline-flex items-center gap-1 rounded-lg p-2 text-xs text-accent disabled:opacity-50">
+            <RefreshCw className={cn("h-3.5 w-3.5", isFetchingModels && "animate-spin")} />
+            Atualizar modelos
+          </button>
         </div>
 
         <Select
@@ -397,14 +406,15 @@ export function LLMConfigCard({
           searchPlaceholder="Digite para buscar ou adicionar modelo (ex: gpt-4o, claude, llama)..."
           loading={isFetchingModels}
           onOpenChange={(isOpen) => {
-            if (isOpen && fetchedModels.length === 0) {
-              handleFetchLiveModels(true);
+            if (isOpen && fetchedModels.length === 0 && !isFetchingModels) {
+              void handleFetchLiveModels(false);
             }
           }}
         />
 
+        {modelSource && <p role="status" className="mt-1 text-xs text-ink-soft">{modelSource === "live" ? "Lista atualizada pela API" : modelSource === "cache" ? "Última lista salva deste endpoint" : "Informe o ID do modelo ou tente atualizar a lista"}</p>}
         {fetchError && (
-          <p className="text-[11px] text-danger-fg mt-1 flex items-center gap-1">
+          <p role="alert" className="text-[11px] text-danger-fg mt-1 flex items-center gap-1">
             <AlertCircle className="h-3 w-3 shrink-0" />
             <span>{fetchError}</span>
           </p>

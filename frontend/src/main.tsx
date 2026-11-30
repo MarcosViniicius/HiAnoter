@@ -7,6 +7,11 @@ import "@fontsource-variable/jetbrains-mono";
 import "katex/dist/katex.min.css";
 import App from "./App";
 import "./index.css";
+import { installNativeLinkHandler } from "@/lib/native-files";
+
+// No app Android, intercepta downloads/links para usar os recursos nativos
+// (folha de compartilhamento e navegador do sistema). Na web não faz nada.
+installNativeLinkHandler();
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -14,7 +19,8 @@ const queryClient = new QueryClient({
       retry: 1,
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-      staleTime: 2000,
+      staleTime: 10_000,
+      gcTime: 3 * 60 * 1000, // 3 minutos: descarta dados inativos de gravações fechadas da RAM
     },
   },
 });

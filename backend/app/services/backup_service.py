@@ -250,6 +250,9 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
             "active_summary_id": r.active_summary_id,
             "transcription_provider": r.transcription_provider,
             "whisper_model": r.whisper_model,
+            "language": r.language,
+            "audio_preprocessing": r.audio_preprocessing,
+            "original_audio_protected": r.original_audio_protected,
         })
 
     transcriptions_data = []
@@ -331,13 +334,16 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
         for r in rec_rows:
             audio_paths = []
             if r.file_path and Path(r.file_path).is_file():
-                audio_paths.append((r.file_path, f"files/audio/{r.id}{Path(r.file_path).suffix or '.wav'}"))
+                audio_paths.append((r.file_path, "audio"))
             elif r.original_file_path and Path(r.original_file_path).is_file():
-                audio_paths.append((r.original_file_path, f"files/audio/{r.id}{Path(r.original_file_path).suffix or '.wav'}"))
+                audio_paths.append((r.original_file_path, "audio"))
+            if r.original_audio_protected and r.original_file_path and all(path != r.original_file_path for path, _ in audio_paths):
+                audio_paths.append((r.original_file_path, "original-audio"))
 
-            for disk_path_str, zip_dest in audio_paths:
+            for disk_path_str, folder in audio_paths:
                 p = Path(disk_path_str)
                 if p.is_file():
+                    zip_dest = f"files/{folder}/{r.id}{p.suffix or '.wav'}"
                     sz = p.stat().st_size
                     zf.write(p, zip_dest)
                     total_binary_bytes += sz
@@ -501,6 +507,8 @@ async def restore_full_backup_zip(
 
     audio_dir.mkdir(parents=True, exist_ok=True)
     documents_dir.mkdir(parents=True, exist_ok=True)
+    restored_audio: dict[str, str] = {}
+    restored_original: dict[str, str] = {}
 
     extracted_files: list[Path] = []
 
@@ -527,10 +535,16 @@ async def restore_full_backup_zip(
 
                 # Grava no diretório de áudio definitivo
                 dest_filename = Path(zip_path_entry).name
-                dest_file = audio_dir / dest_filename
+                is_original = zip_path_entry.startswith("files/original-audio/")
+                if is_original:
+                    s.uploads_path.mkdir(parents=True, exist_ok=True)
+                dest_file = (s.uploads_path if is_original else audio_dir) / dest_filename
                 with zf.open(zip_path_entry) as src, open(dest_file, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 extracted_files.append(dest_file)
+                recording_id = item.get("recordingId")
+                if isinstance(recording_id, str):
+                    (restored_original if is_original else restored_audio)[recording_id] = str(dest_file)
 
             # 3. Extração segura de arquivos de documentos
             doc_maps = manifest.get("files", {}).get("documents", [])
@@ -566,24 +580,34 @@ async def restore_full_backup_zip(
             imported_rec_count = 0
             for r in recs_data:
                 rec_id = r["id"]
+                file_path = restored_audio.get(rec_id)
+                original_path = restored_original.get(rec_id)
                 existing = await db.get(Recording, rec_id)
                 if existing:
                     # Atualiza os dados existentes
                     for k, v in r.items():
+                        if k == "original_audio_protected":
+                            v = existing.original_audio_protected or bool(v)
                         if k == "created_at":
                             v = _parse_datetime(v)
                         setattr(existing, k, v)
+                    if file_path:
+                        existing.file_path = file_path
+                    if original_path:
+                        existing.original_file_path = original_path
                 else:
                     # Encontra o arquivo de áudio restaurado em disco se existir
-                    audio_candidate = audio_dir / f"{rec_id}.wav"
-                    file_path = str(audio_candidate) if audio_candidate.is_file() else None
+                    # (qualquer extensão: o backup preserva o sufixo original)
+                    if not file_path:
+                        audio_matches = sorted(audio_dir.glob(f"{rec_id}.*"))
+                        file_path = str(audio_matches[0]) if audio_matches else None
 
                     new_rec = Recording(
                         id=rec_id,
                         title=r.get("title") or "Gravação Restaurada",
                         original_filename=r.get("original_filename") or "",
                         file_path=file_path,
-                        original_file_path=file_path,
+                        original_file_path=original_path or file_path,
                         duration_seconds=float(r.get("duration_seconds") or 0.0),
                         status=r.get("status") or "COMPLETED",
                         progress_pct=int(r.get("progress_pct") or 100),
@@ -608,6 +632,9 @@ async def restore_full_backup_zip(
                         active_summary_id=r.get("active_summary_id"),
                         transcription_provider=r.get("transcription_provider"),
                         whisper_model=r.get("whisper_model"),
+                        language=r.get("language"),
+                        audio_preprocessing=bool(r.get("audio_preprocessing", False)),
+                        original_audio_protected=bool(r.get("original_audio_protected", False)),
                     )
                     db.add(new_rec)
                 imported_rec_count += 1

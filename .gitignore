@@ -53,5 +53,11 @@ temp/
 Thumbs.db
 desktop.ini
 
+# Android (Capacitor): assinatura e artefatos locais
+frontend/android/keystore.properties
+frontend/android/*.jks
+frontend/android/*.keystore
+dist-android/
+
 # Agent / Tool local scratch artifacts
 .gemini/

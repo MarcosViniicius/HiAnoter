@@ -10,6 +10,7 @@ Suporta:
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import tempfile
@@ -24,38 +25,6 @@ from ..config import get_settings, is_real_secret
 logger = logging.getLogger("hinoter.models")
 
 MODELS_CACHE_TTL = 8 * 3600  # 8 horas
-
-# Modelos recomendados padrão para cada provedor
-DEFAULT_PRESET_MODELS: dict[str, list[dict[str, Any]]] = {
-    "openrouter": [
-        {"id": "anthropic/claude-3.5-sonnet", "name": "Claude 3.5 Sonnet (Recomendado / Melhor Síntese)", "context": 200000},
-        {"id": "google/gemini-2.0-flash-001", "name": "Gemini 2.0 Flash (Ultrarrápido & Econômico)", "context": 1000000},
-        {"id": "deepseek/deepseek-chat", "name": "DeepSeek V3 (Alta Inteligência & Baixo Custo)", "context": 64000},
-        {"id": "meta-llama/llama-3.3-70b-instruct", "name": "Llama 3.3 70B (Open-Source de Topo)", "context": 128000},
-        {"id": "openai/gpt-4o-mini", "name": "GPT-4o Mini (Ágil & Barato)", "context": 128000},
-        {"id": "openai/gpt-4o", "name": "GPT-4o (Referência OpenAI)", "context": 128000},
-    ],
-    "openai": [
-        {"id": "gpt-4o", "name": "GPT-4o (Mais Capaz & Inteligente)", "context": 128000},
-        {"id": "gpt-4o-mini", "name": "GPT-4o Mini (Recomendado / Rápido & Econômico)", "context": 128000},
-        {"id": "o3-mini", "name": "o3-mini (Raciocínio Lógico Avançado)", "context": 200000},
-        {"id": "o1-mini", "name": "o1-mini (Raciocínio Rápido)", "context": 128000},
-        {"id": "gpt-4-turbo", "name": "GPT-4 Turbo (Alta Precisão)", "context": 128000},
-    ],
-    "gemini": [
-        {"id": "gemini-2.0-flash", "name": "Gemini 2.0 Flash (Recomendado / Nova Geração)", "context": 1000000},
-        {"id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro (Contexto Gigante de 2M Tokens)", "context": 2000000},
-        {"id": "gemini-1.5-flash", "name": "Gemini 1.5 Flash (Super Econômico)", "context": 1000000},
-        {"id": "gemini-2.0-pro-exp-02-05", "name": "Gemini 2.0 Pro Experimental", "context": 2000000},
-    ],
-    "custom": [
-        {"id": "llama3.2:latest", "name": "Llama 3.2 (Ollama / Local)", "context": 128000},
-        {"id": "deepseek-r1:latest", "name": "DeepSeek R1 (Raciocínio Local)", "context": 64000},
-        {"id": "qwen2.5:latest", "name": "Qwen 2.5 (Multilíngue)", "context": 32000},
-        {"id": "mistral:latest", "name": "Mistral 7B (Geral)", "context": 32000},
-    ],
-}
-
 
 def _cache_path(provider: str) -> Path:
     return get_settings().data_path / f"{provider}_models_cache.json"
@@ -73,7 +42,7 @@ def _read_cache(provider: str, stale_ok: bool = False) -> dict[str, Any] | None:
         if not stale_ok and (time.time() - cached_at) > MODELS_CACHE_TTL:
             return None
         return raw
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, TypeError, OSError) as exc:
         logger.warning("[models] cache inválido para %s: %s", provider, exc)
         return None
 
@@ -98,13 +67,19 @@ def _write_cache(provider: str, models: list[dict]) -> None:
 
 
 def _normalize_model(item: dict) -> dict | None:
+    if not isinstance(item, dict):
+        return None
     mid = item.get("id") or item.get("name") or item.get("model")
     if not mid:
         return None
     name = item.get("name") or item.get("id") or mid
-    context = item.get("context_length") or item.get("context_window") or None
+    context = item.get("context_length") or item.get("context_window") or item.get("inputTokenLimit") or None
+    try:
+        context = int(context) if context is not None else None
+    except (TypeError, ValueError):
+        context = None
 
-    pricing = item.get("pricing") or {}
+    pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
     kep: dict[str, str] = {}
     for k in ("prompt", "completion", "request", "image", "input", "output", "web_search"):
         if k in pricing and isinstance(pricing[k], (str, int, float)):
@@ -118,34 +93,68 @@ def _normalize_model(item: dict) -> dict | None:
     }
 
 
+def _is_transcription_model(item: dict) -> bool:
+    architecture = item.get("architecture") or {}
+    if isinstance(architecture, dict):
+        outputs = architecture.get("output_modalities") or []
+        if "transcription" in outputs or str(architecture.get("modality", "")).endswith("->transcription"):
+            return True
+        if outputs:
+            return False
+    endpoints = item.get("endpoints") or []
+    if any(str(endpoint).endswith("/audio/transcriptions") for endpoint in endpoints):
+        return True
+    mid = str(item.get("id") or item.get("name") or item.get("model") or "").lower()
+    return not any(part in mid for part in ("tts", "realtime", "live-transcribe")) and any(part in mid for part in ("whisper", "transcrib", "speech-to-text", "asr", "parakeet", "sensevoice", "voxtral"))
+
+
 async def fetch_models(
     provider: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
     force: bool = False,
+    purpose: str = "text",
 ) -> dict[str, Any]:
     """Busca a lista de modelos de forma inteligente para o provedor selecionado."""
     s = get_settings()
     llm_cfg = s.get_effective_llm_config()
 
-    prov = (provider or llm_cfg["provider"] or "openrouter").lower().strip()
-    key = (api_key or llm_cfg["api_key"] or "").strip()
-    endpoint = (base_url or llm_cfg["base_url"] or "").strip()
-
-    presets = DEFAULT_PRESET_MODELS.get(prov, DEFAULT_PRESET_MODELS["openrouter"])
+    default_provider = (s.transcription_provider if s.transcription_provider != "local" else "openrouter") if purpose == "transcription" else llm_cfg["provider"]
+    prov = (provider or default_provider or "openrouter").lower().strip()
+    defaults = {
+        "openrouter": (s.openrouter_api_key, s.openrouter_base_url or "https://openrouter.ai/api/v1"),
+        "openai": (s.openai_api_key, "https://api.openai.com/v1"),
+        "gemini": (s.gemini_api_key, "https://generativelanguage.googleapis.com/v1beta/openai"),
+        "custom": ("", "http://localhost:11434/v1"),
+        "groq": (s.groq_api_key, "https://api.groq.com/openai/v1"),
+    }
+    saved_key, saved_url = defaults.get(prov, ("", ""))
+    if purpose == "transcription" and prov in ("openrouter", "openai", "groq", "custom"):
+        cfg = s.get_effective_transcription_config(prov)
+        saved_key, saved_url = cfg["api_key"], cfg["base_url"]
+    elif prov == llm_cfg["provider"]:
+        saved_key = saved_key or llm_cfg["api_key"]
+        saved_url = llm_cfg["base_url"] or saved_url
+    key = (api_key or saved_key or "").strip()
+    endpoint = (base_url or saved_url).strip().rstrip("/")
+    if prov not in defaults:
+        return {"models": [], "source": "none", "error": "Provedor não reconhecido.", "cached_at": None}
+    if not endpoint:
+        return {"models": [], "source": "none", "error": "Configure a URL base da API de áudio para listar seus modelos.", "cached_at": None}
+    cache_key = prov + "_" + purpose + "_" + hashlib.sha256(f"{endpoint}\0{key}".encode()).hexdigest()[:24]
 
     # Se a chave não foi configurada ou for placeholder
-    if not is_real_secret(key) and prov != "custom":
+    if not is_real_secret(key) and prov not in ("custom", "openrouter"):
         return {
-            "models": presets,
-            "source": "preset",
-            "error": None,
+            "models": [],
+            "source": "none",
+            "error": "Configure a chave deste provedor para listar os modelos disponíveis.",
             "cached_at": None,
         }
 
     # Se não forçar, checa cache
     if not force:
-        cached = _read_cache(prov)
+        cached = _read_cache(cache_key)
         if cached and cached.get("models"):
             return {
                 "models": cached["models"],
@@ -157,7 +166,7 @@ async def fetch_models(
     # Define URL de busca
     if prov == "openrouter":
         target_url = f"{endpoint or 'https://openrouter.ai/api/v1'}/models"
-        headers = {"Authorization": f"Bearer {key}"}
+        headers = {"Authorization": f"Bearer {key}"} if is_real_secret(key) else {}
     elif prov == "openai":
         target_url = f"{endpoint or 'https://api.openai.com/v1'}/models"
         headers = {"Authorization": f"Bearer {key}"}
@@ -167,45 +176,67 @@ async def fetch_models(
     else:  # custom / ollama / lm studio
         target_url = f"{endpoint or 'http://localhost:11434/v1'}/models"
         headers = {"Authorization": f"Bearer {key}"} if key else {}
+    if purpose == "transcription" and prov == "openrouter":
+        target_url += "?output_modalities=transcription"
 
     seen: dict[str, dict] = {}
+    error = f"A API não retornou modelos de {'transcrição' if purpose == 'transcription' else 'texto'}. Confira o endpoint ou informe o ID do modelo manualmente."
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(target_url, headers=headers)
             if resp.status_code == 200:
                 data = resp.json()
-                raw_list = data.get("data") or data.get("models") or []
+                raw_list = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else data
+                if not isinstance(raw_list, list):
+                    raise ValueError("Resposta da API não contém uma lista de modelos.")
                 for item in raw_list:
                     norm = _normalize_model(item)
                     if norm:
+                        if purpose == "transcription":
+                            if not _is_transcription_model(item):
+                                continue
+                            seen[norm["id"]] = norm
+                            continue
                         # Filtra modelos de embedding ou whisper se for listagem geral da OpenAI
                         mid_lower = norm["id"].lower()
-                        if any(x in mid_lower for x in ("whisper", "tts", "embedding", "dall-e", "moderation", "audio")):
+                        if _is_transcription_model(item) or any(x in mid_lower for x in ("whisper", "transcrib", "realtime", "tts", "embedding", "dall-e", "moderation")):
                             continue
                         seen[norm["id"]] = norm
             else:
                 logger.warning("[models] endpoint %s retornou status %d", target_url, resp.status_code)
+                error = {
+                    401: "Chave de API inválida ou expirada para este provedor.",
+                    403: "A chave não tem permissão para listar modelos neste endpoint.",
+                    404: "Endpoint de modelos não encontrado. Confira a URL base da API.",
+                    429: "Limite de consultas da API atingido. Aguarde e tente novamente.",
+                }.get(resp.status_code, f"A API de modelos respondeu HTTP {resp.status_code}. Tente novamente.")
+    except httpx.TimeoutException:
+        error = "A API demorou para responder. Confira a conexão e tente novamente."
     except Exception as exc:
         logger.warning("[models] falha ao buscar modelos ao vivo de %s: %s", target_url, exc)
+        error = "Não foi possível consultar a API de modelos. Confira o endpoint e a conexão."
 
     if seen:
-        models = list(seen.values())
-        _write_cache(prov, models)
+        models = sorted(seen.values(), key=lambda item: item["name"].casefold())
+        try:
+            _write_cache(cache_key, models)
+        except OSError:
+            logger.warning("[models] não foi possível persistir o cache")
         return {"models": models, "source": "live", "error": None, "cached_at": time.time()}
 
     # Se a busca falhar mas tivermos cache antigo ou presets
-    stale = _read_cache(prov, stale_ok=True)
+    stale = _read_cache(cache_key, stale_ok=True)
     if stale and stale.get("models"):
         return {
             "models": stale["models"],
             "source": "cache",
-            "error": "Não foi possível sincronizar com a API agora. Exibindo modelos em cache.",
+            "error": f"{error} Exibindo a última lista salva deste endpoint.",
             "cached_at": stale.get("cached_at"),
         }
 
     return {
-        "models": presets,
-        "source": "preset",
-        "error": None,
+        "models": [],
+        "source": "none",
+        "error": error,
         "cached_at": None,
     }

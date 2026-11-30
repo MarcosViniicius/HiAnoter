@@ -17,7 +17,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -29,6 +29,8 @@ _DEFAULT_DATA_DIR = "~/.hinoter-lite/data"
 
 # Sentinela usada no PATCH para "campo secreto não alterado".
 UNCHANGED_SECRET = "__unchanged__"
+# Sentinela usada no PATCH para REMOVER um segredo já salvo.
+UNSET_SECRET = "__clear__"
 
 
 def _expand_path(value: str) -> Path:
@@ -45,8 +47,21 @@ class Settings(BaseSettings):
     max_upload_mb: int = 300
     theme: str = "system"  # "system" | "dark" | "light"
 
-    transcription_provider: str = "local"  # "local" ou "openrouter"
+    # Armazenamento do áudio normalizado e do original enviado
+    audio_format: str = "flac"  # "flac" (lossless) | "opus" (voz, ~10x menor) | "wav"
+    keep_original_upload: bool = True  # False = apaga o upload após normalizar
+
+    # Modelos de IA: remove do disco os que ficarem sem uso por N dias (0 = nunca)
+    model_retention_days: int = 30
+
+    transcription_provider: Literal["local", "openrouter", "openai", "groq", "custom"] = "openrouter"
     openrouter_whisper_model: str = "openai/whisper-large-v3-turbo"
+    openai_transcription_model: str = "gpt-transcribe"
+    groq_api_key: str = ""
+    groq_transcription_model: str = "whisper-large-v3-turbo"
+    custom_transcription_base_url: str = ""
+    custom_transcription_api_key: str = ""
+    custom_transcription_model: str = ""
 
     whisper_model: str = "large-v3"
     whisper_device: str = "auto"
@@ -65,6 +80,17 @@ class Settings(BaseSettings):
     llm_chunk_token_limit: int = 12000
     llm_max_retries: int = 3
     llm_retry_base_delay: float = 2.0
+    auto_summarize: bool = True  # gera o resumo automaticamente ao fim da transcrição
+
+    # Concorrência do pipeline (nº de transcrições simultâneas). Vale após reiniciar.
+    pipeline_concurrency: int = 1
+
+    # Token de acesso opcional (vazio = app aberto, uso pessoal/local).
+    auth_token: str = ""
+
+    # Webhooks de integração (vazio = desligado).
+    webhook_url: str = ""
+    webhook_secret: str = ""
 
     # Multi-provedor LLM (OpenRouter, OpenAI, Google Gemini, Custom / Local / Ollama)
     llm_provider: str = "openrouter"  # "openrouter" | "openai" | "gemini" | "custom"
@@ -90,15 +116,15 @@ class Settings(BaseSettings):
 
         if prov == "openai":
             base_url = base_url or "https://api.openai.com/v1"
-            api_key = api_key or self.openai_api_key or self.openrouter_api_key
+            api_key = self.openai_api_key or api_key
             model = model or "gpt-4o-mini"
         elif prov == "gemini":
             base_url = base_url or "https://generativelanguage.googleapis.com/v1beta/openai"
-            api_key = api_key or self.gemini_api_key or self.openrouter_api_key
+            api_key = self.gemini_api_key or api_key
             model = model or "gemini-2.0-flash"
         elif prov == "custom":
             base_url = base_url or "http://localhost:11434/v1"
-            api_key = api_key or self.openrouter_api_key or "local"
+            api_key = api_key or "local"
             model = model or "llama3.2"
         else:  # openrouter
             prov = "openrouter"
@@ -112,6 +138,20 @@ class Settings(BaseSettings):
             "api_key": api_key,
             "model": model,
         }
+
+    def get_effective_transcription_config(self, provider: str | None = None, model: str | None = None) -> dict[str, str]:
+        prov = (provider or self.transcription_provider or "openrouter").strip().lower()
+        choices = {
+            "local": ("", "", self.whisper_model),
+            "openrouter": (self.openrouter_base_url, self.openrouter_api_key or (self.llm_api_key if self.llm_provider == "openrouter" else ""), self.openrouter_whisper_model),
+            "openai": ("https://api.openai.com/v1", self.openai_api_key, self.openai_transcription_model),
+            "groq": ("https://api.groq.com/openai/v1", self.groq_api_key, self.groq_transcription_model),
+            "custom": (self.custom_transcription_base_url, self.custom_transcription_api_key, self.custom_transcription_model),
+        }
+        if prov not in choices:
+            raise ValueError(f"Provedor de transcrição não reconhecido: {prov}")
+        base_url, api_key, default_model = choices[prov]
+        return {"provider": prov, "base_url": (base_url or "").strip().rstrip("/"), "api_key": (api_key or "").strip(), "model": (model or default_model or "").strip()}
 
     # ------------------------------------------------------------ derived
 
@@ -210,7 +250,7 @@ FIELDS: dict[str, FieldSpec] = {
     "data_dir": FieldSpec(
         "data_dir", "Armazenamento", "Pasta de dados (uploads, modelos, banco)",
         requires_restart=True,
-        help="Onde o HiNoter guarda uploads, áudios normalizados, modelos e o SQLite.",
+        help="Onde o HiAnoter guarda uploads, áudios normalizados, modelos e o SQLite.",
     ),
     "database_url": FieldSpec(
         "database_url", "Armazenamento", "URL do banco (SQLite)",
@@ -221,16 +261,43 @@ FIELDS: dict[str, FieldSpec] = {
         "max_upload_mb", "Armazenamento", "Limite de upload (MB)",
         ftype="int", help="Arquivos acima deste tamanho são recusados (HTTP 413).",
     ),
+    "pipeline_concurrency": FieldSpec(
+        "pipeline_concurrency", "Armazenamento", "Transcrições simultâneas",
+        ftype="int",
+        requires_restart=True,
+        help="Quantos jobs processar em paralelo (1–4). Acima de 1 ajuda em CPU/rede; na GPU, mantenha 1. Vale após reiniciar.",
+    ),
+    "audio_format": FieldSpec(
+        "audio_format", "Armazenamento", "Formato do áudio normalizado",
+        options=["flac", "opus", "wav"],
+        help="flac = lossless, ~50% menor que WAV (recomendado). opus = voz ~10x menor (lossy leve, transcrição praticamente igual). wav = PCM sem compressão (maior).",
+    ),
+    "keep_original_upload": FieldSpec(
+        "keep_original_upload", "Armazenamento", "Manter o áudio original após normalizar",
+        ftype="bool",
+        help="Desligue para apagar o arquivo enviado depois de normalizar (economiza mais espaço; o áudio da gravação passa a ser o arquivo normalizado).",
+    ),
+    "model_retention_days": FieldSpec(
+        "model_retention_days", "Armazenamento", "Dias antes de remover modelos de IA não usados",
+        ftype="int",
+        help="Modelos Whisper que ficarem sem uso por este período são apagados do disco e baixados de novo quando necessário. 0 = nunca remover. O modelo do motor ativo é sempre preservado.",
+    ),
     # --- transcrição ---
     "transcription_provider": FieldSpec(
         "transcription_provider", "Transcrição", "Provedor de Transcrição",
-        options=["local", "openrouter"],
-        help="local = Whisper offline no seu hardware (rápido/privado). openrouter = Nuvem via OpenRouter (openai/whisper-large-v3-turbo).",
+        options=["openrouter", "openai", "groq", "custom", "local"],
+        help="OpenRouter é o padrão. Também aceita OpenAI, Groq, endpoint de áudio compatível com OpenAI ou Whisper local offline.",
     ),
     "openrouter_whisper_model": FieldSpec(
         "openrouter_whisper_model", "Transcrição", "Modelo na Nuvem (OpenRouter)",
         help="Modelo de áudio no OpenRouter (padrão: openai/whisper-large-v3-turbo).",
     ),
+    "openai_transcription_model": FieldSpec("openai_transcription_model", "Transcrição", "Modelo de transcrição OpenAI"),
+    "groq_transcription_model": FieldSpec("groq_transcription_model", "Transcrição", "Modelo de transcrição Groq"),
+    "groq_api_key": FieldSpec("groq_api_key", "Transcrição", "Chave Groq", ftype="secret", help="Chave usada somente para a API Groq."),
+    "custom_transcription_base_url": FieldSpec("custom_transcription_base_url", "Transcrição", "URL base da API de áudio", help="Endpoint compatível com OpenAI, incluindo /v1 quando necessário. Deve oferecer /audio/transcriptions."),
+    "custom_transcription_api_key": FieldSpec("custom_transcription_api_key", "Transcrição", "Chave da API de áudio personalizada", ftype="secret"),
+    "custom_transcription_model": FieldSpec("custom_transcription_model", "Transcrição", "Modelo de áudio personalizado"),
     "whisper_model": FieldSpec(
         "whisper_model", "Transcrição", "Modelo Whisper Local",
         options=["large-v3", "large-v3-turbo", "medium", "small", "base", "tiny"],
@@ -317,6 +384,11 @@ FIELDS: dict[str, FieldSpec] = {
         "llm_retry_base_delay", "Inteligência Artificial (LLM)", "Atraso inicial do retry (s)",
         ftype="float", help="Base do backoff exponencial (2^tentativa × este valor).",
     ),
+    "auto_summarize": FieldSpec(
+        "auto_summarize", "Inteligência Artificial (LLM)", "Gerar resumo automaticamente após transcrever",
+        ftype="bool",
+        help="Ao terminar a transcrição, gera o resumo no estilo salvo sem precisar clicar. Requer um provedor de IA configurado.",
+    ),
     # --- notion ---
     "notion_api_key": FieldSpec(
         "notion_api_key", "Export (Notion)", "Integration Token",
@@ -326,12 +398,28 @@ FIELDS: dict[str, FieldSpec] = {
         "notion_database_id", "Export (Notion)", "ID da database",
         help="ID do banco Notion compartilhado com a integration.",
     ),
+    # --- segurança ---
+    "auth_token": FieldSpec(
+        "auth_token", "Segurança", "Token de acesso (opcional)",
+        ftype="secret",
+        help="Se definido, todas as rotas /api exigem este token (header X-Auth-Token, Bearer ou ?token=). Deixe vazio para uso aberto em localhost.",
+    ),
+    # --- integrações ---
+    "webhook_url": FieldSpec(
+        "webhook_url", "Integrações", "Webhook URL (opcional)",
+        help="Se definido, o HiAnoter envia um POST JSON ao concluir/falhar um job (ideal para n8n, Zapier, bots). Vazio = desligado.",
+    ),
+    "webhook_secret": FieldSpec(
+        "webhook_secret", "Integrações", "Webhook secret (assinatura HMAC)",
+        ftype="secret",
+        help="Se definido, cada POST inclui o header X-HiAnoter-Signature: sha256=<hmac do corpo>.",
+    ),
 }
 
 _FIELDS = frozenset(FIELDS)
 _INT_KEYS = frozenset(k for k, s in FIELDS.items() if s.ftype == "int")
 _FLOAT_KEYS = frozenset(k for k, s in FIELDS.items() if s.ftype == "float")
-_SECRET_KEYS = frozenset(k for k, s in FIELDS.items() if s.secret)
+_SECRET_KEYS = frozenset(k for k, s in FIELDS.items() if s.is_secret)
 
 
 # ---------------------------------------------------------------- store
@@ -351,6 +439,34 @@ def settings_file_path() -> Path:
     return _overrides_path()
 
 
+def _decrypt_overrides(data: dict[str, Any]) -> dict[str, Any]:
+    """Descriptografa segredos persistidos (prefixo 'v2:') mantendo legado em texto puro."""
+    if not data:
+        return data
+    from .services.crypto import decrypt_secret
+
+    out = dict(data)
+    for key in _SECRET_KEYS & set(out):
+        val = out.get(key)
+        if isinstance(val, str) and val.startswith("v2:"):
+            out[key] = decrypt_secret(val)
+    return out
+
+
+def _encrypt_overrides(data: dict[str, Any]) -> dict[str, Any]:
+    """Criptografa segredos antes de gravar; valores já criptografados passam intactos."""
+    if not data:
+        return data
+    from .services.crypto import encrypt_secret
+
+    out = dict(data)
+    for key in _SECRET_KEYS & set(out):
+        val = out.get(key)
+        if isinstance(val, str) and val and not val.startswith("v2:"):
+            out[key] = encrypt_secret(val)
+    return out
+
+
 def _read_overrides() -> dict[str, Any]:
     global _overrides
     with _lock:
@@ -367,18 +483,19 @@ def _read_overrides() -> dict[str, Any]:
                         data = parsed
             except (json.JSONDecodeError, OSError) as exc:
                 logger.warning("[config] settings.json inválido em %s: %s", path, exc)
-        _overrides = data
-        return dict(data)
+        _overrides = _decrypt_overrides(data)
+        return dict(_overrides)
 
 
 def _write_overrides(new_data: dict[str, Any]) -> None:
     global _overrides
     path = _overrides_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    to_store = _encrypt_overrides(new_data)
     fd, tmp = tempfile.mkstemp(prefix="settings", suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(new_data, fh, ensure_ascii=False, indent=2)
+            json.dump(to_store, fh, ensure_ascii=False, indent=2)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, str(path))
@@ -457,35 +574,55 @@ def is_real_secret(value: str | None) -> bool:
     return True
 
 
+def _merge_settings_patch(overrides: dict[str, Any], patch: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    unknown = [key for key in patch if key not in FIELDS]
+    if unknown:
+        raise ValueError(f"Configuração desconhecida: {', '.join(sorted(unknown))}")
+    merged = dict(overrides)
+    touched: list[str] = []
+    for key, value in patch.items():
+        spec = FIELDS[key]
+        if spec.is_secret:
+            if value is None or value == UNCHANGED_SECRET:
+                continue
+            if value == UNSET_SECRET:
+                # remoção explícita do segredo (ex.: desligar autenticação)
+                merged.pop(key, None)
+                touched.append(key)
+                continue
+            if value == "":
+                continue  # vazio = manter o valor atual
+            value = str(value).strip()
+            if value:
+                merged[key] = value
+                touched.append(key)
+            continue
+        if value is None or value == "":
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+        touched.append(key)
+    return merged, touched
+
+
+def preview_settings(patch: dict[str, Any]) -> Settings:
+    """Validate an unsaved form using the same merge rules, without runtime or disk changes."""
+    with _lock:
+        merged, _ = _merge_settings_patch(_read_overrides(), patch)
+        try:
+            return Settings(**{**Settings().model_dump(), **merged})
+        except ValidationError as exc:
+            raise ValueError(_validation_msg(exc)) from exc
+
+
 def update_settings(patch: dict[str, Any]) -> dict:
     """Aplica patch e persiste. Erros de validação sobem ValueError.
 
     Retorna: {ok, updated, requires_restart, notice}.
     """
-    unknown = [k for k in patch if k not in FIELDS]
-    if unknown:
-        raise ValueError(f"Configuração desconhecida: {', '.join(sorted(unknown))}")
-
     with _lock:
-        overrides = _read_overrides()
-        previous = dict(overrides)
-        merged = dict(overrides)
-        touched: list[str] = []
-        for key, value in patch.items():
-            spec = FIELDS[key]
-            if spec.is_secret:
-                if value is None or value == UNCHANGED_SECRET or value == "":
-                    continue
-                value = str(value).strip()
-                if value:
-                    merged[key] = value
-                    touched.append(key)
-                continue
-            if value is None or value == "":
-                merged.pop(key, None)
-            else:
-                merged[key] = value
-            touched.append(key)
+        previous = _read_overrides()
+        merged, touched = _merge_settings_patch(previous, patch)
 
         base = Settings().model_dump()
         try:
@@ -526,7 +663,16 @@ def reset_settings() -> dict:
 
 
 _WHISPER_KEYS = frozenset(
-    {"whisper_model", "whisper_device", "whisper_engine", "whisper_language", "whisper_cpu_threads"}
+    {
+        "whisper_model",
+        "whisper_device",
+        "whisper_engine",
+        "whisper_language",
+        "whisper_cpu_threads",
+        "whisper_mode",
+        "whisper_beam_size",
+        "whisper_temperature_fallback",
+    }
 )
 
 

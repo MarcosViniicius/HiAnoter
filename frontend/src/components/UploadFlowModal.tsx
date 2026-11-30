@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Camera,
@@ -15,14 +16,20 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useUploadRecording, useUploadDocumentsBatch, useCreateDocumentNote } from "@/hooks/queries";
+import { useUploadRecording, useUploadDocument, useCreateDocumentNote, useProcessRecording } from "@/hooks/queries";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSettings } from "@/hooks/useSettings";
+import { configuredTranscription } from "@/lib/transcription";
 import { CameraCaptureModal } from "./CameraCaptureModal";
 import { QuickTranscriptionSettingsModal } from "./QuickTranscriptionSettingsModal";
 import { Button } from "./ui/button";
 import { Progress } from "./ui/progress";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { TranscriptionLanguageSelect } from "./TranscriptionLanguageSelect";
+import { AudioPreprocessingOption } from "./AudioPreprocessingOption";
+import { createUploadSession, runUploadSession } from "@/lib/upload-session";
 
 export interface AttachedNoteItem {
   id: string;
@@ -42,22 +49,25 @@ export function UploadFlowModal({
   onComplete: (recordingId: string) => void;
   onOpenSettings?: () => void;
 }) {
-  const { data: settingsData } = useSettings();
+  const { data: settingsData, isPending: settingsPending, error: settingsError, refetch: reloadSettings } = useSettings();
   const defaultTitle = file.name
     .replace(/\.[^/.]+$/, "")
     .replace(/[_-]+/g, " ")
     .trim();
 
   // Obtém configurações padrão centralizadas
-  const currentTransProvider = (settingsData?.settings.find((s) => s.key === "transcription_provider")?.value as string) || "local";
-  const currentWhisperModel = (settingsData?.settings.find((s) => s.key === "whisper_model")?.value as string) || "large-v3";
+  const { provider: currentTransProvider, model: transcriptionModel, engineLabel, isCloud } = configuredTranscription(settingsData);
   const currentLanguage = (settingsData?.settings.find((s) => s.key === "whisper_language")?.value as string) || "";
+  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
+  const [audioPreprocessing, setAudioPreprocessing] = useState(false);
 
   const [title, setTitle] = useState(defaultTitle);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [attachedNotes, setAttachedNotes] = useState<AttachedNoteItem[]>([]);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const queryClient = useQueryClient();
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   // Note/Link input form state
   const [showAddMode, setShowAddMode] = useState<null | "text" | "url">(null);
@@ -70,12 +80,19 @@ export function UploadFlowModal({
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStepText, setUploadStepText] = useState("Enviando gravação…");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const sessionRef = useRef(createUploadSession());
+  const attemptRef = useRef<Parameters<typeof runUploadSession>[1] | null>(null);
+  const hasSavedRecording = Boolean(sessionRef.current.recordingId);
+  const close = () => { if (!isUploading && !sessionRef.current.running) onClose(); };
+  useFocusTrap(!quickSettingsOpen && !cameraModalOpen, panelRef, close);
 
   const uploadRecording = useUploadRecording();
-  const uploadBatch = useUploadDocumentsBatch();
+  const processRecording = useProcessRecording();
+  const uploadDocument = useUploadDocument();
   const createNote = useCreateDocumentNote();
 
   const handleAddFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (sessionRef.current.running || sessionRef.current.recordingId) return;
     const files = e.target.files;
     if (!files) return;
     const newFiles: File[] = [];
@@ -87,6 +104,7 @@ export function UploadFlowModal({
   };
 
   const handleFilesBatch = (files: FileList | File[]) => {
+    if (sessionRef.current.running || sessionRef.current.recordingId) return;
     const newFiles: File[] = [];
     for (let i = 0; i < files.length; i++) {
       newFiles.push(files[i]);
@@ -121,6 +139,7 @@ export function UploadFlowModal({
   }, []);
 
   const handleCameraCapture = (capturedFile: File) => {
+    if (sessionRef.current.running || sessionRef.current.recordingId) return;
     setAttachedFiles((prev) => [...prev, capturedFile]);
   };
 
@@ -151,6 +170,7 @@ export function UploadFlowModal({
   const [uploadStats, setUploadStats] = useState<{ loaded: number; total: number } | null>(null);
 
   const handleStartUpload = async () => {
+    if (isUploading || sessionRef.current.running) return;
     setIsUploading(true);
     setErrorMsg(null);
     setUploadProgress(0);
@@ -170,76 +190,69 @@ export function UploadFlowModal({
     }
 
     try {
-      const res = await uploadRecording.mutateAsync({
-        file,
-        title: title.trim() || undefined,
-        deferred: false,
-        transcriptionProvider: currentTransProvider as any,
-        whisperModel: currentTransProvider === "openrouter" ? "openai/whisper-large-v3-turbo" : currentWhisperModel,
-        onProgress: (pct, loaded, total) => {
-          setUploadStats({ loaded, total });
-          const mappedPct = Math.min(85, Math.max(1, Math.round(pct * 0.85)));
-          setUploadProgress(mappedPct);
-          if (pct >= 100) {
-            setUploadStepText("Áudio enviado! Servidor preparando processamento…");
-          } else {
-            setUploadStepText(`Enviando áudio principal (${formatBytes(loaded)} de ${formatBytes(total)})…`);
+      attemptRef.current ??= {
+        files: [...attachedFiles],
+        notes: allNotes.map((note) => ({
+          key: note.id,
+          filename: note.title,
+          docType: note.type === "url" ? (/youtu\.?be/i.test(note.content) ? "youtube" : "url") : "text",
+          contentText: note.content,
+        })),
+        uploadAudio: () => uploadRecording.mutateAsync({
+          file,
+          title: title.trim() || undefined,
+          deferred: true,
+          transcriptionProvider: currentTransProvider,
+          language: languageOverride ?? currentLanguage,
+          audioPreprocessing,
+          whisperModel: transcriptionModel,
+          onProgress: (pct, loaded, total) => {
+            setUploadStats({ loaded, total });
+            const mappedPct = Math.min(85, Math.max(1, Math.round(pct * 0.85)));
+            setUploadProgress(mappedPct);
+            if (pct >= 100) {
+              setUploadStepText("Áudio enviado! Servidor preparando processamento…");
+            } else {
+              setUploadStepText(`Enviando áudio principal (${formatBytes(loaded)} de ${formatBytes(total)})…`);
+            }
+          },
+        }),
+        uploadFile: (recordingId, attachedFile) => uploadDocument.mutateAsync({ recordingId, file: attachedFile }),
+        uploadNote: (recordingId, note) => createNote.mutateAsync({ recordingId, ...note }),
+        process: (id) => processRecording.mutateAsync({ id, language: languageOverride ?? currentLanguage }),
+        onStep: (step, label) => {
+          if (step === "file" || step === "note") {
+            setUploadProgress(step === "file" ? 90 : 96);
+            setUploadStepText(`${step === "file" ? "Anexando" : "Salvando"} ${label}…`);
+          } else if (step === "process") {
+            setUploadProgress(100);
+            setUploadStepText("Iniciando processamento com os materiais anexados…");
           }
         },
-      });
-
-      const recordingId = res.id;
-
-      // Anexar documentos selecionados em lote
-      if (attachedFiles.length > 0) {
-        setUploadStepText(`Anexando ${attachedFiles.length} documento(s) de apoio…`);
-        try {
-          await uploadBatch.mutateAsync({ recordingId, files: attachedFiles });
-        } catch (docErr) {
-          console.error("Erro ao enviar lote de documentos", docErr);
-        }
-        setUploadProgress(90);
-      }
-
-      // Anexar notas e links de apoio
-      if (allNotes.length > 0) {
-        setUploadStepText(`Salvando ${allNotes.length} material(is) e notas de apoio…`);
-        for (const noteItem of allNotes) {
-          try {
-            const isYouTube = noteItem.type === "url" && /youtu\.?be/i.test(noteItem.content);
-            const docType = noteItem.type === "url" ? (isYouTube ? "youtube" : "url") : "text";
-            await createNote.mutateAsync({
-              recordingId,
-              docType,
-              filename: noteItem.title || (noteItem.type === "url" ? noteItem.content : "Nota de Contexto"),
-              contentText: noteItem.content,
-            });
-          } catch (nErr) {
-            console.error("Erro ao anexar nota/link", nErr);
-          }
-        }
-        setUploadProgress(96);
-      }
-
-      setUploadProgress(100);
+      };
+      const recordingId = await runUploadSession(sessionRef.current, attemptRef.current);
       setUploadStepText("Pronto! Abrindo transcrição…");
-      setTimeout(() => {
-        onComplete(recordingId);
-      }, 250);
+      // Garante que Detalhe/Documentos abram com dados frescos (sem F5).
+      await queryClient.invalidateQueries({ queryKey: ["recording", recordingId] });
+      await queryClient.invalidateQueries({ queryKey: ["recording_documents", recordingId] });
+      await queryClient.invalidateQueries({ queryKey: ["recordings"] });
+      onComplete(recordingId);
     } catch (err: any) {
       setIsUploading(false);
+      if (!sessionRef.current.recordingId) attemptRef.current = null;
       setErrorMsg(err.message || "Falha ao enviar e processar o áudio.");
     }
   };
 
   const totalAttachments = attachedFiles.length + attachedNotes.length;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-fade-in"
+      ref={panelRef}
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-fade-in"
     >
       <div className="relative w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden rounded-3xl border border-line bg-paper shadow-2xl transition-all">
         {/* Header */}
@@ -258,7 +271,7 @@ export function UploadFlowModal({
           {!isUploading && (
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               className="rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
               aria-label="Fechar"
             >
@@ -270,15 +283,19 @@ export function UploadFlowModal({
         {/* Body scrollable */}
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
           {errorMsg && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-danger-line bg-danger-bg p-3.5 text-xs text-danger-fg">
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-danger-line bg-danger-bg p-3.5 text-xs text-danger-fg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span className="flex-1 leading-relaxed">{errorMsg}</span>
-              <button onClick={() => setErrorMsg(null)} className="opacity-80 hover:opacity-100">
+              <button onClick={() => setErrorMsg(null)} aria-label="Fechar aviso" className="opacity-80 hover:opacity-100">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
+          {hasSavedRecording && !isUploading && <p className="text-xs text-ink-soft">
+            O áudio já está salvo. Tentar novamente retoma a etapa que falhou e preserva os materiais enviados.
+          </p>}
+          <fieldset disabled={isUploading || hasSavedRecording} className="min-w-0 space-y-4">
           {/* Title Input */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink flex items-center justify-between">
@@ -313,6 +330,7 @@ export function UploadFlowModal({
                 onDragOver={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  if (hasSavedRecording) return;
                   setIsDragging(true);
                 }}
                 onDragLeave={(e) => {
@@ -335,7 +353,7 @@ export function UploadFlowModal({
               >
                 {isDragging && (
                   <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 border-2 border-dashed border-accent p-4 text-center">
-                    <UploadCloud className="h-6 w-6 text-accent animate-bounce mb-1" />
+                    <UploadCloud className="h-6 w-6 text-accent animate-pulse-soft motion-reduce:animate-none mb-1" />
                     <p className="text-xs font-bold text-ink">Solte os documentos aqui para anexar</p>
                   </div>
                 )}
@@ -515,6 +533,7 @@ export function UploadFlowModal({
                           onClick={() => handleRemoveFile(i)}
                           className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
                           title="Remover anexo"
+                          aria-label={`Remover anexo ${af.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -548,6 +567,7 @@ export function UploadFlowModal({
                             onClick={() => handleRemoveNote(n.id)}
                             className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
                             title="Remover"
+                            aria-label={`Remover ${n.title || "nota"}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -563,13 +583,13 @@ export function UploadFlowModal({
               <div className="rounded-2xl border border-line bg-surface p-4 space-y-2 shadow-soft">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    {currentTransProvider === "openrouter" ? (
+                    {isCloud ? (
                       <Cloud className="h-4 w-4 text-accent" />
                     ) : (
                       <Cpu className="h-4 w-4 text-accent" />
                     )}
                     <span className="text-xs font-bold text-ink">
-                      Motor de transcrição: {currentTransProvider === "openrouter" ? "Whisper via OpenRouter" : `Whisper Local (${currentWhisperModel})`}
+                      Motor de transcrição: {engineLabel}
                     </span>
                   </div>
                   <button
@@ -582,8 +602,10 @@ export function UploadFlowModal({
                   </button>
                 </div>
                 <p className="text-[11.5px] text-ink-soft leading-relaxed">
-                  Esta transcrição será processada usando sua <strong>configuração padrão</strong> do sistema ({currentTransProvider === "openrouter" ? "Nuvem OpenRouter" : `Whisper Local ${currentWhisperModel}`} · {currentLanguage ? currentLanguage : "Auto-detect"}).
+                  Motor configurado: {engineLabel}.
                 </p>
+                <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isUploading} />
+                <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isUploading} />
               </div>
             </>
           ) : (
@@ -602,29 +624,33 @@ export function UploadFlowModal({
                     : formatBytes(file.size)}
                 </span>
                 <span>
-                  {currentTransProvider === "openrouter"
-                    ? "Motor: OpenRouter Whisper Turbo"
-                    : `Motor: Whisper Local (${currentWhisperModel})`}
+                  {engineLabel}
                 </span>
               </div>
             </div>
           )}
+          </fieldset>
         </div>
 
         {/* Footer Actions */}
+        {settingsError && <div role="alert" className="px-5 py-3 text-sm text-danger-fg">
+          Não foi possível carregar as configurações.
+          <Button variant="ghost" size="sm" onClick={() => void reloadSettings()}>Tentar novamente</Button>
+        </div>}
         {!isUploading && (
           <div className="flex items-center justify-end gap-2.5 border-t border-line bg-surface2/30 px-5 py-3.5 shrink-0">
-            <Button variant="surface" size="sm" onClick={onClose}>
-              Cancelar
+            <Button variant="surface" size="sm" onClick={close}>
+              {hasSavedRecording ? "Fechar" : "Cancelar"}
             </Button>
             <Button
               variant="primary"
               size="sm"
               onClick={handleStartUpload}
+              disabled={settingsPending || Boolean(settingsError)}
               className="shadow-soft"
             >
               <Sparkles className="h-3.5 w-3.5 mr-1" />
-              Iniciar Transcrição
+              {settingsPending ? "Carregando configurações…" : hasSavedRecording || errorMsg ? "Tentar novamente" : "Iniciar Transcrição"}
             </Button>
           </div>
         )}
@@ -642,6 +668,7 @@ export function UploadFlowModal({
         onClose={() => setQuickSettingsOpen(false)}
         defaultTab="transcription"
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

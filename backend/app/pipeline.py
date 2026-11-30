@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +16,7 @@ from .config import get_settings
 from .database import async_session
 from .events import hub
 from .models import Recording, RecordingStatus
-from .services.ffmpeg import FfmpegError, normalize_to_wav
-from .services.summarize import summarize_transcript
+from .services.ffmpeg import FfmpegError, audio_extension, transcode_audio
 from .services.transcription import ensure_model, transcribe_sync
 
 logger = logging.getLogger("hinoter.pipeline")
@@ -32,6 +33,45 @@ def _readable_error(exc: BaseException) -> str:
     return msg[:500]
 
 
+def _discard_original_upload(recording: Recording) -> None:
+    """Apaga o upload original (com guarda sob DATA_DIR) para economizar espaço."""
+    if not recording.original_file_path:
+        return
+    try:
+        base = get_settings().data_path.resolve()
+        p = Path(recording.original_file_path).resolve()
+        if str(p).startswith(str(base)) and p.is_file():
+            p.unlink(missing_ok=True)
+            logger.info("[pipeline] original descartado após normalizar: %s", p.name)
+    except OSError:
+        logger.warning("[pipeline] nao foi possivel apagar o original %s", recording.original_file_path)
+
+
+def _llm_ready(s) -> bool:
+    """Só auto-resume se houver um provedor de IA utilizável (evita erro desnecessário)."""
+    try:
+        cfg = s.get_effective_llm_config()
+    except Exception:  # noqa: BLE001
+        return False
+    if (cfg.get("provider") or "") == "custom":
+        return True
+    key = cfg.get("api_key") or ""
+    return bool(key and s.is_real_secret(key))
+
+
+def _maybe_auto_summarize(recording: Recording) -> None:
+    """Dispara o resumo em segundo plano quando habilitado (não bloqueia a fila)."""
+    if recording.execution_mode == "MATERIALS":
+        return
+    s = get_settings()
+    if not s.auto_summarize or not _llm_ready(s):
+        return
+    from .services.summary_job import gather_and_run_summary
+
+    asyncio.create_task(gather_and_run_summary(recording.id, style=recording.summary_style))
+    logger.info("[pipeline] auto-resumo agendado para %s", recording.id)
+
+
 async def publish_state(recording: Recording, event: str = "progress") -> None:
     data: dict[str, Any] = {
         "id": recording.id,
@@ -42,29 +82,51 @@ async def publish_state(recording: Recording, event: str = "progress") -> None:
         "summary_style": recording.summary_style,
         "active_transcription_id": recording.active_transcription_id,
         "active_summary_id": recording.active_summary_id,
+        "audio_preprocessing_stage": recording.audio_preprocessing_stage,
     }
     if recording.error_message:
         data["error_message"] = recording.error_message
+    try:
+        from .queue import queue as _queue
+        pos = _queue.position_for(recording.id)
+        if pos is not None:
+            data["queue_position"] = pos
+    except Exception:  # noqa: BLE001
+        pass
     await hub.publish(recording.id, event, data)
 
 
-async def recover_stale_recordings() -> None:
-    """Reset TRANSCRIBING/SUMMARIZING rows left over from a previous process."""
+async def recover_stale_recordings() -> list[str]:
+    """Re-enfileira jobs interrompidos por restart (fila persistente via DB).
+
+    TRANSCRIBING/SUMMARIZING órfãos voltam para QUEUED para o worker retomar.
+    Retorna os ids para re-enfileirar após `queue.start()`.
+    """
+    from .models import RecordingStatus as _RS
+
     async with async_session() as db:
         result = await db.execute(
             select(Recording).where(
-                Recording.status.in_([RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value])
+                Recording.status.in_([_RS.TRANSCRIBING.value, _RS.SUMMARIZING.value, _RS.QUEUED.value])
             )
         )
         stale = result.scalars().all()
+        ids: list[str] = []
         for rec in stale:
-            rec.status = RecordingStatus.FAILED.value
-            rec.error_message = (
-                rec.error_message
-                or "O processo foi reiniciado durante o processamento. Use 'Tentar novamente' para continuar."
-            )
-            logger.warning("[pipeline] %s marcada como FAILED apos restart do backend", rec.id)
+            rec.audio_preprocessing_stage = None
+            if rec.status == _RS.SUMMARIZING.value:
+                rec.status = _RS.COMPLETED.value
+                rec.summary_error_message = "A geração do resumo foi interrompida. Gere o resumo novamente para continuar."
+                continue
+            if rec.status in (_RS.TRANSCRIBING.value, _RS.SUMMARIZING.value):
+                rec.status = _RS.QUEUED.value
+                rec.error_message = (
+                    "Processamento interrompido pelo restart — re-enfileirado automaticamente."
+                )
+                logger.warning("[pipeline] %s re-enfileirado apos restart do backend", rec.id)
+            ids.append(rec.id)
         await db.commit()
+        return ids
 
 
 async def _run_transcription(
@@ -73,55 +135,66 @@ async def _run_transcription(
     provider: str | None = None,
     model: str | None = None,
     language: str | None = None,
+    audio_source: Path | None = None,
+    progress_start: int = 0,
 ) -> None:
     s = get_settings()
     effective_provider = (provider or s.transcription_provider or "local").strip().lower()
     progress: dict[str, int] = {"pct": 0}
+    transcription_path = str(audio_source) if audio_source is not None else str(recording.file_path)
 
     def on_progress(pct: int) -> None:
-        progress["pct"] = pct
+        progress["pct"] = progress_start + int(pct * (100 - progress_start) / 100)
 
-    if effective_provider == "openrouter":
-        from .services.transcription import transcribe_openrouter
-        engine_name = "openrouter"
-        model_name = model or s.openrouter_whisper_model or "openai/whisper-large-v3-turbo"
+    if effective_provider != "local":
+        from .services.transcription import transcribe_cloud
+        cfg = s.get_effective_transcription_config(effective_provider, model)
+        engine_name = effective_provider
+        model_name = cfg["model"]
 
-        recording.progress_pct = 15
+        recording.progress_pct = max(15, progress_start)
         await db.commit()
         await publish_state(recording)
 
         task = asyncio.create_task(
-            transcribe_openrouter(
-                str(recording.file_path),
+            transcribe_cloud(
+                transcription_path,
+                provider=effective_provider,
                 model=model_name,
-                language=language or s.whisper_language,
+                language=language,
                 on_progress=on_progress,
             )
         )
     else:
         # Local whisper (faster-whisper ou whisper-cpp)
-        info = device_mod.get_current()
-        await ensure_model()
-        engine_name = str(info.engine)
         model_name = model or str(s.whisper_model)
+        loaded_model = await ensure_model(model_name)
+        engine_name = str(device_mod.get_current().engine)
 
         task = asyncio.create_task(
-            asyncio.to_thread(transcribe_sync, str(recording.file_path), on_progress)
+            asyncio.to_thread(
+                transcribe_sync, transcription_path, on_progress,
+                language=language, model=loaded_model, model_name=model_name, engine=engine_name,
+            )
         )
 
-    last_pct = 0
-    while not task.done():
-        await asyncio.sleep(POLL_INTERVAL)
-        pct = progress["pct"]
-        if 0 < pct < 100 and pct != last_pct:
-            last_pct = pct
-            recording.progress_pct = pct
-            await db.commit()
-            await publish_state(recording)
+    last_pct = recording.progress_pct
     try:
+        while not task.done():
+            await asyncio.sleep(POLL_INTERVAL)
+            pct = progress["pct"]
+            if last_pct < pct < 100:
+                last_pct = pct
+                recording.progress_pct = pct
+                await db.commit()
+                await publish_state(recording)
         text, segments, duration = await task
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"Falha na transcricao ({effective_provider}): {_readable_error(exc)}") from exc
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     # Busca próxima versão de transcrição
     from .models import TranscriptionVersion
@@ -178,6 +251,7 @@ async def process_recording(
         recording.status = RecordingStatus.TRANSCRIBING.value
         recording.progress_pct = 0
         recording.error_message = None
+        recording.audio_preprocessing_stage = None
         await db.commit()
         await publish_state(recording)
 
@@ -186,27 +260,66 @@ async def process_recording(
             if not recording.file_path:
                 if not recording.original_file_path or not Path(recording.original_file_path).exists():
                     raise FfmpegError("Arquivo de audio original nao foi encontrado em disco.")
-                wav_path = await normalize_to_wav(
-                    Path(recording.original_file_path),
-                    get_settings().audio_path / f"{recording.id}.wav",
-                )
-                recording.file_path = str(wav_path)
+                s = get_settings()
+                if os.getenv("HIANOTER_ANDROID"):
+                    # App Android: mantém o arquivo enviado/gravado como mídia de
+                    # reprodução (webm/opus/m4a) — a decodificação para o Whisper
+                    # acontece sob demanda via MediaCodec, sem re-encode.
+                    src = Path(recording.original_file_path)
+                    ext = src.suffix.lower() or ".bin"
+                    dest = s.audio_path / f"{recording.id}{ext}"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if src.resolve() != dest.resolve():
+                        await asyncio.to_thread(shutil.copy2, src, dest)
+                    recording.file_path = str(dest)
+                else:
+                    fmt = (s.audio_format or "flac").lower()
+                    dest = s.audio_path / f"{recording.id}{audio_extension(fmt)}"
+                    audio_path = await transcode_audio(Path(recording.original_file_path), dest, fmt)
+                    recording.file_path = str(audio_path)
                 await db.commit()
+
+                # Opcional: descarta o original já normalizado (economiza espaço)
+                if not s.keep_original_upload and not recording.original_audio_protected:
+                    _discard_original_upload(recording)
+
+            preparation = {}
+            if recording.audio_preprocessing:
+                from .services.audio_preprocessing import select_audio
+
+                async def report_stage(stage: str, pct: int) -> None:
+                    recording.audio_preprocessing_stage = stage
+                    recording.progress_pct = max(recording.progress_pct, pct)
+                    await db.commit()
+                    await publish_state(recording)
+
+                await report_stage("analyzing", 1)
+                source = await select_audio(Path(recording.file_path), get_settings().data_path, recording.id, report_stage)
+                recording.audio_preprocessing_stage = None
+                recording.progress_pct = 25
+                await db.commit()
+                await publish_state(recording)
+                preparation = {"audio_source": source, "progress_start": 25}
 
             # --- 2. Transcribe (Automático em segundo plano) ----------------
             await _run_transcription(
                 recording,
                 db,
-                provider=provider,
-                model=model,
-                language=language,
+                provider=provider or recording.transcription_provider,
+                model=model or recording.whisper_model,
+                language=language if language is not None else recording.language,
+                **preparation,
             )
+
+            # --- 3. Auto-resumo (opcional) ----------------------------------
+            _maybe_auto_summarize(recording)
 
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("[pipeline] falha em %s", recording_id)
             recording.status = RecordingStatus.FAILED.value
+            recording.audio_preprocessing_stage = None
             recording.error_message = _readable_error(exc)
             await db.commit()
             await publish_state(recording, event="error")

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Camera,
   Check,
@@ -8,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "./ui/button";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 
 export function CameraCaptureModal({
   open,
@@ -26,6 +28,8 @@ export function CameraCaptureModal({
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const fileFallbackRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(open, panelRef, onClose);
 
   const stopStream = () => {
     if (streamRef.current) {
@@ -144,8 +148,14 @@ export function CameraCaptureModal({
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in">
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Captura por câmera"
+      ref={panelRef}
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+    >
       <div className="relative flex flex-col w-full max-w-xl rounded-3xl border border-line bg-paper shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-line bg-surface/80">
@@ -261,6 +271,7 @@ export function CameraCaptureModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

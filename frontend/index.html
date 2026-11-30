@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#F5F2ED" />
     <meta
       name="description"
@@ -11,6 +11,30 @@
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>HiAnoter-Lite</title>
+    <script>
+      // Aplica o tema resolvido antes da primeira pintura para evitar FOUC.
+      // Mantém a mesma chave/logica do ThemeContext (src/context/ThemeContext.tsx).
+      (function () {
+        try {
+          var KEY = "hinoter_theme";
+          var saved = localStorage.getItem(KEY);
+          var theme = saved === "dark" || saved === "light" || saved === "system" ? saved : "system";
+          var isDark =
+            theme === "dark" ||
+            (theme === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.classList.toggle("dark", isDark);
+          root.setAttribute("data-theme", isDark ? "dark" : "light");
+          root.style.colorScheme = isDark ? "dark" : "light";
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", isDark ? "#14120E" : "#F5F2ED");
+        } catch (e) {
+          /* no-op: sem localStorage o tema padrao (system/claro) e aplicado pelo React */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

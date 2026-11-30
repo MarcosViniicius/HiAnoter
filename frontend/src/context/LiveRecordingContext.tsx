@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import {
   liveRecordingService,
   type LiveRecordingStatus,
 } from "@/services/liveRecordingService";
 import type { SummaryStyle } from "@/types";
+import type { RecordingNotificationPermission } from "@/lib/recording-notifications";
 
 export interface LiveNote {
   id: string;
@@ -21,12 +22,13 @@ export interface LiveAttachedDocument {
 interface LiveRecordingContextValue {
   status: LiveRecordingStatus;
   durationSeconds: number;
-  volumeLevel: number;
   attachedDocuments: LiveAttachedDocument[];
   sessionNotes: LiveNote[];
   selectedStyle: SummaryStyle;
   isStudioOpen: boolean;
   errorMessage: string | null;
+  notificationPermission: RecordingNotificationPermission;
+  enableNotifications: () => Promise<RecordingNotificationPermission>;
 
   startRecording: (deviceId?: string) => Promise<void>;
   pauseRecording: () => void;
@@ -38,6 +40,7 @@ interface LiveRecordingContextValue {
     summaryStyle: SummaryStyle;
   } | null>;
   cancelRecording: () => void;
+  acknowledgeRecording: () => Promise<void>;
 
   addLiveNote: (text: string) => void;
   removeLiveNote: (id: string) => void;
@@ -54,12 +57,12 @@ const LiveRecordingContext = createContext<LiveRecordingContextValue | null>(nul
 export function LiveRecordingProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<LiveRecordingStatus>(liveRecordingService.getStatus());
   const [durationSeconds, setDurationSeconds] = useState(liveRecordingService.getDuration());
-  const [volumeLevel, setVolumeLevel] = useState(0);
   const [attachedDocuments, setAttachedDocuments] = useState<LiveAttachedDocument[]>([]);
   const [sessionNotes, setSessionNotes] = useState<LiveNote[]>([]);
   const [selectedStyle, setSelectedStyle] = useState<SummaryStyle>("ABSTRACT");
-  const [isStudioOpen, setIsStudioOpen] = useState(false);
+  const [isStudioOpen, setIsStudioOpen] = useState(liveRecordingService.getStatus() === "ready");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState(liveRecordingService.getNotificationPermission());
 
   useEffect(() => {
     const unsubStatus = liveRecordingService.on("statusChange", (s) => {
@@ -67,32 +70,35 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       if (s === "recording") {
         setErrorMessage(null);
       }
+      if (s === "ready") setIsStudioOpen(true);
     });
 
     const unsubDuration = liveRecordingService.on("durationChange", (d) => {
       setDurationSeconds(d);
     });
 
-    const unsubVolume = liveRecordingService.on("volumeChange", (v) => {
-      setVolumeLevel(v);
-    });
 
     const unsubError = liveRecordingService.on("error", (err) => {
       setErrorMessage(err);
     });
+    const unsubNotification = liveRecordingService.on("notificationChange", setNotificationPermission);
+    const unsubOpen = liveRecordingService.on("openStudio", () => setIsStudioOpen(true));
+
+    setStatus(liveRecordingService.getStatus());
+    setDurationSeconds(liveRecordingService.getDuration());
+    if (liveRecordingService.getStatus() === "ready") setIsStudioOpen(true);
 
     return () => {
       unsubStatus();
       unsubDuration();
-      unsubVolume();
       unsubError();
+      unsubNotification();
+      unsubOpen();
     };
   }, []);
 
   const startRecording = async (deviceId?: string) => {
     try {
-      setAttachedDocuments([]);
-      setSessionNotes([]);
       setErrorMessage(null);
       setIsStudioOpen(true);
       await liveRecordingService.start(deviceId);
@@ -121,21 +127,19 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       summaryStyle: selectedStyle,
     };
 
-    setAttachedDocuments([]);
-    setSessionNotes([]);
-    setIsStudioOpen(false);
-
     return result;
   };
 
-  const openStudio = () => {
-    // Just open the studio modal — it always starts in idle state.
-    // If there's a stale "starting" status from a previous attempt, sync it.
-    const current = liveRecordingService.getStatus();
-    if (current === "idle" && status !== "idle") {
-      setStatus("idle");
-    }
+  const acknowledgeRecording = async () => {
+    await liveRecordingService.acknowledge();
+    setAttachedDocuments([]);
+    setSessionNotes([]);
     setErrorMessage(null);
+  };
+
+  const openStudio = () => {
+    const current = liveRecordingService.getStatus();
+    setStatus(current);
     setIsStudioOpen(true);
   };
 
@@ -193,17 +197,19 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       value={{
         status,
         durationSeconds,
-        volumeLevel,
         attachedDocuments,
         sessionNotes,
         selectedStyle,
         isStudioOpen,
         errorMessage,
+        notificationPermission,
+        enableNotifications: () => liveRecordingService.enableNotifications(),
         startRecording,
         pauseRecording,
         resumeRecording,
         stopAndFinalize,
         cancelRecording,
+        acknowledgeRecording,
         addLiveNote,
         removeLiveNote,
         attachLiveDocument,
@@ -225,4 +231,12 @@ export function useLiveRecording() {
     throw new Error("useLiveRecording must be used within a LiveRecordingProvider");
   }
   return ctx;
+}
+
+const subscribeVolume = (notify: () => void) => liveRecordingService.on("volumeChange", notify);
+const getVolume = () => liveRecordingService.getVolumeLevel();
+
+/** Só os medidores acompanham o áudio a cada quadro, sem atualizar toda a aplicação. */
+export function useLiveVolume() {
+  return useSyncExternalStore(subscribeVolume, getVolume, () => 0);
 }

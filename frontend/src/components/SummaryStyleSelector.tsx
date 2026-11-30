@@ -17,6 +17,8 @@ export interface StyleOption {
   title: string;
   badge: string;
   description: string;
+  /** Orientação em linguagem simples: quando escolher este estilo. */
+  useWhen: string;
   domain: string;
   icon: typeof Sparkles;
   preview: string;
@@ -29,6 +31,7 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "ANSI/NISO Z39.14",
     description:
       "Síntese concisa de 150–250 palavras com objetivos centrais, pontos-chave e encaminhamentos imediatos.",
+    useWhen: "Use quando quiser o essencial em poucas palavras — reuniões, decisões e alinhamentos.",
     domain: "Corporativo, Decisões, Liderança",
     icon: FileSpreadsheet,
     preview:
@@ -40,6 +43,7 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "Padrão Cochrane",
     description:
       "Texto desmistificado e direto, sem jargões complexos, ideal para comunicação clara e ampla compreensão.",
+    useWhen: "Use para explicar a alguém que não é da área — clientes, colegas, redes sociais.",
     domain: "Comunicação, Clientes, Geral",
     icon: BookOpen,
     preview:
@@ -51,6 +55,7 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "Padrão Acadêmico/Técnico",
     description:
       "Formato formal organizado em: Contexto (Background), Métodos/Pautas, Resultados/Discussão e Conclusões.",
+    useWhen: "Use para trabalhos e relatórios formais que exigem seções padronizadas.",
     domain: "Engenharia, Pesquisa, Técnico",
     icon: Layers,
     preview:
@@ -62,6 +67,7 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "Metodologia GRADE",
     description:
       "Auditoria analítica evidenciando riscos, potenciais vieses, premissas frágeis, lacunas e medidas de mitigação.",
+    useWhen: "Use antes de decidir: destaca riscos, inconsistências e o que está faltando.",
     domain: "Auditoria, Riscos, Revisão Técnica",
     icon: FileSearch,
     preview:
@@ -73,6 +79,7 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "Revisão Sistemática",
     description:
       "Síntese detalhada cronológica e temática com carimbos de tempo, citações diretas e referência aos documentos anexos.",
+    useWhen: "Use para estudar: mantém timestamps e citações para você voltar ao áudio.",
     domain: "Workshops, Aulas, Documentação",
     icon: FileCheck2,
     preview:
@@ -141,7 +148,10 @@ export function SummaryStyleSelector({
                 )}
               </div>
 
-              <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
+              <p className="mt-2 text-[11.5px] font-medium leading-snug text-accent-deep">
+                {style.useWhen}
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-faint">
                 {style.description}
               </p>
 

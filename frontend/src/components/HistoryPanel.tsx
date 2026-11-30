@@ -1,3 +1,4 @@
+import { transcriptionEngineLabel } from "@/lib/transcription";
 
 import {
   Calendar,
@@ -109,7 +110,7 @@ export function HistoryPanel({
                           </span>
                         )}
                         <span className="rounded-md bg-surface2 px-2 py-0.5 font-mono text-[10px] uppercase text-ink-soft">
-                          {tv.engine === "openrouter" ? "Nuvem (OpenRouter)" : "Local Whisper"}
+                          {transcriptionEngineLabel(tv.engine)}
                         </span>
                       </div>
 

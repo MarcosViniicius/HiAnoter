@@ -30,13 +30,25 @@ def process_universal_document(
     manifest: DocumentManifest
 
     if ext == ".pdf":
-        manifest = process_pdf_document(
-            doc_id=doc_id,
-            recording_id=recording_id,
-            filename=filename,
-            pdf_bytes=content,
-            output_dir=doc_dir,
-        )
+        if os.getenv("HIANOTER_ANDROID"):
+            # App Android: sem PyMuPDF — texto via pypdf + páginas via PdfRenderer.
+            from .android_pdf import process_pdf_document_android
+
+            manifest = process_pdf_document_android(
+                doc_id=doc_id,
+                recording_id=recording_id,
+                filename=filename,
+                pdf_bytes=content,
+                output_dir=doc_dir,
+            )
+        else:
+            manifest = process_pdf_document(
+                doc_id=doc_id,
+                recording_id=recording_id,
+                filename=filename,
+                pdf_bytes=content,
+                output_dir=doc_dir,
+            )
     elif ext == ".docx":
         manifest = process_docx_document(
             doc_id=doc_id,
@@ -60,10 +72,16 @@ def process_universal_document(
             f.write(content)
 
         text_content = ""
-        try:
-            text_content = content.decode("utf-8", errors="ignore")
-        except Exception:
-            text_content = content.decode("latin-1", errors="ignore")
+        image_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff")
+        if ext in image_exts:
+            from ..extractors import extract_text_from_image
+
+            text_content = extract_text_from_image(content, filename)
+        else:
+            try:
+                text_content = content.decode("utf-8", errors="ignore")
+            except Exception:
+                text_content = content.decode("latin-1", errors="ignore")
 
         elem = ParagraphElement(
             id="elem_0001",

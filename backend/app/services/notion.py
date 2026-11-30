@@ -192,7 +192,7 @@ def export_to_notion(recording: Recording) -> tuple[str, str]:
 
     properties = {
         title_prop: {
-            "title": [{"type": "text", "text": {"content": (recording.title or "HiNoter")[:MAX_TITLE]}}]
+            "title": [{"type": "text", "text": {"content": (recording.title or "HiAnoter")[:MAX_TITLE]}}]
         }
     }
     try:

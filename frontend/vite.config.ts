@@ -25,6 +25,8 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    // Abas abertas continuam referenciando chunks de builds anteriores.
+    emptyOutDir: false,
     sourcemap: false,
     chunkSizeWarningLimit: 800,
     rollupOptions: {

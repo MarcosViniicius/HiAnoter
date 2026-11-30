@@ -11,19 +11,19 @@ export interface StatusMeta {
 }
 
 export const STATUS_META: Record<RecordingStatus, StatusMeta> = {
-  DRAFT: { label: "Rascunho", tone: "neutral", description: "Salvo para processar sob demanda." },
-  QUEUED: { label: "Na fila", tone: "warn", description: "Aguardando vaga na fila de transcrição (1 por vez)." },
-  TRANSCRIBING: { label: "Transcrevendo", tone: "accent", pulse: true, description: "Whisper local em execução." },
-  SUMMARIZING: { label: "Resumindo", tone: "accent", pulse: true, description: "Gerando resumo estruturado via OpenRouter." },
-  COMPLETED: { label: "Concluída", tone: "success", description: "Transcrição e resumo prontos." },
-  FAILED: { label: "Falha", tone: "danger", description: "Ocorreu um erro; use Tentar novamente." },
+  DRAFT: { label: "Rascunho", tone: "neutral", description: "Salvo em rascunho — ainda não foi processado." },
+  QUEUED: { label: "Na fila", tone: "warn", description: "Aguardando a vez na fila (um job por vez)." },
+  TRANSCRIBING: { label: "Transcrevendo", tone: "accent", pulse: true, description: "Convertendo o áudio em texto." },
+  SUMMARIZING: { label: "Resumindo", tone: "accent", pulse: true, description: "Gerando o resumo com IA." },
+  COMPLETED: { label: "Concluída", tone: "success", description: "Áudio transcrito. Resumo pode estar pronto." },
+  FAILED: { label: "Falha", tone: "danger", description: "Ocorreu um erro. Use 'Tentar novamente'." },
 };
 
 export const NOTION_STATUS_META: Record<NotionExportStatus, StatusMeta> = {
-  NOT_EXPORTED: { label: "Não exportado", tone: "neutral" },
-  EXPORTING: { label: "Exportando", tone: "accent", pulse: true },
-  EXPORTED: { label: "Exportado", tone: "success" },
-  FAILED: { label: "Exportação falhou", tone: "danger" },
+  NOT_EXPORTED: { label: "Não exportado", tone: "neutral", description: "Ainda não enviado ao Notion." },
+  EXPORTING: { label: "Exportando", tone: "accent", pulse: true, description: "Enviando para o Notion…" },
+  EXPORTED: { label: "Exportado", tone: "success", description: "Página criada no Notion." },
+  FAILED: { label: "Exportação falhou", tone: "danger", description: "Não foi possível exportar." },
 };
 
 export const ACTIVE_STATUSES: RecordingStatus[] = ["QUEUED", "TRANSCRIBING", "SUMMARIZING"];

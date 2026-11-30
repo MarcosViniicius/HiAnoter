@@ -11,6 +11,14 @@ export default {
   darkMode: "class",
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
+    screens: {
+      xs: "420px",
+      sm: "640px",
+      md: "768px",
+      lg: "1024px",
+      xl: "1280px",
+      "2xl": "1536px",
+    },
     extend: {
       colors: {
         paper: "rgb(var(--bg-paper) / <alpha-value>)",
@@ -78,6 +86,8 @@ export default {
       animation: {
         "fade-up": "fadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both",
         "fade-in": "fadeIn 0.3s ease-out both",
+        "scale-in": "scaleIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) both",
+        "slide-up": "slideUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) both",
         wave: "wave 1.6s ease-in-out infinite",
         shimmer: "shimmer 1.9s linear infinite",
         "pulse-soft": "pulseSoft 2.4s ease-in-out infinite",
@@ -90,6 +100,14 @@ export default {
         fadeIn: {
           "0%": { opacity: "0" },
           "100%": { opacity: "1" },
+        },
+        scaleIn: {
+          "0%": { opacity: "0", transform: "scale(0.96)" },
+          "100%": { opacity: "1", transform: "scale(1)" },
+        },
+        slideUp: {
+          "0%": { opacity: "0", transform: "translateY(12px)" },
+          "100%": { opacity: "1", transform: "translateY(0)" },
         },
         wave: {
           "0%, 100%": { transform: "scaleY(0.35)" },

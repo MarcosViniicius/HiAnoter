@@ -40,7 +40,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   // Atualiza classes do DOM
   useEffect(() => {
     const root = document.documentElement;
-    if (resolvedTheme === "dark") {
+    const isDark = resolvedTheme === "dark";
+    if (isDark) {
       root.classList.add("dark");
       root.setAttribute("data-theme", "dark");
       root.style.colorScheme = "dark";
@@ -49,6 +50,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       root.setAttribute("data-theme", "light");
       root.style.colorScheme = "light";
     }
+    // Mantém a barra do navegador (mobile) coerente com o tema resolvido
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", isDark ? "#14120E" : "#F5F2ED");
   }, [resolvedTheme]);
 
   // Sincroniza tema inicial do backend se disponivel

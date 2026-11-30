@@ -25,6 +25,11 @@ def _get_master_key() -> bytes:
     return hashlib.pbkdf2_hmac("sha256", machine_id.encode("utf-8"), _SALT, 100_000)
 
 
+def get_master_key() -> bytes:
+    """Chave mestra derivada da máquina (pública para outros serviços internos)."""
+    return _get_master_key()
+
+
 def compute_sha256(secret: str) -> str:
     """Calcula hash SHA-256 da chave de API."""
     if not secret:
@@ -45,30 +50,48 @@ def mask_secret(secret: str) -> str:
 
 
 def encrypt_secret(secret: str) -> str:
-    """Criptografa a chave de API em repouso."""
+    """Criptografa a chave de API em repouso (formato v2 com nonce aleatório).
+
+    Formato: ``v2:<base64(nonce 16B + ciphertext)>`` com keystream
+    ``HMAC-SHA256(master, nonce || counter)`` — nunca reutiliza keystream.
+    """
     if not secret:
         return ""
     key = _get_master_key()
-    raw = secret.encode("utf-8")
-    # XOR com keystream derivado por HMAC-SHA256
-    keystream = hashlib.sha256(key + _SALT).digest()
-    while len(keystream) < len(raw):
-        keystream += hashlib.sha256(keystream + key).digest()
-    encrypted = bytes(b ^ k for b, k in zip(raw, keystream))
-    return base64.b64encode(encrypted).decode("ascii")
+    raw = secret.strip().encode("utf-8")
+    nonce = os.urandom(16)
+    out = bytearray()
+    counter = 0
+    while len(out) < len(raw):
+        out.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
+        counter += 1
+    encrypted = bytes(b ^ k for b, k in zip(raw, bytes(out[: len(raw)])))
+    return "v2:" + base64.b64encode(nonce + encrypted).decode("ascii")
 
 
 def decrypt_secret(encrypted_b64: str) -> str:
-    """Descriptografa a chave de API recuperada do banco."""
+    """Descriptografa chaves v2 (com fallback legível para o formato v1 legado)."""
     if not encrypted_b64:
         return ""
     try:
+        # Formato legado v1 (sem prefixo): XOR com keystream fixo
+        if not encrypted_b64.startswith("v2:"):
+            key = _get_master_key()
+            encrypted = base64.b64decode(encrypted_b64.encode("ascii"))
+            keystream = hashlib.sha256(key + _SALT).digest()
+            while len(keystream) < len(encrypted):
+                keystream += hashlib.sha256(keystream + key).digest()
+            raw = bytes(b ^ k for b, k in zip(encrypted, keystream))
+            return raw.decode("utf-8")
         key = _get_master_key()
-        encrypted = base64.b64decode(encrypted_b64.encode("ascii"))
-        keystream = hashlib.sha256(key + _SALT).digest()
-        while len(keystream) < len(encrypted):
-            keystream += hashlib.sha256(keystream + key).digest()
-        raw = bytes(b ^ k for b, k in zip(encrypted, keystream))
+        blob = base64.b64decode(encrypted_b64[3:].encode("ascii"))
+        nonce, encrypted = blob[:16], blob[16:]
+        out = bytearray()
+        counter = 0
+        while len(out) < len(encrypted):
+            out.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
+            counter += 1
+        raw = bytes(b ^ k for b, k in zip(encrypted, bytes(out[: len(encrypted)])))
         return raw.decode("utf-8")
     except Exception:
         return ""

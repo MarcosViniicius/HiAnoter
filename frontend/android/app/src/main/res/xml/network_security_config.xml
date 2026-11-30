@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  O HiAnoter é auto-hospedado: o backend embarcado roda em 127.0.0.1 e o app
+  também pode ser apontado para um servidor na rede local do usuário (HTTP puro,
+  sem TLS). Por isso permitimos tráfego cleartext — o app nunca envia dados para
+  servidores de terceiros por HTTP.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

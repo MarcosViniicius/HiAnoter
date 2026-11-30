@@ -1,3 +1,4 @@
+import type { TranscriptionProvider } from "@/lib/transcription";
 import type {
   Health,
   ModelsResponse,
@@ -5,10 +6,47 @@ import type {
   RecordingDocument,
   SettingsResponse,
   SettingsUpdateResponse,
+  SettingsTestResult,
   UploadResponse,
 } from "@/types";
+import { resolveApiBase } from "@/lib/native";
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
+const TOKEN_KEY = "hinoter_token";
+
+/** Sentinela aceita pelo backend para REMOVER um segredo salvo. */
+export const CLEAR_SECRET = "__clear__";
+
+export function getAuthToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent("hinoter:auth-changed"));
+}
+
+/** Acrescenta ?token= a URLs usadas por <audio>/<a>/EventSource (não aceitam header). */
+export function withToken(url: string): string {
+  const token = getAuthToken();
+  if (!token) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
+function mergeAuthHeaders(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers as HeadersInit | undefined);
+  const token = getAuthToken();
+  if (token) headers.set("X-Auth-Token", token);
+  return { ...init, headers };
+}
 
 class ApiError extends Error {
   status: number;
@@ -19,7 +57,10 @@ class ApiError extends Error {
 }
 
 async function http<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE}${url}`, init);
+  const resp = await fetch(`${resolveApiBase()}${url}`, mergeAuthHeaders(init));
+  if (resp.status === 401) {
+    window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
+  }
   if (resp.status === 204) return undefined as T;
   const contentType = resp.headers.get("content-type") ?? "";
   let body: unknown = null;
@@ -42,11 +83,53 @@ async function http<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => http<Health>("/api/health"),
-  recordings: () => http<Recording[]>("/api/recordings"),
-  recording: (id: string) => http<Recording>(`/api/recordings/${id}`),
-  audioUrl: (id: string) => `${API_BASE}/api/recordings/${id}/audio`,
-  streamUrl: (id: string) => `${API_BASE}/api/recordings/${id}/stream`,
-  eventsStreamUrl: () => `${API_BASE}/api/recordings/events/stream`,
+
+  // ---------------------------------------------------------------- autenticação
+  authStatus: () => http<import("@/types").AuthStatus>("/api/auth/status"),
+  login: (password: string) =>
+    http<{ token: string }>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+  setPassword: (password: string) =>
+    http<import("@/types").AuthStatus>("/api/auth/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+  clearPassword: () =>
+    http<import("@/types").AuthStatus>("/api/auth/password", { method: "DELETE" }),
+
+  // ---------------------------------------------------------------- armazenamento
+  storageUsage: () => http<import("@/types").StorageUsage>("/api/storage/usage"),
+  storageCompact: (targetFormat?: string) =>
+    http<import("@/types").StorageCompactResult>("/api/storage/compact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_format: targetFormat ?? null,
+        remove_orphan_docs: true,
+        clean_temp: true,
+      }),
+    }),
+
+  recordings: (params?: { q?: string; limit?: number; offset?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set("q", params.q);
+    if (params?.limit != null) query.set("limit", String(params.limit));
+    if (params?.offset != null) query.set("offset", String(params.offset));
+    const qs = query.toString() ? `?${query.toString()}` : "";
+    return http<Recording[]>(`/api/recordings${qs}`);
+  },
+  recording: (id: string, signal?: AbortSignal) => http<Recording>(`/api/recordings/${id}`, { signal }),
+  audioUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio`),
+  streamUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/stream`),
+  eventsStreamUrl: () => withToken(`${resolveApiBase()}/api/recordings/events/stream`),
+  search: (id: string, q: string) =>
+    http<{ query: string; count: number; results: Array<{ source: string; label: string; text: string }> }>(
+      `/api/recordings/${id}/search?q=${encodeURIComponent(q)}`,
+    ),
 
   async upload(
     file: File,
@@ -54,8 +137,10 @@ export const api = {
       title?: string;
       deferred?: boolean;
       summaryStyle?: string;
-      transcriptionProvider?: "local" | "openrouter";
+      transcriptionProvider?: TranscriptionProvider;
       whisperModel?: string;
+      language?: string;
+      audioPreprocessing?: boolean;
       onProgress?: (pct: number, loaded: number, total: number) => void;
     },
   ): Promise<UploadResponse> {
@@ -68,6 +153,8 @@ export const api = {
     if (options?.summaryStyle) query.set("summary_style", options.summaryStyle);
     if (options?.transcriptionProvider) query.set("transcription_provider", options.transcriptionProvider);
     if (options?.whisperModel) query.set("whisper_model", options.whisperModel);
+    if (options?.language !== undefined) query.set("language", options.language);
+    if (options?.audioPreprocessing) query.set("audio_preprocessing", "true");
     const queryString = query.toString() ? `?${query.toString()}` : "";
     const endpoint = `/api/recordings/upload${queryString}`;
 
@@ -77,7 +164,9 @@ export const api = {
     }
     return new Promise<UploadResponse>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API_BASE}${endpoint}`);
+      xhr.open("POST", `${resolveApiBase()}${endpoint}`);
+      const token = getAuthToken();
+      if (token) xhr.setRequestHeader("X-Auth-Token", token);
       xhr.responseType = "json";
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable && onProgress) {
@@ -86,6 +175,9 @@ export const api = {
         }
       };
       xhr.onload = () => {
+        if (xhr.status === 401) {
+          window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
+        }
         if (xhr.status >= 200 && xhr.status < 300) {
           onProgress(100, file.size, file.size);
           resolve(xhr.response as UploadResponse);
@@ -111,7 +203,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  process: (id: string, payload?: { summary_style?: string; transcription_provider?: string; whisper_model?: string }) =>
+  process: (id: string, payload?: { summary_style?: string; transcription_provider?: string; whisper_model?: string; language?: string; audio_preprocessing?: boolean }) =>
     http<Recording>(`/api/recordings/${id}/process`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -155,7 +247,7 @@ export const api = {
     http<import("@/types").DocumentManifest>(`/api/recordings/${recordingId}/documents/${docId}/manifest`),
 
   documentAssetUrl: (recordingId: string, docId: string, assetType: string, filename: string) =>
-    `/api/recordings/${recordingId}/documents/${docId}/assets/${assetType}/${filename}`,
+    withToken(`${resolveApiBase()}/api/recordings/${recordingId}/documents/${docId}/assets/${assetType}/${filename}`),
 
   deleteDocument: (recordingId: string, docId: string) =>
     http<{ ok: boolean; deleted: string }>(
@@ -177,12 +269,33 @@ export const api = {
       method: "POST",
     }),
 
-  chat: (id: string, messages: import("@/types").ChatMessage[]) =>
+  cancelSummary: (id: string) =>
+    http<{ ok: boolean }>(`/api/recordings/${id}/summary/cancel`, { method: "POST" }),
+
+  chat: (id: string, messages: import("@/types").ChatMessage[], signal?: AbortSignal) =>
     http<import("@/types").ChatResponse>(`/api/recordings/${id}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages }),
+      signal,
     }),
+
+  chatHistory: (id: string) =>
+    http<import("@/types").ChatMessageRecord[]>(`/api/recordings/${id}/chat`),
+
+  clearChat: (id: string) =>
+    http<{ ok: boolean; deleted: number }>(`/api/recordings/${id}/chat`, { method: "DELETE" }),
+
+  exportMarkdownUrl: (id: string, obsidian = false) =>
+    withToken(`${resolveApiBase()}/api/recordings/${id}/export/markdown${obsidian ? "?obsidian=true" : ""}`),
+
+  exportAnkiUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/export/anki`),
+
+  exportChatUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/export/chat`),
+
+  exportSrtUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/export/srt`),
+
+  exportVttUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/export/vtt`),
 
   transcribe: (id: string, payload?: import("@/types").TranscribeRequest) =>
     http<Recording>(`/api/recordings/${id}/transcribe`, {
@@ -244,24 +357,50 @@ export const api = {
   resetSettings: () =>
     http<SettingsUpdateResponse>("/api/settings/reset", { method: "POST" }),
 
-  models: (options?: boolean | { provider?: string; apiKey?: string; baseUrl?: string; force?: boolean }) => {
+  testSettings: async (values: Record<string, unknown> = {}, signal?: AbortSignal): Promise<SettingsTestResult> => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+    const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, 25_000);
+    try {
+      const result = await http<SettingsTestResult | null>("/api/settings/test", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }), signal: controller.signal,
+      });
+      if (!result || typeof result.ok !== "boolean" || !Array.isArray(result.checks) || !result.checks.length || result.checks.some(check =>
+        !check || typeof check.id !== "string" || typeof check.label !== "string" || typeof check.ok !== "boolean" || typeof check.detail !== "string",
+      )) throw new Error("O servidor retornou um resultado de teste inválido. Tente novamente.");
+      return result;
+    } catch (error) {
+      if (timedOut) throw new Error("O teste demorou demais para responder. Confira a conexão e tente novamente.");
+      throw error;
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+  },
+
+  models: (options?: boolean | { provider?: string; purpose?: "text" | "transcription"; apiKey?: string; baseUrl?: string; force?: boolean; signal?: AbortSignal }) => {
     if (typeof options === "boolean") {
       return http<ModelsResponse>(`/api/settings/models${options ? "?force=1" : ""}`);
     }
     const query = new URLSearchParams();
     if (options?.provider) query.set("provider", options.provider);
-    if (options?.apiKey) query.set("api_key", options.apiKey);
-    if (options?.baseUrl) query.set("base_url", options.baseUrl);
+    if (options?.purpose) query.set("purpose", options.purpose);
     if (options?.force) query.set("force", "1");
     const qs = query.toString() ? `?${query.toString()}` : "";
-    return http<ModelsResponse>(`/api/settings/models${qs}`);
+    const headers: Record<string, string> = {};
+    if (options?.apiKey) headers["X-LLM-Api-Key"] = options.apiKey;
+    if (options?.baseUrl) headers["X-LLM-Base-Url"] = options.baseUrl;
+    return http<ModelsResponse>(`/api/settings/models${qs}`, { headers, signal: options?.signal });
   },
 
   // ---------------------------------------------------------------- backup & restore
   exportSettingsUrl: (includeSecrets: boolean = false) =>
-    `/api/backup/settings/export?include_secrets=${includeSecrets ? "true" : "false"}`,
+    withToken(`${resolveApiBase()}/api/backup/settings/export?include_secrets=${includeSecrets ? "true" : "false"}`),
 
-  exportFullBackupUrl: () => "/api/backup/full/export",
+  exportFullBackupUrl: () => withToken(`${resolveApiBase()}/api/backup/full/export`),
 
   validateSettingsBackup: (data: unknown) =>
     http<{
@@ -293,10 +432,10 @@ export const api = {
   validateFullBackup: async (file: File) => {
     const formData = new FormData();
     formData.append("file", file);
-    const res = await fetch("/api/backup/full/validate", {
+    const res = await fetch(`${resolveApiBase()}/api/backup/full/validate`, mergeAuthHeaders({
       method: "POST",
       body: formData,
-    });
+    }));
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: "Falha na validação do backup" }));
       throw new Error(err.detail || "Falha na validação do backup");
@@ -333,10 +472,10 @@ export const api = {
     formData.append("file", file);
     formData.append("conflict_strategy", conflictStrategy);
     formData.append("restore_settings", String(restoreSettings));
-    const res = await fetch("/api/backup/full/import", {
+    const res = await fetch(`${resolveApiBase()}/api/backup/full/import`, mergeAuthHeaders({
       method: "POST",
       body: formData,
-    });
+    }));
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: "Falha na restauração do backup" }));
       throw new Error(err.detail || "Falha na restauração do backup");

@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import {
   Download,
   Move,
@@ -7,262 +7,34 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Button } from "../ui/button";
+import { useCanvasViewport } from "@/hooks/useCanvasViewport";
 import type { MindmapNode } from "@/types";
-
-interface NodePosition {
-  id: string;
-  x: number;
-  y: number;
-  node: MindmapNode;
-  parentPos?: { x: number; y: number };
-  color: string;
-  order?: number;
-  level: number;
-  angle?: number;
-}
-
-const DEFAULT_COLORS = [
-  "#f97316", // Laranja vibrante
-  "#10b981", // Verde esmeralda
-  "#3b82f6", // Azul royal
-  "#ef4444", // Vermelho coral
-  "#8b5cf6", // Roxo púrpura
-  "#f59e0b", // Âmbar
-  "#06b6d4", // Ciano
-  "#ec4899", // Rosa choque
-  "#14b8a6", // Teal
-  "#6366f1", // Índigo
-];
+import { layoutMindmap, mindmapBounds, MINDMAP_COLORS as DEFAULT_COLORS } from "@/lib/mindmap";
 
 export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   data,
   title,
   icon = "🧠",
+  fullscreen = false,
 }: {
   data: MindmapNode;
   title?: string;
   icon?: string;
+  fullscreen?: boolean;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
-
-  // Pan & Zoom State
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [isPanningState, setIsPanningState] = useState(false);
-
-  // Tracking Refs for 60fps window listeners
-  const panRef = useRef({ x: 0, y: 0 });
-  const zoomRef = useRef(1);
-  const isPanningRef = useRef(false);
-  const startPanPosRef = useRef({ mouseX: 0, mouseY: 0, panX: 0, panY: 0 });
-
-  // Collapsed Nodes State
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
 
-  // Canvas ViewBox Dimensions (Centered at 0, 0)
-  const CANVAS_WIDTH = 2200;
-  const CANVAS_HEIGHT = 1800;
-  const HALF_W = CANVAS_WIDTH / 2;
-  const HALF_H = CANVAS_HEIGHT / 2;
+  const nodePositions = useMemo(() => layoutMindmap(data, true, collapsedNodes), [data, collapsedNodes]);
+  const bounds = useMemo(() => mindmapBounds(nodePositions), [nodePositions]);
+  const CANVAS_WIDTH = bounds.width;
+  const CANVAS_HEIGHT = bounds.height;
 
-  // Sync refs with state
-  useEffect(() => {
-    panRef.current = pan;
-  }, [pan]);
-
-  useEffect(() => {
-    zoomRef.current = zoom;
-  }, [zoom]);
-
-  // Non-passive Wheel Handler: scroll simples = zoom focal centrado no cursor
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // Scroll simples com a roda do mouse faz Zoom centrado no cursor
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const currentZoom = zoomRef.current;
-      const newZoom = Math.min(2.8, Math.max(0.3, Number((currentZoom * factor).toFixed(3))));
-
-      const rect = container.getBoundingClientRect();
-      const cx = e.clientX - rect.left - rect.width / 2;
-      const cy = e.clientY - rect.top - rect.height / 2;
-
-      const currentPan = panRef.current;
-      // Reposiciona o pan pra manter o ponto sob o cursor perfeitamente fixo
-      const newPan = {
-        x: cx - (cx - currentPan.x) * (newZoom / currentZoom),
-        y: cy - (cy - currentPan.y) * (newZoom / currentZoom),
-      };
-
-      zoomRef.current = newZoom;
-      panRef.current = newPan;
-      setZoom(newZoom);
-      setPan(newPan);
-
-      if (svgRef.current) {
-        svgRef.current.style.transform = `translate(${Math.round(newPan.x)}px, ${Math.round(newPan.y)}px) scale(${newZoom})`;
-      }
-    };
-
-    container.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      container.removeEventListener("wheel", onWheel);
-    };
-  }, []);
-
-  // Calculate Layout Positions (Radial 360 Distribution around 0, 0)
-  const nodePositions = useMemo(() => {
-    const positions: NodePosition[] = [];
-    if (!data) return positions;
-
-    // Root Node (at 0, 0)
-    const rootPos: NodePosition = {
-      id: "root",
-      x: 0,
-      y: 0,
-      node: data,
-      color: "#0f766e",
-      level: 0,
-    };
-    positions.push(rootPos);
-
-    const mainBranches = data.subbranches || [];
-    const totalMain = mainBranches.length;
-    if (totalMain === 0) return positions;
-
-    const RADIUS_MAIN = Math.max(340, Math.min(480, 300 + totalMain * 20));
-
-    mainBranches.forEach((branch, bIdx) => {
-      const angle = (2 * Math.PI * bIdx) / totalMain - Math.PI / 2;
-      const branchColor = branch.color || DEFAULT_COLORS[bIdx % DEFAULT_COLORS.length];
-      const branchId = `branch-${bIdx}`;
-
-      const baseX = RADIUS_MAIN * Math.cos(angle);
-      const baseY = RADIUS_MAIN * Math.sin(angle);
-
-      const branchPos: NodePosition = {
-        id: branchId,
-        x: baseX,
-        y: baseY,
-        node: branch,
-        parentPos: { x: rootPos.x, y: rootPos.y },
-        color: branchColor,
-        order: branch.order ?? bIdx + 1,
-        level: 1,
-        angle,
-      };
-      positions.push(branchPos);
-
-      // Sub-branches (if not collapsed)
-      const isCollapsed = !!collapsedNodes[branchId];
-      const subs = branch.subbranches || [];
-      if (!isCollapsed && subs.length > 0) {
-        const subCount = subs.length;
-        const RADIUS_SUB = 195;
-        const angleSpan = Math.min(Math.PI * 0.45, Math.PI / 3 + subCount * 0.1);
-
-        subs.forEach((sub, sIdx) => {
-          const subId = `sub-${bIdx}-${sIdx}`;
-          const subOffsetAngle =
-            subCount === 1 ? 0 : -angleSpan / 2 + (angleSpan * sIdx) / (subCount - 1);
-          const subAngle = angle + subOffsetAngle;
-
-          const subBaseX = branchPos.x + RADIUS_SUB * Math.cos(subAngle);
-          const subBaseY = branchPos.y + RADIUS_SUB * Math.sin(subAngle);
-
-          positions.push({
-            id: subId,
-            x: subBaseX,
-            y: subBaseY,
-            node: sub,
-            parentPos: { x: branchPos.x, y: branchPos.y },
-            color: sub.color || branchColor,
-            level: 2,
-            angle: subAngle,
-          });
-        });
-      }
-    });
-
-    return positions;
-  }, [data, collapsedNodes]);
-
-  // Zoom controls
-  const handleZoom = (delta: number) => {
-    setZoom((prev) => {
-      const newZoom = Math.min(2.5, Math.max(0.35, Number((prev + delta).toFixed(2))));
-      zoomRef.current = newZoom;
-      return newZoom;
-    });
-  };
-
-  const handleResetView = () => {
-    setZoom(1);
-    zoomRef.current = 1;
-    setPan({ x: 0, y: 0 });
-    panRef.current = { x: 0, y: 0 };
-    if (svgRef.current) {
-      svgRef.current.style.transform = `translate3d(0px, 0px, 0) scale(1)`;
-    }
-  };
-
-  // Pointer Down on canvas background or nodes
-  const handleContainerPointerDown = (e: React.PointerEvent) => {
-    const target = e.target as Element;
-    if (target.closest("[data-collapse-btn]")) {
-      return;
-    }
-
-    e.preventDefault();
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {}
-
-    isPanningRef.current = true;
-    setIsPanningState(true);
-    startPanPosRef.current = {
-      mouseX: e.clientX,
-      mouseY: e.clientY,
-      panX: panRef.current.x,
-      panY: panRef.current.y,
-    };
-  };
-
-  const handleContainerPointerMove = (e: React.PointerEvent) => {
-    if (!isPanningRef.current) return;
-
-    const dx = e.clientX - startPanPosRef.current.mouseX;
-    const dy = e.clientY - startPanPosRef.current.mouseY;
-    const newPan = {
-      x: startPanPosRef.current.panX + dx,
-      y: startPanPosRef.current.panY + dy,
-    };
-    panRef.current = newPan;
-
-    // Direct DOM manipulation avoiding GPU bitmap blur (uses 2D translate with rounded pixels)
-    if (svgRef.current) {
-      svgRef.current.style.transform = `translate(${Math.round(newPan.x)}px, ${Math.round(newPan.y)}px) scale(${zoomRef.current})`;
-    }
-  };
-
-  const handleContainerPointerUp = (e: React.PointerEvent) => {
-    if (isPanningRef.current) {
-      try {
-        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch {}
-      isPanningRef.current = false;
-      setIsPanningState(false);
-      // Sync state once on gesture end
-      setPan(panRef.current);
-    }
-  };
+  const surfaceWidth = Math.max(640, CANVAS_WIDTH * 0.9);
+  const surfaceHeight = Math.max(480, CANVAS_HEIGHT * 0.9);
+  const { containerRef, svgRef, zoomLabelRef, fitView, zoomBy } = useCanvasViewport(surfaceWidth, surfaceHeight, fullscreen);
 
   // Toggle Collapse
-  const toggleCollapse = (e: React.MouseEvent, nodeId: string) => {
+  const toggleCollapse = (e: React.SyntheticEvent, nodeId: string) => {
     e.stopPropagation();
     setCollapsedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
   };
@@ -286,11 +58,11 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
       const image = new Image();
       image.onload = () => {
         const canvas = document.createElement("canvas");
-        const scale = 3; // Ultra alta resolução 3x
+        const scale = Math.min(2, 4096 / Math.max(CANVAS_WIDTH, CANVAS_HEIGHT)); // Exporta sem alocar centenas de MB; alta resolução 3x
         canvas.width = CANVAS_WIDTH * scale;
         canvas.height = CANVAS_HEIGHT * scale;
         const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        if (!ctx) { URL.revokeObjectURL(blobURL); return; }
 
         ctx.fillStyle = "#faf9f6";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -305,6 +77,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
         document.body.removeChild(downloadLink);
         URL.revokeObjectURL(blobURL);
       };
+      image.onerror = () => URL.revokeObjectURL(blobURL);
       image.src = blobURL;
     } catch (err) {
       console.error("Erro ao exportar PNG:", err);
@@ -333,24 +106,22 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   };
 
   return (
-    <div className="relative flex flex-col w-full h-full min-h-[460px] sm:min-h-[580px] max-h-[820px] rounded-2xl sm:rounded-3xl border border-line bg-paper overflow-hidden select-none shadow-soft">
+    <div className={`relative flex flex-col w-full rounded-2xl sm:rounded-3xl border border-line bg-paper overflow-hidden select-none shadow-soft ${fullscreen ? "h-full min-h-0" : "h-[460px] sm:h-[580px] min-h-[280px] max-h-[75dvh]"}`}>
       {/* Floating Canvas Toolbar */}
       <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
         <div className="flex items-center gap-0.5 sm:gap-1 font-mono text-xs text-ink-soft">
           <button
             type="button"
-            onClick={() => handleZoom(-0.15)}
+            onClick={() => zoomBy(1 / 1.2)}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
             title="Diminuir Zoom"
           >
             <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
-          <span className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs">
-            {Math.round(zoom * 100)}%
-          </span>
+          <output ref={zoomLabelRef} aria-label="Nível de zoom" className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs">100%</output>
           <button
             type="button"
-            onClick={() => handleZoom(0.15)}
+            onClick={() => zoomBy(1.2)}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
             title="Aumentar Zoom"
           >
@@ -358,9 +129,9 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
           </button>
           <button
             type="button"
-            onClick={handleResetView}
+            onClick={fitView}
             className="hover:bg-subtle rounded-lg p-1.5 transition-colors text-ink-soft hover:text-ink touch-tap"
-            title="Centralizar e Resetar Posições"
+            title="Ajustar mapa à tela"
           >
             <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
@@ -395,32 +166,31 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
       {/* Helpful Hint */}
       <div className="absolute bottom-2.5 left-2.5 sm:bottom-4 sm:left-4 z-20 flex items-center gap-1.5 rounded-lg sm:rounded-xl bg-surface/90 backdrop-blur-xs border border-line/60 px-2.5 py-1 text-[10px] sm:text-[11px] text-ink-faint shadow-xs pointer-events-none">
         <Move className="h-3 w-3 text-accent shrink-0" />
-        <span className="hidden xs:inline">Arraste para navegar · Scroll para Zoom</span>
-        <span className="xs:hidden">Arraste para mover</span>
+        <span className="hidden sm:inline">Arraste para mover · Role para ampliar</span>
+        <span className="sm:hidden">{fullscreen ? "Arraste para mover · Pinça para ampliar" : "Use dois dedos para mover e ampliar"}</span>
       </div>
 
       {/* Interactive Pan/Zoom Canvas */}
       <div
         ref={containerRef}
-        onPointerDown={handleContainerPointerDown}
-        onPointerMove={handleContainerPointerMove}
-        onPointerUp={handleContainerPointerUp}
-        onPointerCancel={handleContainerPointerUp}
-        onDragStart={(e) => e.preventDefault()}
-        className={`w-full h-full min-h-[480px] sm:min-h-[620px] overflow-hidden touch-none select-none ${
-          isPanningState ? "cursor-grabbing" : "cursor-grab"
-        }`}
+        role="region"
+        aria-label="Mapa mental interativo"
+        tabIndex={0}
+        style={{ touchAction: fullscreen ? "none" : "auto" }}
+        className="w-full h-full min-h-0 overflow-hidden select-none cursor-grab data-[interacting=true]:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
         <svg
           ref={svgRef}
           width="100%"
           height="100%"
-          viewBox={`${-HALF_W} ${-HALF_H} ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`}
+          viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}
           shapeRendering="geometricPrecision"
           textRendering="optimizeLegibility"
           style={{
-            transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${zoom})`,
-            transformOrigin: "center center",
+            width: surfaceWidth,
+            height: surfaceHeight,
+            maxWidth: "none",
+            transformOrigin: "0 0",
             userSelect: "none",
           }}
           className="overflow-visible w-full h-full pointer-events-none"
@@ -454,8 +224,8 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
             <circle cx="18" cy="18" r="1.2" fill="#cbd5e1" opacity="0.6" />
           </pattern>
           <rect
-            x={-HALF_W}
-            y={-HALF_H}
+            x={bounds.x}
+            y={bounds.y}
             width={CANVAS_WIDTH}
             height={CANVAS_HEIGHT}
             fill="url(#dotPatternRadial)"
@@ -511,6 +281,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                   <g
                     key={pos.id}
                     data-node-id={pos.id}
+                    aria-label={pos.node.name}
                     transform={`translate(${pos.x}, ${pos.y})`}
                     className="cursor-grab active:cursor-grabbing select-none"
                   >
@@ -575,6 +346,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                   <g
                     key={pos.id}
                     data-node-id={pos.id}
+                    aria-label={pos.node.name}
                     transform={`translate(${pos.x}, ${pos.y})`}
                     className="cursor-grab active:cursor-grabbing select-none group"
                   >
@@ -651,8 +423,18 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                     {hasChildren && (
                       <g
                         data-collapse-btn="true"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${isCollapsed ? "Expandir" : "Recolher"} ${pos.node.name}`}
+                        aria-expanded={!isCollapsed}
                         transform="translate(112, 0)"
                         onClick={(e) => toggleCollapse(e, pos.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleCollapse(e, pos.id);
+                          }
+                        }}
                         className="cursor-pointer pointer-events-auto"
                       >
                         <circle
@@ -685,6 +467,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                 <g
                   key={pos.id}
                   data-node-id={pos.id}
+                    aria-label={pos.node.name}
                   transform={`translate(${pos.x}, ${pos.y})`}
                   className="cursor-grab active:cursor-grabbing select-none"
                 >

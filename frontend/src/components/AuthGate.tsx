@@ -1,0 +1,149 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { KeyRound, Lock, LogIn } from "lucide-react";
+import { api, getAuthToken, setAuthToken } from "@/lib/api";
+import { Button } from "./ui/button";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
+
+/**
+ * Tela de acesso exibida quando o backend responde 401.
+ * Se houver senha configurada, faz login por senha (emite token de sessão);
+ * senão, cai no modo token de API (legado).
+ */
+export function AuthGate() {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"password" | "token">("token");
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
+  const panelRef = useRef<HTMLElement | null>(null);
+  useFocusTrap(open, panelRef);
+
+  const statusQuery = useQuery({
+    queryKey: ["auth-status"],
+    queryFn: api.authStatus,
+    staleTime: 15_000,
+  });
+
+  useEffect(() => {
+    if (statusQuery.data) {
+      setMode(statusQuery.data.password_set ? "password" : "token");
+    }
+  }, [statusQuery.data]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setValue("");
+      setError(null);
+      void statusQuery.refetch();
+      setOpen(true);
+    };
+    window.addEventListener("hinoter:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("hinoter:unauthorized", onUnauthorized);
+  }, [statusQuery]);
+
+  const submit = useCallback(async () => {
+    if (!value.trim()) {
+      setError("Informe a senha ou o token.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (mode === "password") {
+        const { token } = await api.login(value);
+        setAuthToken(token);
+      } else {
+        setAuthToken(value.trim());
+      }
+      // Valida o token antes de fechar a tela; mantém gravações locais em andamento.
+      await api.settings();
+      setOpen(false);
+      setValue("");
+      await queryClient.resetQueries();
+    } catch (err: any) {
+      setError(err?.message || "Falha na autenticação.");
+    } finally {
+      setBusy(false);
+    }
+  }, [mode, value, queryClient]);
+
+  if (!open) return null;
+
+  const isPassword = mode === "password";
+
+  return (
+    <div className="fixed inset-0 z-[100000] flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-night/60 backdrop-blur-sm" aria-hidden="true" />
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label="Acesso protegido"
+        ref={panelRef}
+        className="relative w-full max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-depth animate-scale-in"
+      >
+        <div className="mb-4 flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-white">
+            {isPassword ? <Lock className="h-5 w-5" /> : <KeyRound className="h-5 w-5" />}
+          </span>
+          <div>
+            <h2 className="font-serif text-lg font-bold text-ink">
+              {isPassword ? "Senha de acesso" : "Token de acesso"}
+            </h2>
+            <p className="text-[11px] text-ink-faint">
+              {isPassword
+                ? "Este servidor está protegido por senha."
+                : "Este servidor exige um token de API."}
+            </p>
+          </div>
+        </div>
+
+        <label htmlFor="auth-credential" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
+          {isPassword ? "Senha" : "Token"}
+        </label>
+        <input
+          id="auth-credential"
+          type="password"
+          autoFocus
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void submit();
+          }}
+          placeholder={isPassword ? "Sua senha" : "Token de acesso"}
+          className="w-full rounded-xl border border-line bg-surface2 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+        />
+
+        {error && (
+          <p role="alert" className="mt-2 text-[12px] text-danger-fg">
+            {error}
+          </p>
+        )}
+
+        <Button
+          variant="primary"
+          size="md"
+          className="mt-4 w-full justify-center"
+          loading={busy}
+          onClick={() => void submit()}
+        >
+          {!busy && <LogIn className="h-4 w-4 mr-1.5" />}
+          Entrar
+        </Button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMode(isPassword ? "token" : "password");
+            setError(null);
+            setValue(getAuthToken());
+          }}
+          className="mt-3 w-full text-center text-[11px] text-ink-faint hover:text-ink transition-colors"
+        >
+          {isPassword ? "Usar token de API" : "Usar senha"}
+        </button>
+      </section>
+    </div>
+  );
+}

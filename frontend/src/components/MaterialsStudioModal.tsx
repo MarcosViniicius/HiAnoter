@@ -14,6 +14,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { useCreateMaterialsSession } from "@/hooks/queries";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { api } from "@/lib/api";
 import { SUMMARY_STYLES } from "./SummaryStyleSelector";
 import { CameraCaptureModal } from "./CameraCaptureModal";
@@ -58,6 +59,8 @@ export function MaterialsStudioModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createMutation = useCreateMaterialsSession();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(open, panelRef, onClose);
 
   // Reset modal state on close/open or load initialFiles
   useEffect(() => {
@@ -247,8 +250,10 @@ export function MaterialsStudioModal({
         await api.uploadDocumentsBatch(created.id, rawFiles);
       }
 
-      // Dispara a síntese consolidada
-      await api.summarize(created.id, { style: summaryStyle });
+      // Dispara a síntese em background sem travar o modal
+      api.summarize(created.id, { style: summaryStyle }).catch((e) => {
+        console.error("Erro ao iniciar síntese em background:", e);
+      });
 
       setIsProcessing(false);
       onClose();
@@ -261,9 +266,15 @@ export function MaterialsStudioModal({
 
   return createPortal(
     <>
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sessão de estudo por materiais"
+        ref={panelRef}
+        className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6"
+      >
         <div
-          className="fixed inset-0 bg-ink/50 backdrop-blur-xs animate-fade-in"
+          className="fixed inset-0 bg-night/50 backdrop-blur-xs animate-fade-in"
           onClick={!isProcessing ? onClose : undefined}
           aria-hidden="true"
         />

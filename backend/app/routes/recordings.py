@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import device as device_mod
@@ -22,6 +22,7 @@ from ..events import hub
 from ..models import (
     NotionExportStatus,
     Recording,
+    RecordingChatMessage,
     RecordingDocument,
     RecordingStatus,
     SummaryStyle,
@@ -32,6 +33,7 @@ from ..models import (
 )
 from ..queue import queue
 from ..schemas import (
+    ChatMessageOut,
     ChatRequest,
     ChatResponse,
     CreateMaterialsSessionRequest,
@@ -58,10 +60,9 @@ from ..services.document_processors import process_universal_document
 from ..services.notion import NotionConfigError, NotionExportError, export_to_notion
 from ..services.summarize import (
     chat_with_recording_context,
-    generate_standalone_mindmap,
-    summarize_materials,
-    summarize_transcript,
 )
+from ..services import export_md
+from ..services import summary_job
 from ..services.youtube import extract_youtube_content, is_youtube_url
 
 logger = logging.getLogger("hinoter.api")
@@ -70,7 +71,7 @@ router = APIRouter(prefix="/api/recordings", tags=["recordings"])
 
 settings = get_settings()
 
-ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".webm", ".mp4"}
+ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".webm", ".mp4", ".flac", ".aac", ".wma"}
 ALLOWED_EXTENSION_LABEL = ", ".join(sorted(ALLOWED_EXTENSIONS))
 CHUNK = 1024 * 1024
 
@@ -97,9 +98,11 @@ async def upload_recording(
     db: DbSession,
     deferred: bool = Query(False, description="Se true, salva como rascunho sem enfileirar imediatamente"),
     summary_style: str = Query("ABSTRACT", description="Estilo de resumo preferido"),
-    transcription_provider: str = Query("local", description="Motor de transcrição: 'local' ou 'openrouter'"),
+    transcription_provider: str | None = Query(None, description="local, openrouter, openai, groq ou custom"),
     whisper_model: str | None = Query(None, description="Modelo whisper (opcional)"),
+    language: str | None = Query(None, description="Idioma do áudio; vazio detecta automaticamente"),
     title: str | None = Query(None, description="Título personalizado para a gravação"),
+    audio_preprocessing: bool = Query(False, description="Análise e melhoria opcional do áudio"),
 ) -> UploadResponse:
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -110,6 +113,12 @@ async def upload_recording(
 
     rid = new_id()
     s = get_settings()
+    try:
+        transcription_cfg = s.get_effective_transcription_config(transcription_provider, whisper_model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    transcription_provider = transcription_cfg["provider"]
+    whisper_model = transcription_cfg["model"] or None
     target = s.uploads_path / f"{rid}{ext}"
     max_bytes = s.max_upload_bytes
 
@@ -144,12 +153,15 @@ async def upload_recording(
         title=recording_title,
         original_filename=file.filename or target.name,
         original_file_path=str(target),
+        audio_preprocessing=audio_preprocessing,
+        original_audio_protected=audio_preprocessing,
         status=initial_status,
         progress_pct=0,
         summary_style=valid_style,
         execution_mode=execution_mode,
         transcription_provider=transcription_provider,
         whisper_model=whisper_model,
+        language=language,
     )
     db.add(recording)
     await db.commit()
@@ -159,6 +171,7 @@ async def upload_recording(
             rid,
             provider=transcription_provider,
             model=whisper_model,
+            language=language,
         )
         logger.info(
             "[api] upload aceito e enfileirado: %s (%d bytes / provider=%s)",
@@ -168,6 +181,7 @@ async def upload_recording(
             "title": recording.title,
             "status": RecordingStatus.QUEUED.value,
             "progress_pct": 0,
+            "queue_position": queue.position_for(rid),
         })
     else:
         logger.info("[api] upload aceito como rascunho (deferred): %s (%d bytes)", rid, written)
@@ -184,6 +198,7 @@ async def upload_recording(
         summary_style=recording.summary_style,
         execution_mode=recording.execution_mode,
         transcription_provider=transcription_provider,
+        audio_preprocessing=audio_preprocessing,
     )
 
 
@@ -196,7 +211,7 @@ async def create_materials_session(
 ) -> RecordingDetail:
     """Cria uma nova sessão de estudo baseada exclusivamente em materiais (YouTube, Web, PDFs, Textos)."""
     rid = new_id()
-    title = (payload.title or "").strip() or f"Estudo por Materiais - {dt.datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    title = (payload.title or "").strip() or f"Estudo por Materiais - {dt.datetime.now(dt.timezone.utc).strftime('%d/%m/%Y %H:%M UTC')}"
     style_upper = payload.summary_style.upper() if payload.summary_style.upper() in SummaryStyle.__members__ else "ABSTRACT"
 
     rec = Recording(
@@ -256,55 +271,16 @@ async def create_materials_session(
         "documents_count": len(docs_to_summarize),
     })
 
-    # Se auto_generate for True e houver materiais, gera o resumo imediatamente!
+    # Resposta imediata; a geração continua pelo mesmo job cancelável dos resumos.
     if payload.auto_generate and docs_to_summarize:
-        try:
-            result = await summarize_materials(docs_to_summarize, style=style_upper, title=rec.title)
-            sv_id = new_id()
-            sv = SummaryVersion(
-                id=sv_id,
-                recording_id=rid,
-                transcription_version_id=None,
-                version_number=1,
-                style=style_upper,
-                model_name=str(get_settings().openrouter_model),
-                summary_markdown=result["summary_markdown"],
-                mindmap_json=result.get("mindmap_json"),
-                action_items=result["action_items"],
-                llm_cost_usd=result["llm_cost_usd"],
-                context_docs_count=len(docs_to_summarize),
-                status="COMPLETED",
-            )
-            db.add(sv)
-
-            rec.summary_markdown = result["summary_markdown"]
-            rec.action_items = result["action_items"]
-            rec.llm_cost_usd = result["llm_cost_usd"]
-            if result.get("icon"):
-                rec.icon = result["icon"]
-            if result.get("mindmap_json"):
-                rec.mindmap_json = result["mindmap_json"]
-            rec.active_summary_id = sv_id
-            rec.status = RecordingStatus.COMPLETED.value
-            rec.summary_error_message = None
-            await db.commit()
-            logger.info("[api] sessão de materiais %s sintetizada com sucesso", rid)
-            await publish_event(rid, "done", {
-                "title": rec.title,
-                "status": RecordingStatus.COMPLETED.value,
-                "summary_updated": True,
-                "active_summary_id": sv_id,
-            })
-        except Exception as exc:
-            logger.warning("[api] falha ao sintetizar materiais para %s: %s", rid, exc)
-            rec.status = RecordingStatus.COMPLETED.value
-            rec.summary_error_message = str(exc)
-            await db.commit()
-            await publish_event(rid, "error", {
-                "title": rec.title,
-                "status": RecordingStatus.COMPLETED.value,
-                "summary_error_message": str(exc),
-            })
+        rec.status = RecordingStatus.SUMMARIZING.value
+        rec.summary_error_message = None
+        await db.commit()
+        summary_job.start_summary_job(
+            rid, style=style_upper, transcription_version_id=None,
+            docs_snapshot=docs_to_summarize, raw_text_snapshot="", segments_snapshot=[],
+            additional_instructions=None, is_materials_only=True,
+        )
     elif payload.auto_generate:
         rec.status = RecordingStatus.COMPLETED.value
         await db.commit()
@@ -329,7 +305,7 @@ async def process_recording_endpoint(
     if rec is None:
         raise _raise_not_found()
 
-    if rec.status in (RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
+    if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
     if payload:
@@ -338,9 +314,16 @@ async def process_recording_endpoint(
             if style_upper in SummaryStyle.__members__:
                 rec.summary_style = style_upper
         if payload.transcription_provider:
+            try:
+                cfg = get_settings().get_effective_transcription_config(payload.transcription_provider, payload.whisper_model)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             rec.transcription_provider = payload.transcription_provider
+            rec.whisper_model = cfg["model"] or None
         if payload.whisper_model:
             rec.whisper_model = payload.whisper_model
+        if payload.language is not None:
+            rec.language = payload.language
 
     # Se for uma sessão puramente de materiais, aciona o resumo de materiais diretamente!
     if rec.execution_mode == "MATERIALS":
@@ -352,6 +335,8 @@ async def process_recording_endpoint(
             }
             for d in (rec.documents or [])
         ]
+        if not docs_list:
+            raise HTTPException(status_code=400, detail="Anexe pelo menos um material antes de gerar o resumo.")
         rec.status = RecordingStatus.SUMMARIZING.value
         rec.progress_pct = 100
         rec.error_message = None
@@ -363,56 +348,20 @@ async def process_recording_endpoint(
             "summary_style": rec.summary_style,
         })
 
-        try:
-            result = await summarize_materials(docs_list, style=rec.summary_style or "ABSTRACT", title=rec.title)
-            sv_id = new_id()
-            sv = SummaryVersion(
-                id=sv_id,
-                recording_id=recording_id,
-                transcription_version_id=None,
-                version_number=1,
-                style=rec.summary_style or "ABSTRACT",
-                model_name=str(get_settings().openrouter_model),
-                summary_markdown=result["summary_markdown"],
-                mindmap_json=result.get("mindmap_json"),
-                action_items=result["action_items"],
-                llm_cost_usd=result["llm_cost_usd"],
-                context_docs_count=len(docs_list),
-                status="COMPLETED",
-            )
-            db.add(sv)
-            rec.summary_markdown = result["summary_markdown"]
-            rec.action_items = result["action_items"]
-            rec.llm_cost_usd = result["llm_cost_usd"]
-            if result.get("icon"):
-                rec.icon = result["icon"]
-            if result.get("mindmap_json"):
-                rec.mindmap_json = result["mindmap_json"]
-            rec.active_summary_id = sv_id
-            rec.status = RecordingStatus.COMPLETED.value
-            rec.summary_error_message = None
-            await db.commit()
-            await publish_event(recording_id, "done", {
-                "title": rec.title,
-                "status": RecordingStatus.COMPLETED.value,
-                "summary_updated": True,
-                "active_summary_id": sv_id,
-            })
-        except Exception as exc:
-            logger.warning("[api] falha ao sintetizar materiais para %s: %s", recording_id, exc)
-            rec.status = RecordingStatus.COMPLETED.value
-            rec.summary_error_message = str(exc)
-            await db.commit()
-            await publish_event(recording_id, "error", {
-                "title": rec.title,
-                "status": RecordingStatus.COMPLETED.value,
-                "summary_error_message": str(exc),
-            })
+        summary_job.start_summary_job(
+            recording_id, style=rec.summary_style or "ABSTRACT", transcription_version_id=None,
+            docs_snapshot=docs_list, raw_text_snapshot="", segments_snapshot=[],
+            additional_instructions=None, is_materials_only=True,
+        )
 
         await db.refresh(rec)
         return RecordingDetail.model_validate(rec)
 
     # Caso padrão de áudio: enfileira para transcrição
+    if payload and payload.audio_preprocessing is not None:
+        rec.audio_preprocessing = payload.audio_preprocessing
+        rec.original_audio_protected = rec.original_audio_protected or rec.audio_preprocessing
+    rec.audio_preprocessing_stage = None
     rec.status = RecordingStatus.QUEUED.value
     rec.progress_pct = 0
     rec.error_message = None
@@ -423,6 +372,7 @@ async def process_recording_endpoint(
         recording_id,
         provider=rec.transcription_provider,
         model=rec.whisper_model,
+        language=rec.language,
     )
     logger.info(
         "[api] processamento iniciado para %s (estilo=%s, provider=%s)",
@@ -432,6 +382,7 @@ async def process_recording_endpoint(
         "title": rec.title,
         "status": RecordingStatus.QUEUED.value,
         "progress_pct": 0,
+        "queue_position": queue.position_for(recording_id),
     })
     await db.refresh(rec)
     return RecordingDetail.model_validate(rec)
@@ -461,8 +412,9 @@ async def upload_document(
     with open(target_path, "wb") as out:
         out.write(content)
 
-    # Processamento multimodal estrutural de alta fidelidade
-    manifest = process_universal_document(
+    # Processamento multimodal estrutural de alta fidelidade descarregado para worker thread
+    manifest = await asyncio.to_thread(
+        process_universal_document,
         doc_id=doc_id,
         recording_id=recording_id,
         filename=raw_filename,
@@ -503,8 +455,8 @@ async def upload_document(
 @router.post("/{recording_id}/documents/batch", response_model=list[RecordingDocumentOut], status_code=201)
 async def upload_documents_batch(
     recording_id: str,
+    db: DbSession,
     files: list[UploadFile] = File(...),
-    db: DbSession = None,
 ) -> list[RecordingDocumentOut]:
     rec = await db.get(Recording, recording_id)
     if rec is None:
@@ -525,7 +477,8 @@ async def upload_documents_batch(
         with open(target_path, "wb") as out:
             out.write(content)
 
-        manifest = process_universal_document(
+        manifest = await asyncio.to_thread(
+            process_universal_document,
             doc_id=doc_id,
             recording_id=recording_id,
             filename=raw_filename,
@@ -730,7 +683,7 @@ async def generate_summary(
     if rec is None:
         raise _raise_not_found()
 
-    # Determine which transcript text/segments to use
+    # Determine which transcript text/segments to use (validação síncrona, rápida)
     chosen_tv = None
     if payload.transcription_version_id:
         chosen_tv = await db.get(TranscriptionVersion, payload.transcription_version_id)
@@ -742,7 +695,6 @@ async def generate_summary(
     raw_text = (chosen_tv.raw_transcript if chosen_tv else rec.raw_transcript) or ""
     segments = (chosen_tv.transcript_segments if chosen_tv else rec.transcript_segments) or []
 
-    # Filter documents if specific document IDs were selected
     selected_docs = rec.documents or []
     if payload.selected_document_ids is not None:
         sel_set = set(payload.selected_document_ids)
@@ -769,6 +721,7 @@ async def generate_summary(
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
     style_upper = payload.style.upper() if payload.style.upper() in SummaryStyle.__members__ else "ABSTRACT"
+    tv_id = chosen_tv.id if chosen_tv else rec.active_transcription_id
     rec.summary_style = style_upper
     rec.status = RecordingStatus.SUMMARIZING.value
     rec.summary_error_message = None
@@ -780,79 +733,30 @@ async def generate_summary(
         "summary_style": style_upper,
     })
 
-    # Calculate next version number for summaries
-    res_s_count = await db.execute(
-        select(SummaryVersion).where(SummaryVersion.recording_id == recording_id)
+    # LLM roda em background (evita timeout de gateway em resumos longos)
+    summary_job.start_summary_job(
+        recording_id,
+        style=style_upper,
+        transcription_version_id=tv_id,
+        docs_snapshot=docs_context,
+        raw_text_snapshot=raw_text,
+        segments_snapshot=segments,
+        additional_instructions=payload.additional_instructions,
+        is_materials_only=is_materials_only,
     )
-    existing_svs = res_s_count.scalars().all()
-    next_s_version = len(existing_svs) + 1
-
-    try:
-        if is_materials_only:
-            result = await summarize_materials(
-                docs_context,
-                style=style_upper,
-                title=rec.title,
-                additional_instructions=payload.additional_instructions,
-            )
-        else:
-            result = await summarize_transcript(
-                raw_text,
-                segments,
-                style=style_upper,
-                context_docs=docs_context,
-                additional_instructions=payload.additional_instructions,
-            )
-
-        sv_id = new_id()
-        sv = SummaryVersion(
-            id=sv_id,
-            recording_id=recording_id,
-            transcription_version_id=chosen_tv.id if chosen_tv else rec.active_transcription_id,
-            version_number=next_s_version,
-            style=style_upper,
-            model_name=str(get_settings().openrouter_model),
-            summary_markdown=result["summary_markdown"],
-            mindmap_json=result.get("mindmap_json"),
-            action_items=result["action_items"],
-            llm_cost_usd=result["llm_cost_usd"],
-            context_docs_count=len(docs_context),
-            status="COMPLETED",
-        )
-        db.add(sv)
-
-        rec.summary_markdown = result["summary_markdown"]
-        rec.action_items = result["action_items"]
-        rec.llm_cost_usd = result["llm_cost_usd"]
-        if result.get("icon"):
-            rec.icon = result["icon"]
-        if result.get("mindmap_json"):
-            rec.mindmap_json = result["mindmap_json"]
-        rec.active_summary_id = sv_id
-        rec.status = RecordingStatus.COMPLETED.value
-        rec.summary_error_message = None
-        await db.commit()
-        logger.info("[api] resumo v%d gerado sob demanda para %s (estilo=%s)", next_s_version, recording_id, style_upper)
-        await publish_event(recording_id, "done", {
-            "title": rec.title,
-            "status": RecordingStatus.COMPLETED.value,
-            "summary_updated": True,
-            "active_summary_id": sv_id,
-            "summary_version": next_s_version,
-        })
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[api] falha ao gerar resumo sob demanda para %s: %s", recording_id, exc)
-        rec.status = RecordingStatus.COMPLETED.value
-        rec.summary_error_message = str(exc)
-        await db.commit()
-        await publish_event(recording_id, "error", {
-            "title": rec.title,
-            "status": RecordingStatus.COMPLETED.value,
-            "summary_error_message": str(exc),
-        })
 
     await db.refresh(rec)
     return RecordingDetail.model_validate(rec)
+
+
+@router.post("/{recording_id}/summary/cancel")
+async def cancel_summary_endpoint(recording_id: str, db: DbSession) -> dict:
+    """Cancela um resumo em andamento (se houver)."""
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+    ok = await summary_job.cancel_summary(recording_id)
+    return {"ok": ok}
 
 
 # ---------------------------------------------------------------- generate mindmap on demand
@@ -865,8 +769,9 @@ async def generate_mindmap_endpoint(
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
+    if summary_job.is_mindmap_running(recording_id):
+        raise HTTPException(status_code=409, detail="O mapa mental já está sendo gerado. Aguarde a conclusão.")
 
-    # Use summary_markdown or raw_transcript as source
     source_text = (rec.summary_markdown or rec.raw_transcript or "").strip()
     if not source_text:
         raise HTTPException(
@@ -874,7 +779,7 @@ async def generate_mindmap_endpoint(
             detail="A gravação precisa ter uma transcrição ou resumo antes de gerar o mapa mental.",
         )
 
-    docs_context = [
+    docs_snapshot = [
         {
             "filename": d.filename,
             "doc_type": d.doc_type,
@@ -883,33 +788,24 @@ async def generate_mindmap_endpoint(
         for d in (rec.documents or [])
         if d.content_text
     ]
+    source_snapshot = source_text
+    title_snapshot = rec.title
 
+    summary_job.start_mindmap_job(
+        recording_id,
+        source_text=source_snapshot,
+        docs_context=docs_snapshot,
+        title=title_snapshot,
+    )
     await publish_event(recording_id, "progress", {
         "title": rec.title,
         "mindmap_generating": True,
+        "mindmap_error": None,
     })
-
-    try:
-        res = await generate_standalone_mindmap(source_text, context_docs=docs_context)
-        rec.mindmap_json = res["mindmap_json"]
-        if res.get("llm_cost_usd"):
-            rec.llm_cost_usd = (rec.llm_cost_usd or 0.0) + res["llm_cost_usd"]
-        await db.commit()
-        await db.refresh(rec)
-        logger.info("[api] mapa mental gerado com sucesso para %s", recording_id)
-        await publish_event(recording_id, "done", {
-            "title": rec.title,
-            "mindmap_updated": True,
-        })
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[api] falha ao gerar mapa mental para %s: %s", recording_id, exc)
-        await publish_event(recording_id, "error", {
-            "title": rec.title,
-            "mindmap_error": str(exc),
-        })
-        raise HTTPException(status_code=500, detail=str(exc))
-
-    return RecordingDetail.model_validate(rec)
+    await db.refresh(rec)
+    detail = RecordingDetail.model_validate(rec)
+    detail.mindmap_generating = True
+    return detail
 
 
 # ---------------------------------------------------------------- chat with recording context
@@ -934,17 +830,74 @@ async def chat_with_recording_endpoint(
         if d.content_text
     ]
 
+    summary_text = rec.summary_markdown
+    if not summary_text and rec.summary_versions:
+        active_sv = next(
+            (sv for sv in rec.summary_versions if sv.id == rec.active_summary_id),
+            rec.summary_versions[0],
+        )
+        summary_text = active_sv.summary_markdown
+
+    transcript_text = rec.raw_transcript
+    if not transcript_text and rec.transcription_versions:
+        active_tv = next(
+            (tv for tv in rec.transcription_versions if tv.id == rec.active_transcription_id),
+            rec.transcription_versions[0],
+        )
+        transcript_text = active_tv.raw_transcript
+
     messages = [{"role": m.role, "content": m.content} for m in payload.messages]
+
+    # Recuperação lexical: foca o contexto nos trechos relevantes à pergunta
+    last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
+    retrieved_context = ""
+    if last_user and last_user.content.strip():
+        from ..services import retrieval
+
+        retrieved_context = retrieval.build_context(
+            last_user.content,
+            transcript_segments=rec.transcript_segments,
+            raw_transcript=transcript_text,
+            documents=docs_context,
+        )
+
+    # Persiste a última mensagem do usuário (evita duplicar se reenviada)
+    if last_user and last_user.content.strip():
+        content = last_user.content.strip()
+        last_stored = (
+            await db.execute(
+                select(RecordingChatMessage)
+                .where(RecordingChatMessage.recording_id == recording_id)
+                .order_by(desc(RecordingChatMessage.created_at))
+                .limit(1)
+            )
+        ).scalars().first()
+        if not (
+            last_stored
+            and last_stored.role == "user"
+            and last_stored.content == content
+        ):
+            db.add(RecordingChatMessage(
+                id=new_id(), recording_id=recording_id, role="user", content=content,
+            ))
+            await db.commit()
 
     try:
         res = await chat_with_recording_context(
             messages=messages,
             title=rec.title,
-            summary_markdown=rec.summary_markdown,
-            raw_transcript=rec.raw_transcript,
+            summary_markdown=summary_text,
+            raw_transcript=transcript_text,
             context_docs=docs_context,
             action_items=rec.action_items,
+            retrieved_context=retrieved_context,
         )
+        reply = (res.get("reply") or "").strip()
+        if reply:
+            db.add(RecordingChatMessage(
+                id=new_id(), recording_id=recording_id, role="assistant", content=reply,
+            ))
+            await db.commit()
         return ChatResponse(
             reply=res["reply"],
             llm_cost_usd=res.get("llm_cost_usd"),
@@ -953,6 +906,54 @@ async def chat_with_recording_endpoint(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[api] falha no chat para %s: %s", recording_id, exc)
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/{recording_id}/chat", response_model=list[ChatMessageOut])
+async def get_chat_history(recording_id: str, db: DbSession) -> list[ChatMessageOut]:
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+    rows = (
+        await db.execute(
+            select(RecordingChatMessage)
+            .where(RecordingChatMessage.recording_id == recording_id)
+            .order_by(RecordingChatMessage.created_at.asc())
+        )
+    ).scalars().all()
+    return [ChatMessageOut.model_validate(m) for m in rows]
+
+
+@router.delete("/{recording_id}/chat")
+async def clear_chat_history(recording_id: str, db: DbSession) -> dict:
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+    result = await db.execute(
+        delete(RecordingChatMessage).where(RecordingChatMessage.recording_id == recording_id)
+    )
+    await db.commit()
+    logger.info("[api] chat limpo para %s (%d mensagens)", recording_id, result.rowcount or 0)
+    return {"ok": True, "deleted": result.rowcount or 0}
+
+
+@router.get("/{recording_id}/export/chat")
+async def export_chat(recording_id: str, db: DbSession):
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+    rows = (
+        await db.execute(
+            select(RecordingChatMessage)
+            .where(RecordingChatMessage.recording_id == recording_id)
+            .order_by(RecordingChatMessage.created_at.asc())
+        )
+    ).scalars().all()
+    content = export_md.build_chat_markdown(rec, list(rows))
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": export_md.content_disposition(export_md.chat_filename(rec))},
+    )
 
 
 # ---------------------------------------------------------------- re-transcribe on demand
@@ -966,17 +967,29 @@ async def transcribe_again(
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
-    if rec.status in (RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
+    if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
-
-    rec.status = RecordingStatus.QUEUED.value
-    rec.progress_pct = 0
-    rec.error_message = None
-    await db.commit()
 
     provider = payload.provider if payload else None
     model = payload.whisper_model if payload else None
+    if provider:
+        try:
+            cfg = get_settings().get_effective_transcription_config(provider, model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        model = cfg["model"] or None
+    rec.status = RecordingStatus.QUEUED.value
+    rec.progress_pct = 0
+    rec.error_message = None
     lang = payload.language if payload else None
+    rec.audio_preprocessing = payload.audio_preprocessing if payload else False
+    rec.original_audio_protected = rec.original_audio_protected or rec.audio_preprocessing
+    rec.audio_preprocessing_stage = None
+    rec.transcription_provider = provider or rec.transcription_provider
+    rec.whisper_model = model if provider else model or rec.whisper_model
+    if lang is not None:
+        rec.language = lang
+    await db.commit()
 
     queue.enqueue(recording_id, provider=provider, model=model, language=lang)
     logger.info(
@@ -987,6 +1000,7 @@ async def transcribe_again(
         "title": rec.title,
         "status": RecordingStatus.QUEUED.value,
         "progress_pct": 0,
+        "queue_position": queue.position_for(recording_id),
     })
     await db.refresh(rec)
     return RecordingDetail.model_validate(rec)
@@ -1034,20 +1048,23 @@ async def select_active_version(
 
     if payload.transcription_id:
         tv = await db.get(TranscriptionVersion, payload.transcription_id)
-        if tv and tv.recording_id == recording_id:
-            rec.active_transcription_id = tv.id
-            rec.raw_transcript = tv.raw_transcript
-            rec.transcript_segments = tv.transcript_segments
-            rec.duration_seconds = tv.duration_seconds
+        if tv is None or tv.recording_id != recording_id:
+            raise HTTPException(status_code=404, detail="Versão de transcrição não encontrada")
+        rec.active_transcription_id = tv.id
+        rec.raw_transcript = tv.raw_transcript
+        rec.transcript_segments = tv.transcript_segments
+        rec.duration_seconds = tv.duration_seconds
 
     if payload.summary_id:
         sv = await db.get(SummaryVersion, payload.summary_id)
-        if sv and sv.recording_id == recording_id:
-            rec.active_summary_id = sv.id
-            rec.summary_markdown = sv.summary_markdown
-            rec.action_items = sv.action_items
-            rec.llm_cost_usd = sv.llm_cost_usd
-            rec.summary_style = sv.style
+        if sv is None or sv.recording_id != recording_id:
+            raise HTTPException(status_code=404, detail="Versão de resumo não encontrada")
+        rec.active_summary_id = sv.id
+        rec.summary_markdown = sv.summary_markdown
+        rec.mindmap_json = sv.mindmap_json
+        rec.action_items = sv.action_items
+        rec.llm_cost_usd = sv.llm_cost_usd
+        rec.summary_style = sv.style
 
     await db.commit()
     await db.refresh(rec)
@@ -1072,42 +1089,35 @@ async def list_recordings(
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
 
-    stmt = select(Recording)
+    document_count = (
+        select(func.count(RecordingDocument.id))
+        .where(RecordingDocument.recording_id == Recording.id)
+        .correlate(Recording)
+        .scalar_subquery()
+    )
+    stmt = select(
+        Recording.id, Recording.title, Recording.original_filename,
+        Recording.duration_seconds, Recording.status, Recording.progress_pct,
+        Recording.retry_count, Recording.created_at, Recording.summary_style,
+        Recording.execution_mode, Recording.icon, Recording.transcription_provider,
+        Recording.whisper_model, Recording.language,
+        func.substr(Recording.summary_markdown, 1, 500).label("_summary"),
+        document_count.label("documents_count"),
+    )
     if q and q.strip():
         term = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Recording.title.ilike(term),
-                Recording.raw_transcript.ilike(term),
-                Recording.summary_markdown.ilike(term),
-            )
-        )
-
-    stmt = stmt.order_by(desc(Recording.created_at)).offset(offset).limit(limit)
-    result = await db.execute(stmt)
-    rows = result.scalars().all()
-    items: list[RecordingListItem] = []
-    for rec in rows:
-        preview = None
-        if rec.summary_markdown:
-            lines = [l.rstrip() for l in rec.summary_markdown.splitlines() if l.strip()]
-            preview = "\n".join(lines[:2])
-        items.append(
-            RecordingListItem(
-                id=rec.id,
-                title=rec.title,
-                original_filename=rec.original_filename,
-                duration_seconds=rec.duration_seconds,
-                status=rec.status,
-                progress_pct=rec.progress_pct,
-                retry_count=rec.retry_count,
-                created_at=rec.created_at,
-                summary_style=rec.summary_style or "ABSTRACT",
-                execution_mode=rec.execution_mode or "IMMEDIATE",
-                summary_preview=preview,
-                documents_count=len(rec.documents or []),
-            )
-        )
+        stmt = stmt.where(or_(
+            Recording.title.ilike(term), Recording.raw_transcript.ilike(term),
+            Recording.summary_markdown.ilike(term), Recording.original_filename.ilike(term),
+        ))
+    result = await db.execute(stmt.order_by(desc(Recording.created_at)).offset(offset).limit(limit))
+    items = []
+    for row in result.mappings():
+        values = dict(row)
+        summary = values.pop("_summary") or ""
+        values["summary_preview"] = "\n".join(line.rstrip() for line in summary.splitlines() if line.strip())[:300] or None
+        values["queue_position"] = queue.position_for(values["id"]) if values["status"] == RecordingStatus.QUEUED.value else None
+        items.append(RecordingListItem(**values))
     return items
 
 
@@ -1116,24 +1126,30 @@ async def get_recording(recording_id: str, db: DbSession) -> RecordingDetail:
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
-    return RecordingDetail.model_validate(rec)
+    detail = RecordingDetail.model_validate(rec)
+    if rec.status == RecordingStatus.QUEUED.value:
+        detail.queue_position = queue.position_for(rec.id)
+    detail.mindmap_generating = summary_job.is_mindmap_running(recording_id)
+    return detail
 
 
 # ---------------------------------------------------------------- subtitle exports (SRT / VTT)
 
+def _normalize_media_time(seconds: float) -> tuple[int, int, int, int]:
+    total_ms = max(0, int(round(float(seconds) * 1000)))
+    h, rem = divmod(total_ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return h, m, s, ms
+
+
 def _format_srt_time(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int(round((seconds - int(seconds)) * 1000))
+    h, m, s, ms = _normalize_media_time(seconds)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def _format_vtt_time(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int(round((seconds - int(seconds)) * 1000))
+    h, m, s, ms = _normalize_media_time(seconds)
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
 
 
@@ -1155,11 +1171,11 @@ async def export_srt(recording_id: str, db: DbSession):
         srt_lines.append(f"{i}\n{start_t} --> {end_t}\n{text}\n")
 
     content = "\n".join(srt_lines)
-    filename = f"{rec.title or 'transcricao'}.srt"
+    safe_title = "".join(c for c in (rec.title or "transcricao") if c not in '"\r\n').strip() or "transcricao"
     return Response(
         content=content,
         media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": export_md.content_disposition(f"{safe_title}.srt")},
     )
 
 
@@ -1181,11 +1197,69 @@ async def export_vtt(recording_id: str, db: DbSession):
         vtt_lines.append(f"{start_t} --> {end_t}\n{text}\n")
 
     content = "\n".join(vtt_lines)
-    filename = f"{rec.title or 'transcricao'}.vtt"
+    safe_title = "".join(c for c in (rec.title or "transcricao") if c not in '"\r\n').strip() or "transcricao"
     return Response(
         content=content,
         media_type="text/vtt; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": export_md.content_disposition(f"{safe_title}.vtt")},
+    )
+
+
+@router.get("/{recording_id}/search")
+async def search_recording(
+    recording_id: str,
+    db: DbSession,
+    q: str = Query(..., min_length=2, description="Termo de busca na transcrição e nos documentos"),
+    limit: int = Query(10, ge=1, le=30),
+) -> dict:
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+
+    from ..services import retrieval
+
+    docs = [
+        {"filename": d.filename, "doc_type": d.doc_type, "content_text": d.content_text}
+        for d in (rec.documents or [])
+    ]
+    chunks = retrieval.collect_chunks(
+        transcript_segments=rec.transcript_segments,
+        raw_transcript=rec.raw_transcript,
+        documents=docs,
+    )
+    ranked = retrieval.rank_chunks(q, chunks, top_k=limit)
+    return {"query": q, "count": len(ranked), "results": ranked}
+
+
+@router.get("/{recording_id}/export/markdown")
+async def export_markdown(
+    recording_id: str,
+    db: DbSession,
+    obsidian: bool = Query(False, description="Inclui front-matter YAML (tags/metadados) do Obsidian"),
+):
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+
+    content = export_md.build_markdown(rec, obsidian=obsidian)
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": export_md.content_disposition(export_md.markdown_filename(rec))},
+    )
+
+
+@router.get("/{recording_id}/export/anki")
+async def export_anki(recording_id: str, db: DbSession):
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+
+    content = export_md.build_anki(rec)
+    return Response(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": export_md.content_disposition(export_md.anki_filename(rec))},
     )
 
 
@@ -1354,6 +1428,7 @@ async def retry_recording(recording_id: str, db: DbSession) -> RecordingDetail:
     rec.error_message = None
     rec.summary_error_message = None
     rec.retry_count += 1
+    rec.audio_preprocessing_stage = None
     await db.commit()
 
     queue.enqueue(recording_id)
@@ -1363,9 +1438,12 @@ async def retry_recording(recording_id: str, db: DbSession) -> RecordingDetail:
         "status": RecordingStatus.QUEUED.value,
         "progress_pct": 0,
         "retry_count": rec.retry_count,
+        "queue_position": queue.position_for(recording_id),
     })
     await db.refresh(rec)
-    return RecordingDetail.model_validate(rec)
+    detail = RecordingDetail.model_validate(rec)
+    detail.mindmap_generating = summary_job.is_mindmap_running(recording_id)
+    return detail
 
 
 # ---------------------------------------------------------------- export to Notion
@@ -1435,6 +1513,9 @@ async def export_notion(recording_id: str, db: DbSession) -> RecordingDetail:
 async def _remove_files(rec: Recording) -> None:
     """Remove uploads/áudio/documentos do disco com segurança (nunca fora do DATA_DIR)."""
     base = get_settings().data_path.resolve()
+    from ..services.audio_preprocessing import remove_cached_audio
+
+    await asyncio.to_thread(remove_cached_audio, base, rec.id)
     for attr in ("original_file_path", "file_path"):
         path = getattr(rec, attr)
         if not path:

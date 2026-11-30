@@ -13,11 +13,9 @@ const TONE_TO_VARIANT: Record<StatusTone, "neutral" | "accent" | "success" | "da
 export function StatusBadge({
   status,
   className,
-  withDescription,
 }: {
   status: RecordingStatus;
   className?: string;
-  withDescription?: boolean;
 }) {
   const meta = STATUS_META[status] ?? STATUS_META.QUEUED;
   return (
@@ -25,7 +23,7 @@ export function StatusBadge({
       variant={TONE_TO_VARIANT[meta.tone]}
       dot
       pulse={meta.pulse}
-      title={withDescription ? meta.description : undefined}
+      title={meta.description}
       className={className}
     >
       {meta.label}

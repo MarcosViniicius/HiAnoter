@@ -1,4 +1,5 @@
 import { Database, HardDrive, Layers, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
+import { FieldHelp } from "./ui/field-help";
 
 export function AdvancedConfigCard({
   values,
@@ -33,7 +34,7 @@ export function AdvancedConfigCard({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-              Diretório de Dados (Uploads & Modelos):
+              Diretório de Dados (Uploads & Modelos): <FieldHelp k="data_dir" />
             </label>
             <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
               Requer Reinício
@@ -53,7 +54,7 @@ export function AdvancedConfigCard({
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
               <Database className="h-3.5 w-3.5 text-accent" />
-              <span>URL do Banco de Dados (SQLite):</span>
+              <span>URL do Banco de Dados (SQLite):</span> <FieldHelp k="database_url" />
             </label>
             <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
               Requer Reinício
@@ -75,7 +76,7 @@ export function AdvancedConfigCard({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-              Limite Máximo de Upload por Arquivo (MB):
+              Limite Máximo de Upload por Arquivo (MB): <FieldHelp k="max_upload_mb" />
             </label>
             <span className="text-[10px] font-mono text-accent font-bold">
               {values["max_upload_mb"] || "300"} MB
@@ -91,6 +92,30 @@ export function AdvancedConfigCard({
           />
           <p className="text-[10px] text-ink-faint">
             Arquivos de áudio ou PDFs maiores que este tamanho serão recusados no upload.
+          </p>
+        </div>
+
+        {/* Concorrência do pipeline */}
+        <div className="space-y-1.5 pt-2 border-t border-line/60">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+              <Layers className="h-3.5 w-3.5 text-accent" />
+              <span>Transcrições simultâneas:</span>
+              <FieldHelp k="pipeline_concurrency" />
+            </label>
+            <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
+              Requer Reinício
+            </span>
+          </div>          <input
+            type="number"
+            min={1}
+            max={4}
+            value={values["pipeline_concurrency"] || "1"}
+            onChange={(e) => onChange("pipeline_concurrency", e.target.value)}
+            className="w-full rounded-xl border border-line bg-surface2 px-3.5 py-2.5 text-xs font-mono text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+          />
+          <p className="text-[10px] text-ink-faint">
+            Quantos jobs processar em paralelo (1–4). Acima de 1 ajuda em CPU/rede; na GPU, mantenha 1.
           </p>
         </div>
       </div>
@@ -121,6 +146,7 @@ export function AdvancedConfigCard({
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
               <Sparkles className="h-3.5 w-3.5 text-accent" />
               <span>Limite de Tokens por Fragmento (Chunking):</span>
+              <FieldHelp k="llm_chunk_token_limit" />
             </label>
             <span className="text-[10px] font-mono text-accent font-bold">
               {values["llm_chunk_token_limit"] || "12000"} tokens
@@ -146,6 +172,7 @@ export function AdvancedConfigCard({
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
               <RefreshCw className="h-3.5 w-3.5 text-accent" />
               <span>Tentativas (Retries):</span>
+              <FieldHelp k="llm_max_retries" />
             </label>
             <input
               type="number"
@@ -161,6 +188,7 @@ export function AdvancedConfigCard({
             <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
               <ShieldAlert className="h-3.5 w-3.5 text-accent" />
               <span>Delay Base (Segundos):</span>
+              <FieldHelp k="llm_retry_base_delay" />
             </label>
             <input
               type="number"

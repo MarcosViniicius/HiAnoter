@@ -77,6 +77,46 @@ body,
     color: #f2efe8 !important;
   }
 
+  /* Placeholder legível nos dois temas (fallback; utilitários placeholder:* têm prioridade) */
+  input::placeholder,
+  textarea::placeholder {
+    color: rgb(var(--text-ink-faint));
+    opacity: 1;
+  }
+
+  /* Autofill do navegador deve respeitar a superfície/tinta do tema ativo */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: rgb(var(--text-ink));
+    -webkit-box-shadow: 0 0 0 1000px rgb(var(--bg-surface)) inset;
+    box-shadow: 0 0 0 1000px rgb(var(--bg-surface)) inset;
+    caret-color: rgb(var(--text-ink));
+    transition: background-color 9999s ease-in-out 0s;
+  }
+
+  /* Checkbox/radio nativos seguem o accent do design system nos dois temas */
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: #0d7266;
+  }
+
+  /* Ícone nativo do seletor de data/hora no escuro (WebKit/Blink) */
+  .dark input[type="date"]::-webkit-calendar-picker-indicator,
+  .dark input[type="time"]::-webkit-calendar-picker-indicator,
+  .dark input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+  .dark input[type="month"]::-webkit-calendar-picker-indicator,
+  [data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
+  [data-theme="dark"] input[type="time"]::-webkit-calendar-picker-indicator,
+  [data-theme="dark"] input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+  [data-theme="dark"] input[type="month"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.85) brightness(1.15);
+    opacity: 0.9;
+    cursor: pointer;
+  }
+
   h1,
   h2,
   h3,

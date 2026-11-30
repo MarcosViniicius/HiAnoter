@@ -16,9 +16,21 @@ export function formatTimestamp(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-export function formatDate(iso: string): string {
+export function formatDate(iso: string | Date | null | undefined): string {
+  if (!iso) return "—";
   try {
-    const d = new Date(iso);
+    let dateStr = iso;
+    if (typeof iso === "string") {
+      const trimmed = iso.trim();
+      if (!trimmed) return "—";
+      // Se não possui indicador de timezone (Z ou +/-HH:MM), trata como UTC adicionando Z
+      if (!trimmed.endsWith("Z") && !/[+-]\d{2}(:\d{2})?$/.test(trimmed)) {
+        dateStr = `${trimmed}Z`;
+      } else {
+        dateStr = trimmed;
+      }
+    }
+    const d = new Date(dateStr);
     if (Number.isNaN(d.getTime())) return "—";
     return d.toLocaleString("pt-BR", {
       day: "2-digit",
@@ -43,7 +55,9 @@ export function formatCost(usd?: number | null): string | null {
 }
 
 export function formatBytes(bytes: number): string {
+  if (bytes == null || Number.isNaN(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }

@@ -44,6 +44,18 @@ class EventHub:
 
         Safe from both the event loop thread and worker threads.
         """
+        # Ensure data has recording id
+        if isinstance(data, dict) and "id" not in data:
+            data = {"id": recording_id, **data}
+
+        # Webhooks de integração (independente de existir assinante SSE)
+        try:
+            from .services.webhooks import schedule_webhook
+
+            schedule_webhook(recording_id, event, data)
+        except Exception:  # noqa: BLE001
+            logger.debug("[sse] webhook não agendado para %s/%s", recording_id, event, exc_info=True)
+
         async with self._lock:
             queues = list(self._subs.get(recording_id, ()))
             if self._global_subs:
@@ -56,9 +68,6 @@ class EventHub:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return
-        # Ensure data has recording id
-        if isinstance(data, dict) and "id" not in data:
-            data = {"id": recording_id, **data}
         for q in queues:
             loop.call_soon_threadsafe(q.put_nowait, (event, data))
 

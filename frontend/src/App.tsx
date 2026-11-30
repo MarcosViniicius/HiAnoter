@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { AsyncView } from "@/components/ui/async-view";
+import { lazy, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
   FileAudio,
   HardDrive,
   Home,
   Laptop,
+  Loader2,
   Mic,
   Mic2,
   Moon,
-  Palette,
   PanelLeft,
   PanelLeftClose,
   Search,
@@ -18,40 +20,59 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
-import { DetailView } from "@/components/DetailView";
-import { SettingsPanel } from "@/components/SettingsPanel";
-import { UploadFlowModal } from "@/components/UploadFlowModal";
-import { OnboardingModal } from "@/components/OnboardingModal";
+import { GettingStarted } from "@/components/GettingStarted";
+import { GuidedTour } from "@/components/GuidedTour";
+import { AuthGate } from "@/components/AuthGate";
 import { LiveRecordingBar } from "@/components/LiveRecordingBar";
-import { LiveRecordingStudio } from "@/components/LiveRecordingStudio";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/components/ui/confirm-dialog";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { QuickScrollWidget } from "@/components/QuickScrollWidget";
-import { useHealth, useRecording, useRecordings } from "@/hooks/queries";
+import { useHealth, useRecordings, useRecordingSearch } from "@/hooks/queries";
 import { useGlobalLiveEvents } from "@/hooks/useRecordingLive";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { LiveRecordingProvider, useLiveRecording } from "@/context/LiveRecordingContext";
 import { ThemeProvider, useTheme } from "@/context/ThemeContext";
 import { formatDate, formatDuration } from "@/lib/format";
+import { STATUS_META } from "@/lib/status";
 import { api } from "@/lib/api";
+import { isNativeApp } from "@/lib/native";
+import { NativeBootGate } from "@/components/NativeBootGate";
+import type { Recording } from "@/types";
+
+const DetailView = lazy(() => import("@/components/DetailView").then((m) => ({ default: m.DetailView })));
+const SettingsPanel = lazy(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
+const UploadFlowModal = lazy(() => import("@/components/UploadFlowModal").then((m) => ({ default: m.UploadFlowModal })));
+const OnboardingModal = lazy(() => import("@/components/OnboardingModal").then((m) => ({ default: m.OnboardingModal })));
+const LiveRecordingStudio = lazy(() => import("@/components/LiveRecordingStudio").then((m) => ({ default: m.LiveRecordingStudio })));
+const loadingView = <p role="status" className="p-4 text-sm text-ink-soft">Carregando…</p>;
 
 function selectedFromHash(): string | null {
   const hash = window.location.hash;
   if (!hash) return null;
   const m = hash.match(/^#\/?recording\/([^/?#]+)/i);
-  return m ? decodeURIComponent(m[1]) : null;
+  try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }
 }
 
-const ACCEPT = ".mp3,.m4a,.wav,.ogg,.webm,.mp4,.flac,.aac,.wma";
+const ACCEPT = "audio/*,video/*,audio/mp4,audio/x-m4a,audio/m4a,application/mp4,.mp3,.m4a,.wav,.ogg,.webm,.mp4,.flac,.aac,.wma";
 
 export default function App() {
   return (
     <ThemeProvider>
       <ToastProvider>
-        <LiveRecordingProvider>
-          <AppContent />
-        </LiveRecordingProvider>
+        <ConfirmProvider>
+          <LiveRecordingProvider>
+            <NativeBootGate>
+              <ErrorBoundary fallbackTitle="Falha na interface">
+                <AppContent />
+              </ErrorBoundary>
+              <AuthGate />
+            </NativeBootGate>
+          </LiveRecordingProvider>
+        </ConfirmProvider>
       </ToastProvider>
     </ThemeProvider>
   );
@@ -67,10 +88,13 @@ function AppContent() {
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [windowDragging, setWindowDragging] = useState(false);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [tourOpen, setTourOpen] = useState(false);
   const dragCounter = useRef(0);
-  const { openStudio } = useLiveRecording();
+  const { openStudio, closeStudio, isStudioOpen } = useLiveRecording();
+  const [studioLoaded, setStudioLoaded] = useState(false);
+  useEffect(() => { if (isStudioOpen) setStudioLoaded(true); }, [isStudioOpen]);
   const { theme, toggleTheme } = useTheme();
-  const { data: currentRecording } = useRecording(selectedId ?? "");
+  const { data: currentRecording } = useQuery<Recording>({ queryKey: ["recording", selectedId], enabled: false });
 
   const select = (id: string) => {
     setSelectedId(id);
@@ -79,24 +103,106 @@ function AppContent() {
   };
 
   // Escuta global de eventos em tempo real para todo o workspace
-  useGlobalLiveEvents(select);
+  const liveState = useGlobalLiveEvents(select);
 
   useEffect(() => {
     const onHash = () => setSelectedId(selectedFromHash());
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    const onServerChanged = () => { setSelectedId(null); window.location.hash = ""; };
+    window.addEventListener("hinoter:server-changed", onServerChanged);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("hinoter:server-changed", onServerChanged);
+    };
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (settingsOpen) setSettingsOpen(false);
         if (mobileSidebarOpen) setMobileSidebarOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [mobileSidebarOpen]);
+
+  // Permite que qualquer erro/toast abra as Configurações diretamente
+  useEffect(() => {
+    const openSettings = () => setSettingsOpen(true);
+    window.addEventListener("hinoter:open-settings", openSettings);
+    return () => window.removeEventListener("hinoter:open-settings", openSettings);
+  }, []);
+
+  // Tour guiado: NÃO abre junto com o onboarding (evita dois overlays).
+  // Ele é disparado ao concluir o onboarding ou pelo botão "Ver tour".
+  useEffect(() => {
+    const start = () => setTourOpen(true);
+    window.addEventListener("hinoter:start-tour", start);
+    return () => window.removeEventListener("hinoter:start-tour", start);
+  }, []);
+
+  // Botão "voltar" do Android: fecha overlays antes de sair do app.
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    let disposed = false;
+    import("@capacitor/app")
+      .then(({ App: CapApp }) =>
+        CapApp.addListener("backButton", () => {
+          if (disposed) return;
+          // Overlays podem capturar o evento (cancelable) para se fecharem sozinhos.
+          const backEvent = new CustomEvent("hinoter:back", { cancelable: true });
+          const handled = !window.dispatchEvent(backEvent);
+          if (handled) return;
+          void (async () => {
+            if (settingsOpen) {
+              setSettingsOpen(false);
+              return;
+            }
+            if (mobileSidebarOpen) {
+              setMobileSidebarOpen(false);
+              return;
+            }
+            if (window.location.hash && window.location.hash !== "#/") {
+              window.location.hash = "";
+              return;
+            }
+            await CapApp.minimizeApp();
+          })();
+        }),
+      )
+      .then((h) => {
+        if (disposed) void h.remove();
+        else handle = h;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
   }, [settingsOpen, mobileSidebarOpen]);
+
+  const closeTour = () => {
+    setTourOpen(false);
+    try {
+      localStorage.setItem("hinoter_tour_done", "true");
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleOnboardingClose = () => {
+    setOnboardingOpen(false);
+    try {
+      localStorage.setItem("hinoter_onboarding_completed", "true");
+    } catch {
+      /* ignore */
+    }
+    // Encadeia o tour só depois que o onboarding some (e apenas uma vez)
+    if (localStorage.getItem("hinoter_tour_done") !== "true") {
+      window.setTimeout(() => setTourOpen(true), 450);
+    }
+  };
 
   // Global window drag and drop
   useEffect(() => {
@@ -122,9 +228,11 @@ function AppContent() {
     };
 
     const handleDrop = (e: DragEvent) => {
+      const handled = e.defaultPrevented;
       e.preventDefault();
       dragCounter.current = 0;
       setWindowDragging(false);
+      if (handled) return;
       const droppedFiles = e.dataTransfer?.files;
       if (droppedFiles && droppedFiles.length > 0) {
         setUploadedFile(droppedFiles[0]);
@@ -182,7 +290,7 @@ function AppContent() {
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md animate-fade-in">
           <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-accent bg-paper/95 p-8 sm:p-12 text-center shadow-2xl animate-scale-in max-w-sm sm:max-w-md mx-4">
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-accent text-white shadow-lg">
-              <UploadCloud className="h-8 w-8 animate-bounce" />
+              <UploadCloud className="h-8 w-8 animate-pulse-soft motion-reduce:animate-none" />
             </div>
             <h3 className="text-lg sm:text-xl font-bold text-ink">Solte o arquivo de áudio aqui</h3>
             <p className="text-xs sm:text-sm text-ink-soft">
@@ -194,6 +302,7 @@ function AppContent() {
 
       {/* Upload Flow Modal */}
       {uploadedFile && (
+        <AsyncView modal onDismiss={() => setUploadedFile(null)} fallback={loadingView}>
         <UploadFlowModal
           file={uploadedFile}
           onClose={() => setUploadedFile(null)}
@@ -203,16 +312,20 @@ function AppContent() {
             select(id);
           }}
         />
+        </AsyncView>
       )}
 
       {/* Persistent Live Recording Bar (Sticky bottom) */}
       <LiveRecordingBar onFinalize={openStudio} />
 
       {/* Dedicated Live Recording Studio (Modal/Drawer) */}
-      <LiveRecordingStudio
+      {(studioLoaded || isStudioOpen) && <AsyncView modal active={isStudioOpen} onDismiss={closeStudio} fallback={loadingView}><LiveRecordingStudio
         onCompleted={(id) => select(id)}
         onOpenSettings={() => setSettingsOpen(true)}
-      />
+      /></AsyncView>}
+
+      {/* Guided Tour (spotlight) */}
+      <GuidedTour open={tourOpen} onClose={closeTour} />
 
       {/* Mobile Slide-Over Sidebar Drawer (screens < lg) */}
       {mobileSidebarOpen && (
@@ -291,18 +404,6 @@ function AppContent() {
               <span className="hidden xs:inline font-sans">Início</span>
             </button>
 
-            {/* Brand Logo */}
-            {!selectedId && (
-              <div className="hidden sm:flex items-center gap-2 pl-1">
-                <span className="font-serif text-lg font-bold tracking-tight text-ink">
-                  HiAnoter
-                </span>
-                <span className="rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-ink-soft">
-                  Lite
-                </span>
-              </div>
-            )}
-
             {/* Recording Title Breadcrumb (When recording selected) */}
             {selectedId && currentRecording && (
               <div className="flex items-center gap-1.5 min-w-0 max-w-[140px] xs:max-w-[200px] sm:max-w-xs md:max-w-md">
@@ -345,6 +446,7 @@ function AppContent() {
 
             <button
               type="button"
+              data-tour="settings"
               onClick={() => setSettingsOpen(true)}
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-soft hover:text-ink hover:bg-surface2 shadow-soft active:scale-95 transition-transform touch-tap"
               aria-label="Configurações"
@@ -356,20 +458,22 @@ function AppContent() {
         </header>
 
         {/* Content Body */}
+        {liveState === "closed" && <p role="status" className="px-4 py-2 text-xs text-ink-soft">Reconectando ao servidor. Os dados serão atualizados automaticamente.</p>}
         <main id="conteudo" className="flex-1 overflow-y-auto min-w-0">
           {selectedId ? (
+            <AsyncView fallback={loadingView}>
             <DetailView
               key={selectedId}
               recordingId={selectedId}
               onBack={handleBackToWelcome}
               onOpenSettings={() => setSettingsOpen(true)}
             />
+            </AsyncView>
           ) : (
             <Welcome
               onOpenSettings={() => setSettingsOpen(true)}
               onFilePick={(f) => setUploadedFile(f)}
               onSelectRecording={(id) => select(id)}
-              onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateMaterialsSession={handleCreateMaterialsSession}
             />
           )}
@@ -379,14 +483,14 @@ function AppContent() {
       {/* Floating Quick Scroll & Section Navigation Widget */}
       <QuickScrollWidget />
 
-      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && <AsyncView modal onDismiss={() => setSettingsOpen(false)} fallback={loadingView}><SettingsPanel open onClose={() => setSettingsOpen(false)} /></AsyncView>}
 
       {/* Onboarding Automático na Primeira Utilização */}
-      <OnboardingModal
+      {onboardingOpen && <AsyncView modal onDismiss={handleOnboardingClose} fallback={loadingView}><OnboardingModal
         open={onboardingOpen}
-        onClose={() => setOnboardingOpen(false)}
+        onClose={handleOnboardingClose}
         isReview={false}
-      />
+      /></AsyncView>}
     </div>
   );
 }
@@ -395,24 +499,34 @@ function Welcome({
   onOpenSettings,
   onFilePick,
   onSelectRecording,
-  onOpenSidebar,
   onCreateMaterialsSession,
 }: {
   onOpenSettings: () => void;
   onFilePick: (f: File) => void;
   onSelectRecording?: (id: string) => void;
-  onOpenSidebar?: () => void;
   onCreateMaterialsSession?: () => void;
 }) {
   const health = useHealth();
   const { data: recordings } = useRecordings();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const openImportPicker = (allFiles = false) => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.accept = allFiles ? "*/*" : ACCEPT;
+    input.value = "";
+    input.click();
+  };
   const device = health.data?.device;
   const { openStudio } = useLiveRecording();
-  const { theme, toggleTheme } = useTheme();
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const searchResults = useRecordingSearch(debouncedSearch);
+  const isSearching = debouncedSearch.trim().length >= 2;
 
   const filtered = useMemo(() => {
+    if (isSearching) {
+      return searchResults.data ?? [];
+    }
     const list = recordings ?? [];
     if (!search.trim()) return list;
     const q = search.trim().toLowerCase();
@@ -422,11 +536,12 @@ function Welcome({
         r.original_filename.toLowerCase().includes(q) ||
         (r.summary_preview && r.summary_preview.toLowerCase().includes(q)),
     );
-  }, [recordings, search]);
+  }, [recordings, search, isSearching, debouncedSearch, searchResults.data]);
 
   const totalCount = recordings?.length ?? 0;
   const totalDurationSeconds = (recordings ?? []).reduce((acc, r) => acc + (r.duration_seconds || 0), 0);
-  const completedCount = (recordings ?? []).filter((r) => r.status === "COMPLETED").length;
+  const summarizedCount = (recordings ?? []).filter((r) => Boolean(r.summary_preview?.trim())).length;
+  const hasSummary = summarizedCount > 0;
 
   return (
     <div className="w-full max-w-4xl mx-auto px-3 py-4 sm:px-6 sm:py-8 lg:px-8 space-y-6 sm:space-y-8 animate-fade-up">
@@ -438,50 +553,31 @@ function Welcome({
           description="Grave sua aula ou reunião ao vivo pelo microfone, importe áudios ou crie estudos por documentos/PDFs. A IA sintetiza resumos estruturados e mapas mentais com suporte offline e em rede."
         />
 
-        {/* Quick Workspace Stats Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 pt-1 border-t border-line/60">
-          <div className="rounded-xl border border-line bg-surface2/60 p-2.5 text-center">
-            <span className="font-mono text-base sm:text-lg font-bold text-ink block">
-              {totalCount}
-            </span>
-            <span className="text-[10.5px] sm:text-[11px] text-ink-faint">
-              Gravações Salvas
-            </span>
-          </div>
-
-          <div className="rounded-xl border border-line bg-surface2/60 p-2.5 text-center">
-            <span className="font-mono text-base sm:text-lg font-bold text-accent block">
+        {/* Stats — uma linha discreta (a biblioteca completa vive na barra lateral) */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line/60 pt-2.5 text-[11px] text-ink-faint">
+          <span>
+            <span className="font-mono text-[12px] font-semibold text-ink">{totalCount}</span> gravações
+          </span>
+          <span>
+            <span className="font-mono text-[12px] font-semibold text-ink">
               {totalDurationSeconds > 0 ? formatDuration(totalDurationSeconds) : "00:00"}
-            </span>
-            <span className="text-[10.5px] sm:text-[11px] text-ink-faint">
-              Tempo Processado
-            </span>
-          </div>
-
-          <div className="rounded-xl border border-line bg-surface2/60 p-2.5 text-center">
-            <span className="font-mono text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 block">
-              {completedCount}
-            </span>
-            <span className="text-[10.5px] sm:text-[11px] text-ink-faint">
-              Resumos Concluídos
-            </span>
-          </div>
-
-          <div className="rounded-xl border border-line bg-surface2/60 p-2.5 text-center">
-            <span className="font-mono text-xs sm:text-sm font-bold text-ink block truncate mt-0.5">
-              {device?.device !== "cpu" ? (device?.gpu_name ?? "GPU") : "CPU"}
-            </span>
-            <span className="text-[10.5px] sm:text-[11px] text-ink-faint">
-              Aceleração Whisper
-            </span>
-          </div>
+            </span>{" "}
+            processados
+          </span>
+          <span>
+            <span className="font-mono text-[12px] font-semibold text-ink">{summarizedCount}</span> resumos
+          </span>
+          <span className="ml-auto font-mono">
+            {device?.device !== "cpu" ? (device?.gpu_name ?? "GPU") : "CPU"}
+          </span>
         </div>
 
-        {/* Action cards: 4 Primary Options */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5 pt-1">
+        {/* Ações — três tarefas (tema/menu/config ficam no cabeçalho) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           {/* Option 1: Live Record */}
           <button
             type="button"
+            data-tour="record"
             onClick={openStudio}
             className="group flex flex-col items-start gap-2.5 rounded-2xl border-2 border-accent bg-accent-soft p-4 text-left transition-all hover:bg-accent-soft/80 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
           >
@@ -499,10 +595,12 @@ function Welcome({
           </button>
 
           {/* Option 2: File Upload */}
+          <div className="flex min-w-0 flex-col gap-1.5">
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border-2 border-dashed border-line bg-surface2/60 p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
+            data-tour="upload"
+            onClick={() => openImportPicker()}
+            className="group flex w-full flex-1 flex-col items-start gap-2.5 rounded-2xl border-2 border-dashed border-line bg-surface2/60 p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
           >
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface2 text-ink-soft transition-transform group-hover:scale-105 group-hover:text-accent">
               <UploadCloud className="h-5 w-5" />
@@ -516,10 +614,19 @@ function Welcome({
               </p>
             </div>
           </button>
+          <button
+            type="button"
+            onClick={() => openImportPicker(true)}
+            className="min-h-11 rounded-lg px-2 py-1.5 text-xs font-medium text-accent underline underline-offset-4 hover:text-accent-deep touch-tap sm:min-h-8"
+          >
+            Procurar em todos os arquivos
+          </button>
+          </div>
 
           {/* Option 3: Document / PDF Study Session */}
           <button
             type="button"
+            data-tour="materials"
             onClick={onCreateMaterialsSession}
             className="group flex flex-col items-start gap-2.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
           >
@@ -536,79 +643,32 @@ function Welcome({
             </div>
           </button>
 
-          {/* Option 4: Open Sidebar / Full Library */}
-          <button
-            type="button"
-            onClick={onOpenSidebar}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between sm:hidden lg:flex"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface2 text-accent transition-transform group-hover:scale-105">
-              <PanelLeft className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-ink block">
-                Menu Lateral & Biblioteca
-              </span>
-              <p className="text-[11.5px] text-ink-soft leading-snug mt-0.5">
-                Gerenciar e filtrar todas as gravações
-              </p>
-            </div>
-          </button>
-
-          {/* Option 5: Toggle Theme */}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between sm:hidden lg:flex"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface2 text-amber-500 transition-transform group-hover:scale-105">
-              <Palette className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-ink block">
-                Tema: {theme === "dark" ? "Escuro" : theme === "light" ? "Claro" : "Sistema"}
-              </span>
-              <p className="text-[11.5px] text-ink-soft leading-snug mt-0.5">
-                Toque para alternar modo claro / escuro
-              </p>
-            </div>
-          </button>
-
-          {/* Option 6: Settings */}
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface2 text-ink-soft transition-transform group-hover:scale-105 group-hover:text-accent">
-              <SlidersHorizontal className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-ink block">
-                Configurações & IA
-              </span>
-              <p className="text-[11.5px] text-ink-soft leading-snug mt-0.5">
-                Provedores LLM, chaves e preferências
-              </p>
-            </div>
-          </button>
-
           <input
             ref={fileInputRef}
             type="file"
+            aria-label="Selecionar arquivo de áudio ou vídeo"
             className="sr-only"
             accept={ACCEPT}
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.currentTarget.value = "";
               if (f) onFilePick(f);
             }}
           />
         </div>
       </div>
 
-      {/* Primary Recordings Feed: Naturally available on ALL screens */}
+      <GettingStarted
+        hasRecordings={totalCount > 0}
+        hasSummary={hasSummary}
+        onRecord={openStudio}
+        onImport={() => openImportPicker()}
+        onOpenSettings={onOpenSettings}
+      />
+
+      {/* Primary Recordings Feed: apenas no mobile (no desktop a barra lateral já lista tudo) */}
       {totalCount > 0 && (
-        <section className="space-y-4">
+        <section className="space-y-4 lg:hidden">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div>
               <h2 className="font-serif text-lg font-bold tracking-tight text-ink flex items-center gap-2">
@@ -628,9 +688,12 @@ function Welcome({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar por título ou arquivo…"
+                placeholder="Buscar em títulos e transcrições…"
                 className="w-full bg-transparent text-xs text-ink placeholder:text-ink-faint focus:outline-none"
               />
+              {isSearching && searchResults.isFetching && (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-faint" />
+              )}
             </div>
           </div>
 
@@ -685,27 +748,50 @@ function Welcome({
       {/* System info & steps */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="rounded-2xl border border-line bg-surface p-5 shadow-soft space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-faint">
-            Como funciona o HiAnoter
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-faint">
+              Como funciona o HiAnoter
+            </h3>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event("hinoter:start-tour"))}
+              className="text-[11px] font-semibold text-accent hover:text-accent-deep transition-colors"
+            >
+              Ver tour
+            </button>
+          </div>
           <ol className="space-y-2.5">
             <li className="flex items-start gap-2.5 text-xs text-ink-soft">
               <StepBadge n="01" />
-              <span>Gravação ao vivo com notas ou upload de arquivos</span>
+              <span>Grave ao vivo com notas ou importe arquivos (áudio, vídeo, PDF, imagem)</span>
             </li>
             <li className="flex items-start gap-2.5 text-xs text-ink-soft">
               <StepBadge n="02" />
-              <span>Transcrição local ultrarrápida com faster-whisper</span>
+              <span>Transcrição automática — no seu PC (offline) ou na nuvem</span>
             </li>
             <li className="flex items-start gap-2.5 text-xs text-ink-soft">
               <StepBadge n="03" />
-              <span>5 estilos científicos de resumo + Mapa Mental Radial</span>
+              <span>Resumo inteligente em 5 estilos + mapa mental</span>
             </li>
             <li className="flex items-start gap-2.5 text-xs text-ink-soft">
               <StepBadge n="04" />
-              <span>Exportação estruturada para o Notion</span>
+              <span>Exporte para Notion, PDF, Markdown, Obsidian ou Anki</span>
             </li>
           </ol>
+
+          <details className="group pt-1 border-t border-line/60">
+            <summary className="cursor-pointer list-none pt-2 text-[11px] font-semibold text-accent hover:text-accent-deep">
+              O que significam os estados?
+            </summary>
+            <ul className="mt-2 space-y-1.5">
+              {(["DRAFT", "QUEUED", "TRANSCRIBING", "SUMMARIZING", "COMPLETED", "FAILED"] as const).map((s) => (
+                <li key={s} className="flex items-center gap-2 text-[11px]">
+                  <StatusBadge status={s} className="shrink-0" />
+                  <span className="text-ink-faint">{STATUS_META[s].description}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
 
         {device && (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -11,26 +11,35 @@ import {
   Play,
   RefreshCw,
   ScrollText,
+  Search,
+  Settings as SettingsIcon,
   Sparkles,
+  Trash2,
 } from "lucide-react";
-import { useProcessRecording, useRecording, useRetryRecording } from "@/hooks/queries";
-import { useRecordingLive } from "@/hooks/useRecordingLive";
+import { useDeleteRecordings, useProcessRecording, useRecording, useRetryRecording } from "@/hooks/queries";
+import { CancelSummaryButton, ElapsedClock, IndeterminateBar } from "./SummarizingIndicator";
 import { StatusBadge } from "./StatusBadge";
 import { Player } from "./Player";
-import { SummaryPanel } from "./SummaryPanel";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { HistoryPanel } from "./HistoryPanel";
 import { TranscribeModal } from "./TranscribeModal";
 import { ContextDocumentsPanel } from "./ContextDocumentsPanel";
-import { MindmapPanel } from "./MindmapPanel";
+import { RecordingSearchPanel } from "./RecordingSearchPanel";
 import { SUMMARY_STYLES, SummaryStyleSelector } from "./SummaryStyleSelector";
 import { Tabs, type TabDef } from "./ui/tabs";
 import { ErrorBoundary } from "./ui/error-boundary";
 import { Button } from "./ui/button";
+import { useConfirm } from "./ui/confirm-dialog";
 import { Progress } from "./ui/progress";
 import { Skeleton } from "./ui/skeleton";
 import { formatDate, formatDuration } from "@/lib/format";
 import type { Recording, SummaryStyle } from "@/types";
+import { TranscriptionLanguageSelect } from "./TranscriptionLanguageSelect";
+import { AudioPreprocessingOption } from "./AudioPreprocessingOption";
+import { useSettings } from "@/hooks/useSettings";
+
+const SummaryPanel = lazy(() => import("./SummaryPanel").then((m) => ({ default: m.SummaryPanel })));
+const MindmapPanel = lazy(() => import("./MindmapPanel").then((m) => ({ default: m.MindmapPanel })));
 
 export function DetailView({
   recordingId,
@@ -42,8 +51,8 @@ export function DetailView({
   onOpenSettings?: () => void;
 }) {
   const { data: recording, isLoading, error } = useRecording(recordingId);
+  const deleteMutation = useDeleteRecordings();
   const status = (recording?.status || "").toUpperCase();
-  useRecordingLive(recordingId, true);
 
   const isMaterialsSession = recording?.execution_mode === "MATERIALS";
   const hasSummary = Boolean(recording?.summary_markdown?.trim());
@@ -58,6 +67,7 @@ export function DetailView({
     { id: "resumo", label: "Resumo", icon: <FileText className="h-4 w-4" /> },
     { id: "mapa_mental", label: "Mapa Mental", icon: <BrainCircuit className="h-4 w-4" /> },
     { id: "transcricao", label: "Transcrição", icon: <ScrollText className="h-4 w-4" /> },
+    { id: "buscar", label: "Buscar", icon: <Search className="h-4 w-4" /> },
     { id: "historico", label: "Histórico", icon: <History className="h-4 w-4" /> },
     {
       id: "contexto",
@@ -74,8 +84,26 @@ export function DetailView({
     }
   }, [recording?.id, recording?.summary_markdown, recording?.raw_transcript, recording?.execution_mode]);
 
-  if (isLoading || !recording) return <DetailSkeleton onBack={onBack} />;
-  if (error)
+  const confirm = useConfirm();
+
+  const handleDelete = async () => {
+    if (!recording) return;
+    const ok = await confirm({
+      title: `Excluir "${recording.title || "esta gravação"}"?`,
+      description: "Esta ação apagará o áudio e a transcrição.",
+      tone: "danger",
+      confirmLabel: "Excluir",
+    });
+    if (!ok) return;
+    deleteMutation.mutate([recording.id], {
+      onSuccess: () => {
+        onBack?.();
+      },
+    });
+  };
+
+  if (isLoading && !recording) return <DetailSkeleton onBack={onBack} />;
+  if (error && !recording)
     return (
       <div className="flex h-full items-center justify-center px-4 py-8">
         <div className="max-w-sm text-center">
@@ -91,6 +119,7 @@ export function DetailView({
         </div>
       </div>
     );
+  if (!recording) return <DetailSkeleton onBack={onBack} />;
 
   const isDraft = status === "DRAFT";
   const isFailed = status === "FAILED";
@@ -100,7 +129,7 @@ export function DetailView({
 
   return (
     <div className="w-full max-w-4xl mx-auto px-2.5 py-3 sm:px-6 sm:py-6 lg:px-8 space-y-4 sm:space-y-6 animate-fade-in">
-      <DetailHeader recording={recording} />
+      <DetailHeader recording={recording} onDelete={handleDelete} isDeleting={deleteMutation.isPending} />
 
       <div className="space-y-4 sm:space-y-6">
         {/* Rascunho / Deferido */}
@@ -108,7 +137,7 @@ export function DetailView({
 
         {/* Estados em andamento de áudio inicial ou sessão de materiais inicial */}
         {status === "TRANSCRIBING" && <Transcribing recording={recording} />}
-        {status === "QUEUED" && <Queued />}
+        {status === "QUEUED" && <Queued recording={recording} />}
         {isInitialMaterialsSummarizing && <Summarizing recording={recording} />}
         {isFailed && <Failed recording={recording} />}
 
@@ -124,7 +153,8 @@ export function DetailView({
               onChange={setTab}
               className="sticky top-0 z-sticky -mx-1 sm:-mx-2 bg-paper/95 px-1 sm:px-2 backdrop-blur-md pt-1"
             />
-            <ErrorBoundary fallbackTitle="Erro ao exibir esta aba">
+            <ErrorBoundary key={tab} fallbackTitle="Erro ao exibir esta aba">
+              <Suspense fallback={<p role="status" className="py-4 text-sm text-ink-soft">Carregando conteúdo…</p>}>
               {tab === "resumo" && (
                 <div className="animate-fade-in">
                   <SummaryPanel
@@ -148,6 +178,11 @@ export function DetailView({
                   />
                 </div>
               )}
+              {tab === "buscar" && (
+                <div className="animate-fade-in">
+                  <RecordingSearchPanel recording={recording} />
+                </div>
+              )}
               {tab === "historico" && (
                 <div className="animate-fade-in">
                   <HistoryPanel
@@ -168,6 +203,7 @@ export function DetailView({
                   />
                 </div>
               )}
+              </Suspense>
             </ErrorBoundary>
           </div>
         )}
@@ -195,8 +231,12 @@ export function DetailView({
 
 function DetailHeader({
   recording,
+  onDelete,
+  isDeleting,
 }: {
   recording: Recording;
+  onDelete?: () => void;
+  isDeleting?: boolean;
 }) {
   const styleMeta =
     SUMMARY_STYLES.find((s) => s.id === (recording.summary_style || "ABSTRACT")) ??
@@ -206,7 +246,7 @@ function DetailHeader({
     <header className="rounded-2xl sm:rounded-3xl border border-line bg-surface/85 p-3.5 sm:p-6 lg:p-7 shadow-soft backdrop-blur-sm space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 pb-2.5">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <StatusBadge status={recording.status} withDescription />
+          <StatusBadge status={recording.status} />
           <span className="rounded-full border border-line bg-subtle/80 px-2 py-0.5 font-mono text-[10px] sm:text-[10.5px] font-semibold text-ink-soft">
             {styleMeta.title}
           </span>
@@ -216,7 +256,21 @@ function DetailHeader({
             </span>
           )}
         </div>
-        <span className="font-mono text-[11px] sm:text-xs text-ink-faint">{formatDate(recording.created_at)}</span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[11px] sm:text-xs text-ink-faint">{formatDate(recording.created_at)}</span>
+          {onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              disabled={isDeleting}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-faint hover:text-danger-fg hover:bg-danger-bg/40 transition-colors touch-tap"
+              title="Excluir gravação"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span className="hidden xs:inline">{isDeleting ? "Excluindo…" : "Excluir"}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <h1 className="font-serif text-xl sm:text-2xl lg:text-[30px] font-bold leading-snug tracking-tight text-ink break-words flex items-start sm:items-center gap-2">
@@ -263,6 +317,10 @@ function DetailHeader({
 /* ---------------------------------------------------------------- states */
 
 function DraftState({ recording }: { recording: Recording }) {
+  const { data: settings } = useSettings();
+  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
+  const [audioPreprocessing, setAudioPreprocessing] = useState(recording.audio_preprocessing ?? false);
+  const language = languageOverride ?? recording.language ?? String(settings?.settings.find((item) => item.key === "whisper_language")?.value ?? "");
   const processMutation = useProcessRecording();
   const [style, setStyle] = useState<SummaryStyle>(
     (recording.summary_style as SummaryStyle) || "ABSTRACT",
@@ -272,6 +330,8 @@ function DraftState({ recording }: { recording: Recording }) {
     processMutation.mutate({
       id: recording.id,
       summaryStyle: style,
+      language,
+      audioPreprocessing,
     });
   };
 
@@ -304,6 +364,9 @@ function DraftState({ recording }: { recording: Recording }) {
       </div>
 
       <div className="pt-2 border-t border-line/60">
+        {recording.execution_mode !== "MATERIALS" && <TranscriptionLanguageSelect value={language} onChange={setLanguageOverride} disabled={processMutation.isPending} />}
+        {recording.execution_mode !== "MATERIALS" && <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={processMutation.isPending} />}
+        {processMutation.error && <p role="alert" className="mt-2 text-sm text-danger-fg">{processMutation.error.message}</p>}
         <SummaryStyleSelector value={style} onChange={setStyle} />
       </div>
 
@@ -319,9 +382,11 @@ function DraftState({ recording }: { recording: Recording }) {
 
 function Transcribing({ recording }: { recording: Recording }) {
   const pct = recording.progress_pct ?? 0;
-  const isCloud = recording.transcription_provider === "openrouter";
+  const stage = recording.audio_preprocessing_stage;
+  const stageLabel = stage ? { analyzing: "Analisando áudio", enhancing: "Aplicando ajustes", validating: "Validando áudio" }[stage] : null;
+  const isCloud = Boolean(recording.transcription_provider && recording.transcription_provider !== "local");
   const modelName = isCloud
-    ? (recording.whisper_model || "openai/whisper-large-v3-turbo")
+    ? (recording.whisper_model || recording.transcription_provider || "Nuvem")
     : (recording.whisper_model || "Whisper Local");
 
   return (
@@ -337,13 +402,13 @@ function Transcribing({ recording }: { recording: Recording }) {
           </span>
           <div>
             <h3 className="text-sm sm:text-base font-bold text-ink flex items-center gap-2">
-              <span>{isCloud ? "Transcrevendo via Nuvem" : "Transcrevendo Localmente"}</span>
+              <span>{stageLabel ?? (isCloud ? "Transcrevendo via Nuvem" : "Transcrevendo Localmente")}</span>
               <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-deep">
                 {modelName}
               </span>
             </h3>
             <p className="text-xs text-ink-soft mt-0.5">
-              {pct < 25
+              {stageLabel ? "Preparando o áudio para a transcrição…" : pct < 25
                 ? "Lendo e preparando fluxo de áudio…"
                 : pct < 85
                 ? "Decodificando fala e alinhando pontuação com IA…"
@@ -363,7 +428,7 @@ function Transcribing({ recording }: { recording: Recording }) {
       <div className="flex items-center justify-between pt-1 text-[11px] text-ink-faint">
         <span className="flex items-center gap-1.5">
           <span className="flex h-2 w-2 rounded-full bg-accent animate-ping" />
-          {isCloud ? "Processamento acelerado por OpenRouter" : "Processamento 100% privado no dispositivo"}
+          {stageLabel ? "Preparação no servidor do HiAnoter" : isCloud ? `Provedor ${recording.transcription_provider}` : "Processamento local"}
         </span>
         <span className="font-mono">{pct === 100 ? "Concluindo…" : "Em andamento"}</span>
       </div>
@@ -371,7 +436,8 @@ function Transcribing({ recording }: { recording: Recording }) {
   );
 }
 
-function Queued() {
+function Queued({ recording }: { recording?: Recording }) {
+  const position = recording?.queue_position ?? null;
   return (
     <section className="flex items-start gap-4 rounded-3xl border border-warn-line bg-warn-bg/60 p-5 sm:p-6 shadow-soft animate-fade-in">
       <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-warn-fg/15 text-warn-fg shadow-sm">
@@ -381,11 +447,13 @@ function Queued() {
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-bold text-warn-fg">Aguardando na Fila de Processamento</h3>
           <span className="rounded-full bg-warn-fg/20 px-2 py-0.5 text-[10px] font-bold uppercase text-warn-fg">
-            Fila Ativa
+            {position ? `Posição ${position}` : "Fila Ativa"}
           </span>
         </div>
         <p className="text-xs sm:text-[13px] leading-relaxed text-warn-fg/90">
-          Existe outra gravação sendo processada no momento. Assim que a atual finalizar, esta gravação iniciará a transcrição de forma 100% automática.
+          {position
+            ? `Existe${position > 1 ? "m" : ""} ${position - 1} gravação(ões) à frente. Assim que a atual finalizar, esta inicia a transcrição automaticamente.`
+            : "Existe outra gravação sendo processada no momento. Assim que a atual finalizar, esta gravação iniciará a transcrição de forma 100% automática."}
         </p>
       </div>
     </section>
@@ -433,23 +501,21 @@ function Summarizing({ recording }: { recording?: Recording }) {
         </div>
 
         <div className="flex items-center gap-2 self-end sm:self-center font-mono text-xs font-semibold text-accent-deep">
-          <span className="animate-pulse">Processando…</span>
+          <span className="animate-pulse motion-reduce:animate-none">Processando…</span>
         </div>
       </div>
 
-      <div className="w-full overflow-hidden rounded-full bg-accent/20 h-2.5">
-        <div
-          className="h-full bg-accent transition-all duration-700 ease-out"
-          style={{ width: `${Math.min(95, (stepIndex + 1) * 20)}%` }}
-        />
-      </div>
+      <IndeterminateBar />
 
-      <div className="flex items-center justify-between pt-1 text-[11px] text-ink-faint">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-ink-faint">
         <span className="flex items-center gap-1.5">
-          <span className="flex h-2 w-2 rounded-full bg-accent animate-ping" />
+          <span className="flex h-2 w-2 rounded-full bg-accent animate-ping motion-reduce:animate-none" />
           Síntese com suporte a matemática e código em andamento
         </span>
-        <span className="font-mono">Tempo estimado: 5-15s</span>
+        <div className="flex items-center gap-3">
+          <ElapsedClock />
+          {recording?.id && <CancelSummaryButton recordingId={recording.id} />}
+        </div>
       </div>
     </section>
   );
@@ -457,6 +523,8 @@ function Summarizing({ recording }: { recording?: Recording }) {
 
 function Failed({ recording }: { recording: Recording }) {
   const retry = useRetryRecording();
+  const msg = (recording.error_message || "").toLowerCase();
+  const looksLikeConfig = /chave|configur|api|ffmpeg|modelo|provider/.test(msg);
   return (
     <section className="rounded-2xl border border-danger-line bg-danger-bg p-5 sm:p-6 shadow-soft">
       <div className="flex items-start gap-3">
@@ -470,15 +538,27 @@ function Failed({ recording }: { recording: Recording }) {
           <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-danger-fg/90">
             {recording.error_message || "Erro desconhecido durante o processamento."}
           </p>
-          <Button
-            className="mt-4 w-full sm:w-auto"
-            variant="danger"
-            onClick={() => retry.mutate(recording.id)}
-            loading={retry.isPending}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Tentar novamente
-          </Button>
+          <div className="mt-4 flex flex-col sm:flex-row gap-2">
+            <Button
+              className="w-full sm:w-auto"
+              variant="danger"
+              onClick={() => retry.mutate(recording.id)}
+              loading={retry.isPending}
+            >
+              <RefreshCw className="h-4 w-4" />
+              Tentar novamente
+            </Button>
+            {looksLikeConfig && (
+              <Button
+                className="w-full sm:w-auto"
+                variant="surface"
+                onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
+              >
+                <SettingsIcon className="h-4 w-4" />
+                Abrir Configurações
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </section>

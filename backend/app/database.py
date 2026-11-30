@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import event
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import get_settings
@@ -16,6 +17,17 @@ engine = create_async_engine(
     echo=False,
     connect_args=connect_args,
 )
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def _enable_sqlite_fk(dbapi_conn, _record) -> None:  # pragma: no cover - infra
+    """Garante ON DELETE CASCADE no SQLite (desligado por padrão)."""
+    try:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+    except Exception:
+        pass
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
@@ -71,6 +83,13 @@ async def _migrate(conn) -> None:
         await conn.exec_driver_sql(
             "ALTER TABLE recordings ADD COLUMN whisper_model VARCHAR(100)"
         )
+    if "language" not in cols:
+        await conn.exec_driver_sql("ALTER TABLE recordings ADD COLUMN language VARCHAR(20)")
+    for name in ("audio_preprocessing", "original_audio_protected"):
+        if name not in cols:
+            await conn.exec_driver_sql(f"ALTER TABLE recordings ADD COLUMN {name} BOOLEAN NOT NULL DEFAULT 0")
+    if "audio_preprocessing_stage" not in cols:
+        await conn.exec_driver_sql("ALTER TABLE recordings ADD COLUMN audio_preprocessing_stage VARCHAR(20)")
     if "icon" not in cols:
         await conn.exec_driver_sql(
             "ALTER TABLE recordings ADD COLUMN icon VARCHAR(20)"
@@ -109,6 +128,15 @@ async def _migrate(conn) -> None:
         await conn.exec_driver_sql(
             "ALTER TABLE recording_documents ADD COLUMN diagnostics JSON"
         )
+
+    # 1.1 Índices de performance
+    try:
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_recordings_status_created ON recordings(status, created_at)")
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_recording_docs_rec_id ON recording_documents(recording_id)")
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_transcription_versions_rec_id ON transcription_versions(recording_id)")
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_summary_versions_rec_id ON summary_versions(recording_id)")
+    except Exception:
+        pass
 
     # 2. Backfill retroativo para gravações que já possuem transcrição/resumo salvos
     try:

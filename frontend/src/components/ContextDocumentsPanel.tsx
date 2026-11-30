@@ -151,21 +151,16 @@ export function ContextDocumentsPanel({
     e.preventDefault();
     if (!content.trim()) return;
 
-    createNote.mutate(
-      {
-        recordingId,
-        docType: noteType,
-        filename: title.trim() || (noteType === "url" ? content.trim() : "Nota Rápida"),
-        contentText: content.trim(),
-      },
-      {
-        onSuccess: () => {
-          setTitle("");
-          setContent("");
-          setShowAddForm(false);
-        },
-      },
-    );
+    const notePayload = {
+      recordingId,
+      docType: noteType,
+      filename: title.trim() || (noteType === "url" ? content.trim() : "Nota Rápida"),
+      contentText: content.trim(),
+    };
+    setTitle("");
+    setContent("");
+    setShowAddForm(false);
+    createNote.mutate(notePayload);
   };
 
   const totalTokens = useMemo(() => {
@@ -230,7 +225,7 @@ export function ContextDocumentsPanel({
       {/* Dragging Overlay */}
       {isDragging && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 backdrop-blur-xs border-2 border-dashed border-accent p-6 text-center animate-fade-in">
-          <UploadCloud className="h-10 w-10 text-accent animate-bounce mb-2" />
+          <UploadCloud className="h-10 w-10 text-accent animate-pulse-soft motion-reduce:animate-none mb-2" />
           <h4 className="font-serif text-base font-bold text-ink">Solte múltiplos arquivos aqui</h4>
           <p className="text-xs text-ink-soft">Suporte a dezenas de PDFs, imagens, notas e slides simultâneos.</p>
         </div>
@@ -443,7 +438,7 @@ export function ContextDocumentsPanel({
       {/* Loading de Upload */}
       {isUploading && (
         <div className="flex items-center gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 p-3 text-xs text-accent font-medium animate-pulse">
-          <UploadCloud className="h-4 w-4 animate-bounce" />
+          <UploadCloud className="h-4 w-4 animate-pulse-soft motion-reduce:animate-none" />
           <span>Extraindo e indexando documentos de apoio para a IA…</span>
         </div>
       )}
@@ -490,6 +485,13 @@ export function ContextDocumentsPanel({
                     <span className="shrink-0 rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-faint">
                       {doc.doc_type}
                     </span>
+
+                    {doc.is_optimistic && (
+                      <span className="shrink-0 flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 animate-pulse">
+                        <Sparkles className="h-3 w-3 animate-spin" />
+                        Processando...
+                      </span>
+                    )}
 
                     {/* Multimodal Badges */}
                     {doc.pages_count && doc.pages_count > 1 ? (

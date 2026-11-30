@@ -1,0 +1,62 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { runCase, openImport } = require('./fixture.cjs');
+const { artifacts } = require('./runtime.cjs');
+
+(async () => {
+  await runCase({ cloud: true }, async ({ page, calls }) => {
+    const upload = await openImport(page);
+    await upload.getByRole('button', { name: 'Alterar configuração', exact: true }).click();
+    const settings = page.getByRole('dialog').filter({ has: page.locator('#transcription-provider') });
+    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).waitFor();
+    await settings.getByText('2 modelo(s) de áudio disponíveis na API.', { exact: true }).waitFor();
+    await settings.getByLabel('Modelo de transcrição · OpenRouter', { exact: true }).click();
+    await page.getByRole('option', { name: /Outro modelo de áudio/ }).click();
+    assert.ok(calls.some(call => call.path === '/api/settings/models' && call.query.purpose === 'transcription'));
+    const refreshing = page.waitForRequest(request => request.url().includes('/api/settings/models') && request.url().includes('force=1'));
+    await settings.getByTitle('Atualizar modelos de áudio', { exact: true }).click();
+    await refreshing;
+    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).click();
+    await page.getByRole('option', { name: /^Groq/ }).click();
+    await settings.getByLabel('Chave de API · Groq', { exact: true }).fill('test-groq-credential');
+    await settings.getByText('2 modelo(s) de áudio disponíveis na API.', { exact: true }).waitFor();
+    await page.waitForTimeout(900);
+    await settings.getByLabel('Modelo de transcrição · Groq', { exact: true }).click();
+    assert.equal(await page.getByRole('option', { name: /Outro modelo de áudio/ }).count(), 0, 'OpenRouter models must not remain after changing provider');
+    await page.getByRole('option', { name: /Whisper v3 Groq/ }).click();
+    await settings.getByRole('button', { name: /Salvar/ }).click();
+    await settings.waitFor({ state: 'hidden' });
+    await upload.getByRole('button', { name: 'Iniciar Transcrição', exact: true }).click();
+    await page.getByText('Concluído sem recarregar.', { exact: true }).waitFor();
+    const sent = calls.find(call => call.path === '/api/recordings/upload');
+    assert.equal(sent.query.transcription_provider, 'groq');
+    assert.equal(sent.query.whisper_model, 'whisper-large-v3');
+    assert.ok(calls.some(call => call.query.provider === 'groq' && call.modelKey === 'test-groq-credential'));
+    const patch = JSON.parse(calls.find(call => call.method === 'PATCH').body).values;
+    assert.equal(patch.groq_api_key, 'test-groq-credential');
+    assert.ok(!('llm_provider' in patch));
+    console.log('PASS: cloud model discovery, provider switching, independent credentials and selected model in the real upload form');
+  });
+
+  await runCase({ cloud: true, mobile: true }, async ({ page, calls }) => {
+    const upload = await openImport(page);
+    await upload.getByRole('button', { name: 'Alterar configuração', exact: true }).click();
+    const settings = page.getByRole('dialog').filter({ has: page.locator('#transcription-provider') });
+    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).click();
+    await page.getByRole('option', { name: /^API de áudio personalizada/ }).click();
+    await settings.getByLabel('URL base da API de áudio', { exact: true }).fill('http://audio.local/v1');
+    await settings.getByLabel('Informar ID do modelo manualmente', { exact: true }).check();
+    await settings.getByRole('textbox', { name: 'ID do modelo de transcrição', exact: true }).fill('custom-asr');
+    await settings.getByText('1 modelo(s) de áudio disponíveis na API.', { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(artifacts, 'cloud-transcription-mobile.png') });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await settings.getByRole('button', { name: /Salvar/ }).click();
+    await settings.waitFor({ state: 'hidden' });
+    await upload.getByRole('button', { name: 'Iniciar Transcrição', exact: true }).click();
+    await page.getByText('Concluído sem recarregar.', { exact: true }).waitFor();
+    const sent = calls.find(call => call.path === '/api/recordings/upload');
+    assert.equal(sent.query.transcription_provider, 'custom'); assert.equal(sent.query.whisper_model, 'custom-asr');
+    assert.ok(calls.some(call => call.query.provider === 'custom' && call.modelBase === 'http://audio.local/v1'));
+    console.log('PASS: custom audio endpoint and manual model work on the mobile form without reload');
+  });
+})().catch(error => { console.error(error); process.exitCode = 1; });

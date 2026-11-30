@@ -29,6 +29,42 @@ export function Player({
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const speedMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Atalho global de Espaço (ignora quando o usuário está digitando ou num botão)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowSpeedMenu(false);
+        return;
+      }
+      if (e.code !== "Space" || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable;
+      const isButton = tag === "BUTTON" || target?.getAttribute?.("role") === "button";
+      if (isTyping || isButton) return;
+      e.preventDefault();
+      const audio = audioRef.current;
+      if (!audio) return;
+      if (audio.paused) void audio.play().catch(() => undefined);
+      else audio.pause();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Fecha o menu de velocidade ao clicar fora
+  useEffect(() => {
+    if (!showSpeedMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (speedMenuRef.current && !speedMenuRef.current.contains(e.target as Node)) {
+        setShowSpeedMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showSpeedMenu]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -59,8 +95,13 @@ export function Player({
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("ended", onEnded);
+      try {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {}
     };
-  }, []);
+  }, [recordingId]);
 
   const togglePlay = () => {
     const audio = audioRef.current;
@@ -129,11 +170,11 @@ export function Player({
             step={0.1}
             value={currentTime}
             onChange={handleSeek}
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+            className="peer absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
             aria-label="Controle de tempo da gravação"
           />
           {/* Visual Track */}
-          <div className="w-full h-2 rounded-full bg-subtle overflow-hidden relative">
+          <div className="w-full h-2 rounded-full bg-subtle overflow-hidden relative transition-shadow peer-focus-visible:ring-2 peer-focus-visible:ring-accent/70 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-paper">
             <div
               className="h-full bg-accent transition-all duration-75"
               style={{ width: `${progressPct}%` }}
@@ -193,12 +234,15 @@ export function Player({
         {/* Right controls: Speed, Mute / Volume */}
         <div className="flex items-center gap-2 relative">
           {/* Speed Selector */}
-          <div className="relative">
+          <div className="relative" ref={speedMenuRef}>
             <button
               type="button"
               onClick={() => setShowSpeedMenu((v) => !v)}
               className="flex items-center gap-1 rounded-xl border border-line bg-surface2 px-2.5 py-1.5 font-mono text-xs font-semibold text-ink hover:bg-surface2/80 transition-colors touch-tap"
               title="Velocidade de reprodução"
+              aria-label={`Velocidade de reprodução: ${playbackRate}x`}
+              aria-haspopup="menu"
+              aria-expanded={showSpeedMenu}
             >
               <Gauge className="h-3.5 w-3.5 text-accent" />
               <span>{playbackRate}x</span>
@@ -232,6 +276,7 @@ export function Player({
               onClick={toggleMute}
               className="rounded-xl p-2 text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
               title={isMuted ? "Desmutar" : "Mutar"}
+              aria-label={isMuted ? "Desmutar" : "Mutar"}
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="h-4 w-4 text-danger-fg" />
@@ -256,6 +301,7 @@ export function Player({
               }}
               className="w-16 h-1.5 accent-accent rounded-full bg-subtle cursor-pointer"
               title="Volume"
+              aria-label="Volume"
             />
           </div>
         </div>

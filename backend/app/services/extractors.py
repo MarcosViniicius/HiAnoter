@@ -98,6 +98,31 @@ def extract_text_from_pptx(content: bytes, filename: str = "slides.pptx") -> str
     return f"[Apresentação de Slides: {filename}]"
 
 
+def extract_text_from_image(content: bytes, filename: str = "imagem.png") -> str:
+    """OCR opcional de imagens (lousa, slide, print). Sem tesseract, degrada suave."""
+    size_kb = round(len(content) / 1024, 1)
+    try:
+        import io as _io
+
+        import pytesseract  # type: ignore
+        from PIL import Image  # type: ignore
+
+        image = Image.open(_io.BytesIO(content))
+        text = (pytesseract.image_to_string(image) or "").strip()
+        if text:
+            return f"[Texto extraído por OCR de {filename} ({size_kb} KB)]\n{text}"
+    except ImportError:
+        logger.info("[extractors] OCR indisponível (instale pytesseract + tesseract) para %s", filename)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[extractors] falha no OCR de %s: %s", filename, exc)
+
+    return (
+        f"[Imagem / Foto anexada: {filename} ({size_kb} KB)]\n"
+        "(Esta imagem contém diagramas, lousa ou esquemas visuais vinculados à aula/gravação. "
+        "Instale o OCR (pytesseract + tesseract) para extrair o texto automaticamente.)"
+    )
+
+
 def extract_text_from_document(filename: str, content: bytes) -> str:
     """Roteador inteligente de extração de conteúdo para qualquer extensão."""
     ext = os.path.splitext(filename)[1].lower()
@@ -145,8 +170,7 @@ def extract_text_from_document(filename: str, content: bytes) -> str:
 
     # Imagens / Fotos
     if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff", ".svg"):
-        size_kb = round(len(content) / 1024, 1)
-        return f"[Imagem / Foto anexada: {filename} ({size_kb} KB)]\n(Esta imagem contém diagramas, lousa ou esquemas visuais vinculados à aula/gravação)."
+        return extract_text_from_image(content, filename)
 
     # Fallback geral
     try:

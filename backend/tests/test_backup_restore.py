@@ -110,6 +110,9 @@ async def test_full_backup_export_and_restore():
         rec_id = "test-rec-backup-123"
         audio_file = s.audio_path / f"{rec_id}.wav"
         audio_file.write_bytes(b"MOCK_AUDIO_DATA_FOR_BACKUP_TEST")
+        original_file = s.uploads_path / f"{rec_id}.m4a"
+        s.uploads_path.mkdir(parents=True, exist_ok=True)
+        original_file.write_bytes(b"MOCK_ORIGINAL_AUDIO_FOR_BACKUP_TEST")
 
         doc_id = "test-doc-backup-456"
         doc_file = s.documents_path / f"{doc_id}_aula.pdf"
@@ -120,6 +123,9 @@ async def test_full_backup_export_and_restore():
             title="Aula de Álgebra Linear",
             original_filename="algebra.mp3",
             file_path=str(audio_file),
+            original_file_path=str(original_file),
+            audio_preprocessing=True,
+            original_audio_protected=True,
             duration_seconds=120.5,
             status="COMPLETED",
             raw_transcript="Introdução aos espaços vetoriais e transformações lineares.",
@@ -192,6 +198,8 @@ async def test_full_backup_export_and_restore():
 
         # Verifica se o arquivo de áudio existe no disco
         assert Path(restored_rec.file_path).is_file()
+        assert Path(restored_rec.original_file_path).read_bytes() == b"MOCK_ORIGINAL_AUDIO_FOR_BACKUP_TEST"
+        assert restored_rec.audio_preprocessing and restored_rec.original_audio_protected
 
 
 def test_api_endpoints():

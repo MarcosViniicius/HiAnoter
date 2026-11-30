@@ -1,11 +1,22 @@
 import datetime as dt
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
-class RecordingDocumentOut(BaseModel):
+class UTCBaseModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    @field_serializer("created_at", check_fields=False)
+    def serialize_datetime(self, dt_val: dt.datetime | None, _info) -> str | None:
+        if dt_val is None:
+            return None
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=dt.timezone.utc)
+        return dt_val.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class RecordingDocumentOut(UTCBaseModel):
     id: str
     recording_id: str
     doc_type: str
@@ -13,7 +24,6 @@ class RecordingDocumentOut(BaseModel):
     content_text: str | None = None
     token_count: int | None = 0
     pages_count: int | None = 1
-    structure_json: dict | None = None
     diagnostics: dict | None = None
     created_at: dt.datetime
 
@@ -49,6 +59,7 @@ class TranscribeRequest(BaseModel):
     provider: str | None = None  # "local" | "openrouter"
     whisper_model: str | None = None
     language: str | None = None
+    audio_preprocessing: bool = False
 
 
 class SelectVersionRequest(BaseModel):
@@ -56,9 +67,7 @@ class SelectVersionRequest(BaseModel):
     summary_id: str | None = None
 
 
-class TranscriptionVersionOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class TranscriptionVersionOut(UTCBaseModel):
     id: str
     recording_id: str
     version_number: int
@@ -72,9 +81,7 @@ class TranscriptionVersionOut(BaseModel):
     created_at: dt.datetime
 
 
-class SummaryVersionOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class SummaryVersionOut(UTCBaseModel):
     id: str
     recording_id: str
     transcription_version_id: str | None = None
@@ -102,11 +109,11 @@ class ProcessRequest(BaseModel):
     summary_style: str = "ABSTRACT"
     transcription_provider: str | None = None
     whisper_model: str | None = None
+    language: str | None = None
+    audio_preprocessing: bool | None = None
 
 
-class RecordingBase(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class RecordingBase(UTCBaseModel):
     id: str
     title: str
     original_filename: str
@@ -119,7 +126,9 @@ class RecordingBase(BaseModel):
     execution_mode: str = "IMMEDIATE"
     transcription_provider: str | None = "local"
     whisper_model: str | None = None
+    language: str | None = None
     icon: str | None = None
+    queue_position: int | None = None
 
 
 class RecordingListItem(RecordingBase):
@@ -128,6 +137,9 @@ class RecordingListItem(RecordingBase):
 
 
 class RecordingDetail(RecordingBase):
+    audio_preprocessing: bool = False
+    audio_preprocessing_stage: Literal["analyzing", "enhancing", "validating"] | None = None
+    mindmap_generating: bool = False
     original_file_path: str | None
     file_path: str | None
     error_message: str | None
@@ -156,6 +168,7 @@ class UploadResponse(BaseModel):
     summary_style: str = "ABSTRACT"
     execution_mode: str = "IMMEDIATE"
     transcription_provider: str | None = "local"
+    audio_preprocessing: bool = False
 
 
 class DeviceInfoOut(BaseModel):
@@ -176,6 +189,7 @@ class HealthResponse(BaseModel):
     whisper_model: str
     max_upload_mb: int
     ffmpeg_available: bool
+    audio_preprocessing_available: bool = False
     huggingface_cache_dir: str | None = None
 
 
@@ -192,6 +206,13 @@ class ChatResponse(BaseModel):
     reply: str
     llm_cost_usd: float | None = None
     total_tokens: int | None = None
+
+
+class ChatMessageOut(UTCBaseModel):
+    id: str
+    role: str
+    content: str
+    created_at: dt.datetime
 
 
 class MessageResponse(BaseModel):

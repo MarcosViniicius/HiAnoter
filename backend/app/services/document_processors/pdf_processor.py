@@ -9,9 +9,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import fitz  # PyMuPDF
-from PIL import Image
-
 from .models import (
     DocumentManifest,
     ExtractionDiagnostics,
@@ -103,6 +100,8 @@ def process_pdf_document(
     orig_path = output_dir / f"original_{filename}"
     with open(orig_path, "wb") as f:
         f.write(pdf_bytes)
+
+    import pymupdf as fitz
 
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     total_pages = len(doc)

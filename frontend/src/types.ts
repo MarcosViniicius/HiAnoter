@@ -1,3 +1,4 @@
+import type { TranscriptionProvider } from "@/lib/transcription";
 export type RecordingStatus =
   | "DRAFT"
   | "QUEUED"
@@ -35,6 +36,47 @@ export interface ChatResponse {
   reply: string;
   llm_cost_usd?: number | null;
   total_tokens?: number | null;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  created_at: string;
+}
+
+export interface AuthStatus {
+  enabled: boolean;
+  password_set: boolean;
+  static_token_set: boolean;
+}
+
+export interface StorageCategory {
+  key: string;
+  bytes: number;
+  files: number;
+  path: string;
+}
+
+export interface StorageUsage {
+  data_dir: string;
+  audio_format: string;
+  keep_original_upload: boolean;
+  total_bytes: number;
+  categories: StorageCategory[];
+}
+
+export interface StorageCompactResult {
+  target_format: string;
+  converted: number;
+  originals_removed: number;
+  convert_errors: string[];
+  orphan_dirs_removed: number;
+  orphan_files_removed: number;
+  models_removed: number;
+  models_freed_bytes: number;
+  temp_backups_removed: number;
+  freed_bytes: number;
 }
 
 export interface TranscriptSegment {
@@ -85,6 +127,7 @@ export interface RecordingDocument {
   structure_json?: DocumentManifest | null;
   diagnostics?: ExtractionDiagnostics | null;
   created_at: string;
+  is_optimistic?: boolean;
 }
 
 export interface TranscriptionVersion {
@@ -156,6 +199,8 @@ export interface Recording {
   transcript_segments?: TranscriptSegment[] | null;
   summary_markdown?: string | null;
   mindmap_json?: string | null;
+  mindmap_generating?: boolean;
+  mindmap_error?: string | null;
   icon?: string | null;
   action_items?: string[] | null;
   llm_cost_usd?: number | null;
@@ -169,8 +214,12 @@ export interface Recording {
   active_summary_id?: string | null;
   transcription_versions?: TranscriptionVersion[];
   summary_versions?: SummaryVersion[];
-  transcription_provider?: "local" | "openrouter" | string | null;
+  transcription_provider?: TranscriptionProvider | string | null;
   whisper_model?: string | null;
+  language?: string | null;
+  queue_position?: number | null;
+  audio_preprocessing?: boolean;
+  audio_preprocessing_stage?: "analyzing" | "enhancing" | "validating" | null;
 }
 
 export interface DeviceInfo {
@@ -191,13 +240,15 @@ export interface Health {
   whisper_model: string;
   max_upload_mb: number;
   ffmpeg_available: boolean;
+  audio_preprocessing_available?: boolean;
   huggingface_cache_dir?: string | null;
 }
 
 export interface TranscribeRequest {
-  provider?: "local" | "openrouter";
+  provider?: TranscriptionProvider;
   whisper_model?: string;
   language?: string;
+  audio_preprocessing?: boolean;
 }
 
 export interface MaterialItemInput {
@@ -215,6 +266,7 @@ export interface CreateMaterialsSessionRequest {
 }
 
 export interface UploadResponse {
+  audio_preprocessing?: boolean;
   id: string;
   status: RecordingStatus;
   title: string;
@@ -249,6 +301,11 @@ export interface SettingsUpdateResponse {
   updated: string[];
   requires_restart: string[];
   notice: string;
+}
+
+export interface SettingsTestResult {
+  ok: boolean;
+  checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
 }
 
 export interface ModelInfo {

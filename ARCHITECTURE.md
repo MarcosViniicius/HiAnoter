@@ -1,4 +1,4 @@
-# HiNoter-Lite · Arquitetura e Lógica Interna
+# HiAnoter · Arquitetura e Lógica Interna
 
 > **Guia técnico completo e autossuficiente.** Este documento descreve, em detalhes,
 > como a aplicação funciona: módulos, contratos, máquinas de estado, pipeline,
@@ -10,7 +10,7 @@
 
 ## 1. Visão geral
 
-**HiNoter-Lite** é um aplicativo web self-hosted de transcrição e sumarização de áudio.
+**HiAnoter** é um aplicativo web self-hosted de transcrição e sumarização de áudio.
 Fluxo principal do produto:
 
 ```
@@ -33,7 +33,7 @@ Princípios de decisão (v3):
 |---|---|---|
 | Linguagem/API | Python 3.11+ · **FastAPI** (async) | HTTP + SSE + lifespan |
 | ORM | **SQLAlchemy 2.0 async + aiosqlite** | metadados |
-| Fila | **asyncio.Queue** em memória (concorrência máx. 1) | job único por vez |
+| Fila | **asyncio.Queue** em memória (concorrência 1–4, `pipeline_concurrency`) | jobs em paralelo |
 | Transcrição engine A | **faster-whisper** (CTranslate2) | NVIDIA/CUDA e CPU fallback |
 | Transcrição engine B | **pywhispercpp** (whisper.cpp/GGML) | GPU não-NVIDIA (Metal/Vulkan) e CPU |
 | Aúdio | **ffmpeg** (binário do SO) | normaliza p/ WAV 16kHz mono |
@@ -69,6 +69,14 @@ hinotwer/
 │     └─ services/
 │        ├─ transcription.py → 2 engines + presets de velocidade
 │        ├─ summarize.py     → LLM com chunking/retry/custo
+│        ├─ summary_job.py   → jobs de resumo/mindmap em background (rotas + pipeline)
+│        ├─ export_md.py     → Markdown/Obsidian/Anki + Content-Disposition seguro (RFC 5987)
+│        ├─ retrieval.py     → recuperação lexical (BM25) p/ focar o contexto do chat
+│        ├─ webhooks.py      → POST JSON assinado (HMAC) ao concluir/falhar jobs
+│        ├─ auth.py          → senha (hash PBKDF2 no banco) + token de sessão
+│        ├─ storage.py       → uso de disco, compactação (flac/opus) e limpeza
+│        ├─ model_cache.py   → expiração de modelos em disco por tempo de uso
+│        ├─ diagnostics.py   → "testar configuração" (ffmpeg, transcrição, LLM)
 │        ├─ model_list.py    → fetch modelos do OpenRouter (paginação + cache)
 │        ├─ notion.py        → markdown/action-items → blocos Notion
 │        └─ ffmpeg.py        → normalize_to_wav (subprocess)
@@ -98,6 +106,10 @@ precedência:  variáveis de ambiente / backend/.env   →   <DATA_DIR>/settings
 
 - `get_settings()` reconstrói um `Settings` (pydantic-settings) a cada chamada,
   fundindo `.env` + overrides do JSON. Qualquer mudança no JSON vale na hora.
+- **Segredos em repouso**: valores de campos `secret` são gravados no `settings.json`
+  criptografados (`v2:<nonce+HMAC>` via `services/crypto.py`); `_read_overrides` decripta
+  em memória e o texto puro nunca vai ao disco. Bancos/JSON antigos em texto puro seguem
+  legíveis e passam a ser criptografados no próximo `PATCH`.
 - `<DATA_DIR>` default = `~/.hinoter-lite/data`. Todos os caminhos derivados vêm daqui.
 
 ### 4.2 Caminhos derivados (properties)
@@ -113,7 +125,10 @@ precedência:  variáveis de ambiente / backend/.env   →   <DATA_DIR>/settings
 
 **Armazenamento**: `data_dir`, `database_url`(vazio=padrão), `max_upload_mb`(300).
 **Transcrição**: `whisper_model`(small), `whisper_device`(auto|cuda|cpu), `whisper_engine`(auto|faster-whisper|whisper-cpp), `whisper_language`(cs|None), `whisper_mode`(fast|balanced|quality|custom), `whisper_beam_size`(1) `whisper_temperature_fallback`(False) `whisper_cpu_threads`(0) — usados quando `mode=custom`.
-**LLM**: `llm_chunk_token_limit`(12000), `llm_max_retries`(3), `llm_retry_base_delay`(2.0).
+**LLM**: `llm_chunk_token_limit`(12000), `llm_max_retries`(3), `llm_retry_base_delay`(2.0), `auto_summarize`(True — ao terminar a transcrição, gera o resumo no estilo salvo; só roda se houver provedor de IA configurado).
+**Pipeline/Segurança**: `pipeline_concurrency`(1 — transcrições simultâneas, 1–4, exige restart), `auth_token`(vazio = aberto; se definido, blinda `/api`).
+**Armazenamento**: `audio_format`(flac — lossless, ~50% menor que WAV; opus — voz ~10× menor; wav), `keep_original_upload`(True — mantém o upload original; False apaga após normalizar), `model_retention_days`(30 — remove modelos de IA sem uso por N dias; 0 = nunca; o modelo do motor ativo é sempre preservado).
+**Integrações**: `webhook_url`(vazio = desligado), `webhook_secret`(assina o corpo).
 **OpenRouter**: `openrouter_api_key`, `openrouter_model`(anthropic/claude-3.5-sonnet), `openrouter_base_url`.
 **Notion**: `notion_api_key`, `notion_database_id`.
 
@@ -132,11 +147,17 @@ GET  /api/settings                        → { settings: [FieldSpec+value], fil
 PATCH /api/settings  body {values:{key:val}} → 200 {updated, requires_restart, notice} | 400 erro legível
 POST /api/settings/reset                  → limpa overrides
 GET  /api/settings/models?force=1         → todos os modelos do OpenRouter (cache 8h)
+POST /api/settings/test                   → diagnóstico (ffmpeg, transcrição, LLM) {ok, checks[]}
 ```
+
+> Cada `FieldSpec.help` é exibido na UI via `FieldHelp` (ícone “?” com tooltip) —
+> o `help` do backend é a fonte única do texto de ajuda.
 
 Lógica do PATCH (crítica):
 1. valida chaves desconhecidas → `ValueError`.
-2. secrets: ignora `None/""/UNCHANGED_SECRET`; remove chave se vazio nos não-secretos.
+2. secrets: ignora `None/""/UNCHANGED_SECRET` (vazio = manter); a sentinela
+   `__clear__` (`UNSET_SECRET`) **remove** o segredo salvo (usada para desligar a
+   autenticação pelo menu/onboarding); remove chave se vazio nos não-secretos.
 3. valida com `Settings(**{...base, **merged})` (pydantic → erros legíveis).
 4. se tocou em `whisper_*` (`_WHISPER_KEYS` inclui model/device/engine/language/cpu_threads):
    escreve o overrides **depois** tenta `reset_models()` + `device.resolve_device()`.
@@ -171,6 +192,30 @@ Uma única tabela `recordings`:
 | `notion_export_status` | enum str | `NOT_EXPORTED, EXPORTING, EXPORTED, FAILED` (index) |
 | `notion_error_message` | text\|null | |
 | `created_at` | datetime | index |
+
+E uma tabela auxiliar `recording_chat_messages` (chat contextual persistido):
+
+| Coluna | Tipo | Observação |
+|---|---|---|
+| `id` | str(36) UUID | PK |
+| `recording_id` | FK → recordings (CASCADE) | index |
+| `role` | str(20) | `user` / `assistant` |
+| `content` | text | mensagem |
+| `created_at` | datetime | index |
+
+> `init_db()` liga `PRAGMA foreign_keys=ON` (SQLite desliga por padrão) para que
+> `ON DELETE CASCADE` funcione também em deletes em massa via SQL.
+
+E a credencial de acesso `auth_credentials` (uma linha):
+
+| Coluna | Tipo | Observação |
+|---|---|---|
+| `id` | str(32) | PK — `"password"` |
+| `password_hash` | text | `pbkdf2_sha256$<iter>$<salt_b64>$<hash_b64>` (200k iterações) |
+| `iterations` | int | iterações usadas |
+| `updated_at` | datetime | |
+
+> A senha **nunca** é gravada em texto puro; só o hash PBKDF2.
 
 `init_db()` (`database.py`): `create_all` + migração leve via `PRAGMA table_info(recordings)`
 que adiciona colunas novas (`summary_error_message`) via `ALTER TABLE` — mantém bancos antigos.
@@ -252,6 +297,9 @@ process_recording(id)
   1. reivindica: status=TRANSCRIBING, pct=0     (409 se já em processamento)
   2. [se !file_path] ffmpeg: upload → WAV 16k mono em <DATA_DIR>/audio/<id>.wav
   3. [se !raw_transcript] transcribe_sync() com poll de pct→db+SSE
+  3b. auto-resumo (se `auto_summarize` e provedor de IA configurado):
+      dispara `services/summary_job.gather_and_run_summary` em background
+      (status→SUMMARIZING, não bloqueia a fila)
   4. [se !summary_markdown]
        se há transcrição:
          status=SUMMARIZING; tenta summarize (timeout 300s)
@@ -263,13 +311,17 @@ process_recording(id)
 - `_run_transcription`: roda o motor numa thread com `asyncio.to_thread`, faz poll de
   0.5s para atualizar `progress_pct` apenas quando muda, e comite + `hub.publish`.
 - `recover_stale_recordings()` no boot: TRANSCRIBING/SUMMARIZING órfãos (morte do
-  processo) → **FAILED** com mensagem "processo reiniciado".
+  processo) são **re-enfileirados como QUEUED** e o `lifespan` os reinsere na fila
+  (fila persistente via DB) — o job é retomado após o restart.
 
 `queue.py` (`PipelineQueue`):
-- `enqueue(id)` dedup por `_pending`.
-- `start()` cria task `_run()`; `stop(timeout=8)` usa `asyncio.shield` e trata
-  `TimeoutError`/`CancelledError` sem explode (pará limpo em Ctrl+C); `cancel_worker_now`.
-- `runtime` (fica em memória) — perde-se jobs se o processo morre (aceito p/ uso pessoal).
+- `start()` sobe **N workers** (`pipeline_concurrency`, 1–4; lido no boot). `stop()` envia
+  um sentinela por worker e usa `asyncio.shield` (tolerante a Ctrl+C). `cancel_worker_now`
+  cancela todos.
+- `enqueue(id)` dedup por `_pending`; `position_for(id)` devolve a posição (1-based) na
+  fila de espera (exposta em `queue_position`).
+- `runtime` (fica em memória) — perde-se jobs se o processo morre (aceito p/ uso pessoal);
+  o boot re-enfileira os órfãos.
 
 ---
 
@@ -328,16 +380,38 @@ GET /api/health → {status:"ok", version, device: DeviceInfoOut, whisper_model,
 | Método | Rota | Comentário |
 |---|---|---|
 | POST | `/upload` | multipart. Ext (`.mp3 .m4a .wav .ogg .webm .mp4`) → 415; vazio → 400; >max → 413 antes de gravar. Salva em `uploads/`. Retorna `201 {id,status:"QUEUED",title}` e enfila job. |
-| GET | `""` | lista `limit`/`offset` com `summary_preview` (2 primeiras linhas) |
+| GET | `""` | lista `limit`/`offset` (`?q=` busca em título, transcrição e resumo) com `summary_preview` (2 primeiras linhas) e `queue_position` quando QUEUED |
 | GET | `/{id}` | detalhe completo |
 | GET | `/{id}/audio` | **Range requests** (`Range: bytes=`) no arquivo original p/ o `<audio>` |
 | GET | `/{id}/stream` | **SSE** (abaixo) |
 | POST | `/{id}/retry` | só `FAILED` ou `COMPLETED` sem summary. Zera erro, incrementa `retry_count`, enqueue |
 | POST | `/{id}/export-notion` | acima |
+| POST | `/{id}/chat` | chat contextual; **persiste** pergunta e resposta em `recording_chat_messages` |
+| GET | `/{id}/chat` | histórico persistido do chat (cronológico) |
+| DELETE | `/{id}/chat` | apaga o histórico do chat |
+| GET | `/{id}/export/markdown` | pacote consolidado (resumo + tarefas + transcrição); `?obsidian=true` → front-matter YAML |
+| GET | `/{id}/export/anki` | flashcards TSV (conceitos + tarefas) para importar no Anki |
+| GET | `/{id}/export/chat` | conversa do assistente em Markdown |
 | DELETE | `/{id}` | exclui do disco (segundo: `DATA_DIR` do path) e apaga row; bloqueado se processando |
 | DELETE | `""` | bulk: body `{ids:[...]}` ou `{all:true}`; apaga tudo; pula os processando; resp `{ok, removed}` |
 
 > Segurança de delete: só remove arquivos cujo `Path.resolve().startswith(data_path.resolve())`.
+
+### auth (prefixo `/api/auth`, isentas do middleware)
+| Método | Rota | Comentário |
+|---|---|---|
+| GET | `/status` | `{enabled, password_set, static_token_set}` |
+| POST | `/login` | `{password}` → `{token}` (token de sessão) |
+| POST | `/password` | define/altera a senha (≥ 8 caracteres) |
+| DELETE | `/password` | remove a senha |
+
+### storage (prefixo `/api/storage`)
+| Método | Rota | Comentário |
+|---|---|---|
+| GET | `/usage` | uso de disco por categoria (audio/uploads/documents/models/db/temp) |
+| POST | `/compact` | converte áudios para o formato leve, remove documentos órfãos, arquivos órfãos, modelos sem uso e ZIPs temporários; retorna `freed_bytes` |
+| POST | `/evict-models` | remove modelos de IA sem uso (respeita `model_retention_days`); `?retention_days=N` força outro valor |
+| GET | `/models` | modelos em disco com tamanho e último uso |
 
 ### SSE (`/stream`)
 Formato dos eventos:
@@ -371,7 +445,9 @@ finally: await queue.stop() (tolerante a cancelamento)
 
 ### Estado / fluxo de dados
 - **React Query** (TanStack): chaves `["health"]`, `["recordings"]`, `["recording",id]`, `["settings"]`, `["openrouter-models"]`.
-  - `useRecordings` com `refetchInterval` 4s quando há item ativo.
+  - `useRecordings` com `refetchInterval` 2.5s quando há item ativo (senão sem polling).
+  - `useRecordingSearch(q)` (**busca server-side** em título/transcrição/resumo, debounce 300ms)
+    e `useLoadMoreRecordings()` (paginação incremental de 200 em 200).
   - `useRecording` com `refetchInterval` 5s enquanto ativo (fallback do SSE).
 - **`useRecordingLive(id)`**: abre `EventSource(/api/recordings/{id}/stream)`;
   no `progress` atualiza cache; no `done/error` invalida lista.
@@ -445,6 +521,138 @@ O `run.ps1` (Windows) e `run.sh` (Linux/mac) fazem o mesmo bootstrap em 1 comand
 - **Banco segue o DATA_DIR** — dá para 'mudar de lugar' movendo uma pasta inteira.
 - **Secretos nunca saem da API** — o frontend recebe só `set: bool`; PATCH usa sentinela `__unchanged__`.
 - **Não versionar `backend/.env` nem `data/`** (o `.gitignore` já cobre).
+- **Lista carrega 200 por página** no frontend (o backend limita a 200) e a busca é
+  server-side; “Carregar mais” concatena páginas no cache sem quebrar o SSE.
+- **Segredos criptografados em repouso** — `services/crypto.py` (`v2:` com nonce aleatório
+  + HMAC por máquina) aplicado pelo `config`, não mais em texto puro no `settings.json`.
+- **Auto-resumo opcional** — `auto_summarize` (default on) dispara o resumo ao fim da
+  transcrição em background, sem bloquear a fila; só roda com provedor de IA configurado.
+- **Chat persistido** — `recording_chat_messages` guarda pergunta/resposta; o histórico
+  sobrevive a fechar o app e pode ser exportado em Markdown.
+- **Downloads com nome acentuado** — `export_md.content_disposition` usa `filename*=UTF-8''`
+  (RFC 5987) para não quebrar headers HTTP com títulos em português.
+- **Contexto do chat com recuperação lexical** — `retrieval.py` (BM25 sem dependências)
+  seleciona os trechos mais relevantes da transcrição/documentos em vez de despejar
+  tudo truncado. Interface pronta para trocar por embeddings/vetorial no futuro.
+- **Autenticação opcional** — `auth_token` (menu Segurança ou `AUTH_TOKEN`). Middleware
+  blinda `/api` (Bearer, `X-Auth-Token` ou `?token=`); `/api/health` fica livre e o
+  frontend mostra um prompt (`AuthGate`) no primeiro 401. A escolha é feita no
+  **onboarding (passo 4 — Segurança)** e pode ser alterada depois em
+  **Configurações → Segurança & Integrações**; desligar envia a sentinela `__clear__`.
+  Ao ativar/alterar, o cliente grava o token no `localStorage` na hora (evita auto-bloqueio).
+- **Senha de acesso (login)** — definida no onboarding ou em Configurações → Segurança;
+  guardada como **hash PBKDF2 no banco** (`auth_credentials`). `POST /api/auth/login`
+  valida e emite um **token de sessão** determinístico (HMAC da chave-máquina sobre o
+  hash da senha) — trocar a senha invalida as sessões antigas. O middleware aceita
+  **sessão por senha OU o token de API estático**; `/api/health` e `/api/auth/*` ficam
+  livres. O cliente guarda a sessão no mesmo `localStorage` (`hinoter_token`), então
+  SSE/áudio/downloads (`?token=`) seguem funcionando.
+- **SSE resiliente** — `lib/reconnectingSse.ts` reconecta com backoff exponencial
+  (1s→15s) e sinaliza o estado; ao cair, invalida queries para o polling assumir.
+- **OCR opcional** — imagens usam OCR via `pytesseract` quando instalado; sem ele,
+  degradam para placeholder sem quebrar.
+- **Diarização (vozes)** — **não** implementada: exige modelo pesado (pyannote/WhisperX
+  + token HuggingFace). Fica como evolução futura.
+- **Webhooks** — `EventHub.publish` agenda (fire-and-forget) um POST JSON para
+  `webhook_url` nos eventos `done/error/notion_updated/deleted`, **antes** do early-return
+  de "sem assinantes SSE" (funciona mesmo sem ninguém ouvindo o stream). Com
+  `webhook_secret`, inclui `X-HiAnoter-Signature: sha256=<hmac do corpo>`; falhas só logam.
+- **UX/A11y** — `ConfirmProvider`/`useConfirm` (diálogo tematizado, foco, Esc e
+  *type-to-confirm* no "Excluir todas") substitui todos os `window.confirm`/`alert`;
+  `useFocusTrap` prende o foco e devolve ao fechar em todos os modais/drawers; `Tabs`
+  navega por `←/→/Home/End` (roving tabIndex); o Player responde a **Espaço** e fecha o
+  menu de velocidade com Esc/clique-fora; a transcrição destaca e auto-rola o trecho que
+  está tocando; a aba **Buscar** usa `GET /{id}/search` (BM25) com "Ouvir trecho".
+- **Critique pass (Impeccable, 27/40)** — decisões aplicadas:
+  - **Onboarding e tour nunca abrem juntos**: o tour é encadeado ao *fechar o onboarding*
+    (ou pelo botão "Ver tour"), não mais por um timer independente.
+  - **Configurações sem falsa promessa de autosave**: o cabeçalho diz o estado real
+    ("alterações não salvas — clique em Salvar" / "nada pendente") e fechar com mudanças
+    pendentes (backdrop, X ou `Esc`) pede confirmação antes de descartar.
+  - **Todas as ações destrutivas passam pelo `ConfirmProvider`** — inclusive descartar
+    uma gravação ao vivo (`LiveRecordingStudio`/`LiveRecordingBar`), com `requireText`
+    "DESCARTAR". Nenhum `window.confirm`/`alert` cru permanece no fluxo do produto.
+  - **Sidebar permanentemente escura é princípio** (conteúdo é papel, navegação é noite) —
+    não drift; por isso não segue o tema.
+  - **Home enxuta (distill)** — 3 cards-tarefa (Gravar, Importar, Estudos por Documentos);
+    tema/menu/config só no cabeçalho; métricas em **uma linha**; a lista de gravações
+    aparece **só no mobile** (no desktop a barra lateral já lista tudo); wordmark duplicado removido.
+  - **Processamento honesto (harden)** — nada de barra fabricada nem ETA inventado: barra
+    **indeterminada** + **tempo decorrido** + botão **Cancelar** (`POST /{id}/summary/cancel`,
+    que cancela a tarefa em background via `summary_job.start_summary_job`/`cancel_summary`).
+  - **A11y (audit)** — foco **visível** no range do Player (`peer-focus-visible`), `aria-current`
+    no trecho ativo da transcrição, `aria-label` nos botões só-ícone e `RecordingRow` sem
+    `<button>` aninhado (botão real + controle de excluir como irmão).
+  - **Motion (animate)** — `animate-bounce` eliminado (troca por `pulse-soft`/nada) e o
+    visualizador do estúdio respeita `prefers-reduced-motion` (barras estáticas).
+- **Recuperação de acesso** — se a senha for esquecida, `backend/reset_auth.py` remove a
+  credencial (`auth_credentials`) e o token de API. O hash da senha tem **cache de 30s**
+  (`CACHE_TTL_SECONDS`) — remoções externas passam a valer sem reiniciar o servidor.
+- **Isolamento do smoke** — `backend/tests/smoke_test.py` fixa `DATA_DIR` **e**
+  `DATABASE_URL` para um diretório temporário e **aborta** (`SystemExit`) se o banco
+  resolvido não estiver sob esse diretório, impedindo que um `backend/.env` faça o teste
+  tocar o banco real.
+  - Pendências conhecidas (não aplicadas nesta passada): Home com 6 cards (distill),
+    progresso fabricado/sem cancelar no resumo, foco invisível no range do Player.
+- **Áudio compactado sem perda** — o arquivo normalizado deixou de ser WAV: por padrão
+  vira **FLAC 16 kHz mono (lossless)**; opcionalmente **Opus** (~10× menor, voz). Os dois
+  engines leem o formato convertido (faster-whisper via PyAV; whisper.cpp converte via
+  ffmpeg automaticamente). `keep_original_upload=false` descarta o upload após normalizar.
+  `services/storage.py` mede o uso e **compacta o acervo existente** (`POST /api/storage/compact`).
+- **Modelos de IA com expiração** — `services/model_cache.py` registra o uso em
+  `<DATA_DIR>/models/.usage.json` e remove do disco os modelos sem uso por
+  `model_retention_days` (boot + a cada 24h + no “Compactar”). O modelo do **motor ativo**
+  e os carregados em memória nunca são removidos; há trava que impede apagar todos os
+  modelos de uma vez. Modelos expirados são **re-baixados automaticamente** quando usados.
+- **`.env` é lido relativo ao CWD** — os scripts oficiais (`run.ps1`/`run.sh`) fazem
+  `cd backend` antes do uvicorn, então `backend/.env` vale. Iniciar de outra pasta pode
+  ignorar o `.env` (use variáveis de ambiente ou o `settings.json` do menu).
+
+---
+
+## 13. App Android (modo unificado)
+
+Além da versão web, o HiAnoter roda como **app Android autossuficiente**. A
+interface React e o backend FastAPI são compartilhados, com adaptadores nativos
+para os recursos do aparelho.
+
+```
+WebView (mesmo React, via Capacitor 8)
+   │  https://localhost  ──HTTP──▶  http://127.0.0.1:8765
+   ▼
+Backend Python embarcado (mesmo backend/app, via Chaquopy 17 · CPython 3.13)
+   ├─ uvicorn/FastAPI        → bootstrap em src/main/python/android_boot.py
+   ├─ engine "whisper-android" (device.py) → services/android_native.py
+   │     └─ ponte Java: HianoterNative.transcribe() → JNI → whisper.cpp v1.9.5
+   │        (janelas de 30 s; modelos GGML baixados sob demanda do HF)
+   ├─ ffmpeg ausente → services/ffmpeg.py delega para MediaCodec (AudioTools.java)
+   └─ pymupdf ausente → document_processors/android_pdf.py (pypdf + PdfRenderer)
+```
+
+Decisões e contratos:
+
+- **Empacotamento**: o Gradle recompila e sincroniza o bundle Vite quando suas
+  entradas mudam e espelha `backend/app` para o Chaquopy. A sincronização dos
+  plugins acontece antes do Gradle nos scripts de debug e release.
+- **Detecção**: `HIANOTER_ANDROID=1` (definido pelo `android_boot.py`). Todos os
+  desvios do desktop são condicionais a essa variável.
+- **Dados**: `DATA_DIR=<files>/hianoter-data` (armazenamento interno do app);
+  banco SQLite, uploads, áudios, modelos e settings.json vivem lá.
+- **Áudio**: o pipeline **não re-encoda** no Android — o arquivo original
+  (webm/opus/m4a) é a mídia de reprodução; MediaCodec decodifica para PCM 16 kHz
+  apenas na transcrição. Para APIs em nuvem, M4A/AAC via MediaCodec.
+- **PDF**: texto por pypdf; páginas escaneadas renderizadas por PdfRenderer e
+  enviadas ao LLM multimodal (sem tesseract/PyMuPDF).
+- **Assinatura/Play**: keystore opcional via `frontend/android/keystore.properties`;
+  targetSdk 36; libs nativas alinhadas a 16 KB (`-Wl,-z,max-page-size=16384`).
+- **Gravação em segundo plano**: Foreground Service (`microphone`) acionado pelo
+  `liveRecordingService` (plugin `@capawesome-team/capacitor-android-foreground-service`).
+- **Downloads**: interceptador global converte `<a download>`/blob em
+  "salvar + compartilhar" nativo (Filesystem + Share do Capacitor).
+- **Modo servidor (opcional)**: `hinoter_server_url` no localStorage permite
+  apontar o app para um backend rodando no PC (Configurações → Avançado).
+
+Documentação operacional: `docs/ANDROID.md` (build) e `docs/PLAYSTORE.md` (publicação).
 
 ---
 

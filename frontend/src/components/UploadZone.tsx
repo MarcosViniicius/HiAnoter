@@ -1,12 +1,13 @@
-import { useRef, useState } from "react";
+import { AsyncView } from "@/components/ui/async-view";
+import { lazy, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, Mic, UploadCloud, X } from "lucide-react";
 import { useHealth } from "@/hooks/queries";
 import { useLiveRecording } from "@/context/LiveRecordingContext";
-import { UploadFlowModal } from "./UploadFlowModal";
-import { MaterialsStudioModal } from "./MaterialsStudioModal";
 import { cn } from "@/lib/utils";
 
 const AUDIO_EXTS = [".mp3", ".m4a", ".wav", ".ogg", ".webm", ".mp4", ".flac", ".aac", ".wma"];
+const UploadFlowModal = lazy(() => import("./UploadFlowModal").then((m) => ({ default: m.UploadFlowModal })));
+const MaterialsStudioModal = lazy(() => import("./MaterialsStudioModal").then((m) => ({ default: m.MaterialsStudioModal })));
 
 export function UploadZone({ onCreated }: { onCreated?: (id: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -141,6 +142,7 @@ export function UploadZone({ onCreated }: { onCreated?: (id: string) => void }) 
 
       {/* Upload Flow Modal for Audio */}
       {selectedFile && (
+        <AsyncView modal onDismiss={() => setSelectedFile(null)} fallback={<p role="status">Carregando envio…</p>}>
         <UploadFlowModal
           file={selectedFile}
           onClose={() => setSelectedFile(null)}
@@ -149,10 +151,11 @@ export function UploadZone({ onCreated }: { onCreated?: (id: string) => void }) 
             onCreated?.(id);
           }}
         />
+        </AsyncView>
       )}
 
       {/* Materials Studio Modal (YouTube, Web, PDF, Notes) */}
-      <MaterialsStudioModal
+      {materialsStudioOpen && <AsyncView modal onDismiss={() => setMaterialsStudioOpen(false)} fallback={<p role="status">Carregando materiais…</p>}><MaterialsStudioModal
         open={materialsStudioOpen}
         initialFiles={droppedMaterials}
         onClose={() => {
@@ -164,7 +167,7 @@ export function UploadZone({ onCreated }: { onCreated?: (id: string) => void }) 
           setDroppedMaterials([]);
           onCreated?.(id);
         }}
-      />
+      /></AsyncView>}
     </div>
   );
 }

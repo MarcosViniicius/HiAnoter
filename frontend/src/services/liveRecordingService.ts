@@ -1,43 +1,86 @@
-/**
- * Singleton service for continuous background audio recording.
- * Features:
- * - MediaRecorder with timeslice chunking
- * - AudioContext Analyser for real-time volume/waveform levels
- * - MediaSession API for OS lockscreen and notification center controls
- * - Screen WakeLock API to prevent CPU throttling
- * - IndexedDB backup to protect recorded audio against crashes/refreshes
- */
+import { ForegroundService, Importance, ServiceType } from "@capawesome-team/capacitor-android-foreground-service";
+import { isNativeApp } from "@/lib/native";
+import { RecordingBackup } from "@/lib/recording-backup";
+import { RecordingNotifications, type RecordingNotificationPermission, type RecordingNotificationCommand } from "@/lib/recording-notifications";
 
-export type LiveRecordingStatus = "idle" | "starting" | "recording" | "paused" | "finishing";
-
+export type LiveRecordingStatus = "idle" | "starting" | "recording" | "paused" | "finishing" | "ready";
 export interface LiveRecordingEventMap {
   statusChange: LiveRecordingStatus;
   durationChange: number;
   volumeChange: number;
   error: string;
+  notificationChange: RecordingNotificationPermission;
+  openStudio: undefined;
 }
 
-class LiveRecordingService {
-  private mediaStream: MediaStream | null = null;
-  private mediaRecorder: MediaRecorder | null = null;
-  private audioContext: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private wakeLock: any = null;
-  private chunks: Blob[] = [];
-  private elapsedSeconds = 0;
-  private timerInterval: number | null = null;
-  private animationFrameId: number | null = null;
+const MICROPHONE_TIMEOUT_MS = 30000;
+const FINALIZE_TIMEOUT_MS = 5000;
+const abortError = () => new DOMException("Gravação cancelada", "AbortError");
+
+export class LiveRecordingService {
   private status: LiveRecordingStatus = "idle";
   private listeners: { [K in keyof LiveRecordingEventMap]?: Array<(data: any) => void> } = {};
-
-  // Silent audio element to keep MediaSession & background active
-  private silentAudio: HTMLAudioElement | null = null;
+  private generation = 0;
+  private startPromise: Promise<void> | null = null;
+  private stopPromise: Promise<File | null> | null = null;
+  private cancelStart: (() => void) | null = null;
+  private resolveStop: ((file: File | null) => void) | null = null;
+  private finalizationTimer: number | null = null;
+  private finalFile: File | null = null;
+  private captureError: string | null = null;
+  private mediaStream: MediaStream | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private chunks: Blob[] = [];
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private animationFrameId: number | null = null;
+  private volumeLevel = 0;
+  private elapsedSeconds = 0;
+  private accumulatedMs = 0;
+  private segmentStart: number | null = null;
+  private timerInterval: number | null = null;
+  private wakeLock: WakeLockSentinel | null = null;
+  private requestingWakeLock = false;
+  private foregroundStarted = false;
+  private backup = new RecordingBackup();
+  private notifications = new RecordingNotifications();
+  private recordingSessionId = "";
+  private outputFilename = "";
+  private backupWarningEmitted = false;
 
   constructor() {
-    this.initIndexedDB().catch(() => {});
+    void this.restoreBackup();
+    if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+      navigator.serviceWorker.addEventListener("message", event => {
+        const command = event.data as RecordingNotificationCommand;
+        if (command?.type !== "hianoter-recording-command") return;
+        const accepted = command.sessionId === this.recordingSessionId && this.status !== "idle";
+        event.ports[0]?.postMessage({ accepted });
+        if (!accepted) return;
+        if (command.action === "pause") this.pause();
+        if (command.action === "resume") this.resume();
+        if (command.action === "stop") void this.stop();
+        if (command.action === "open") this.emit("openStudio", undefined);
+      });
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") { this.flushAudioChunk(); return; }
+        this.emit("notificationChange", this.notifications.permission());
+        if (this.recordingSessionId && ["recording", "paused", "ready"].includes(this.status)) {
+          this.notifications.update({ sessionId: this.recordingSessionId, status: this.status as "recording" | "paused" | "ready", durationSeconds: this.elapsedSeconds });
+        }
+        if (this.status === "recording") {
+          this.updateDuration(); void this.requestWakeLock(this.generation);
+          if (this.mediaRecorder?.state === "inactive" || this.mediaStream?.getAudioTracks().some(track => track.readyState === "ended")) void this.stop();
+          else this.startVolumeMonitoring();
+        }
+        if (this.status === "finishing") this.scheduleFinalization(this.generation);
+      });
+      window.addEventListener("pagehide", () => this.flushAudioChunk());
+    }
   }
 
-  // --- Event Subscription ---
   public on<K extends keyof LiveRecordingEventMap>(event: K, cb: (data: LiveRecordingEventMap[K]) => void) {
     if (!this.listeners[event]) this.listeners[event] = [];
     this.listeners[event]!.push(cb);
@@ -45,464 +88,357 @@ class LiveRecordingService {
   }
 
   public off<K extends keyof LiveRecordingEventMap>(event: K, cb: (data: LiveRecordingEventMap[K]) => void) {
-    if (!this.listeners[event]) return;
-    this.listeners[event] = this.listeners[event]!.filter((fn) => fn !== cb);
+    this.listeners[event] = this.listeners[event]?.filter(fn => fn !== cb);
   }
 
   private emit<K extends keyof LiveRecordingEventMap>(event: K, data: LiveRecordingEventMap[K]) {
-    this.listeners[event]?.forEach((fn) => fn(data));
+    if (event === "volumeChange") this.volumeLevel = data as number;
+    this.listeners[event]?.forEach(fn => fn(data));
   }
 
-  public getStatus(): LiveRecordingStatus {
-    return this.status;
-  }
-
-  public getDuration(): number {
-    return this.elapsedSeconds;
-  }
-
-  // --- IndexedDB Helper ---
-  private dbPromise: Promise<IDBDatabase> | null = null;
-
-  private initIndexedDB(): Promise<IDBDatabase> {
-    if (this.dbPromise) return this.dbPromise;
-    this.dbPromise = new Promise((resolve, reject) => {
-      if (typeof window === "undefined" || !window.indexedDB) {
-        return reject("IndexedDB not supported");
-      }
-      const req = window.indexedDB.open("hinoter_live_db", 1);
-      req.onupgradeneeded = (e: any) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains("chunks")) {
-          db.createObjectStore("chunks", { autoIncrement: true });
-        }
-      };
-      req.onsuccess = (e: any) => resolve(e.target.result);
-      req.onerror = (e) => reject(e);
-    });
-    return this.dbPromise;
-  }
-
-  private async saveChunkToDB(chunk: Blob) {
-    try {
-      const db = await this.initIndexedDB();
-      const tx = db.transaction("chunks", "readwrite");
-      tx.objectStore("chunks").add(chunk);
-    } catch {
-      // IndexedDB fallback silent
+  private setStatus(status: LiveRecordingStatus) {
+    if (this.status === status) return;
+    this.status = status;
+    this.emit("statusChange", status);
+    if (this.recordingSessionId && status !== "starting") {
+      this.notifications.update({ sessionId: this.recordingSessionId, status, durationSeconds: this.elapsedSeconds });
     }
   }
 
-  private async clearDBChunks() {
-    try {
-      const db = await this.initIndexedDB();
-      const tx = db.transaction("chunks", "readwrite");
-      tx.objectStore("chunks").clear();
-    } catch {}
+  public getStatus() { return this.status; }
+  public getDuration() { return this.elapsedSeconds; }
+  public getVolumeLevel() { return this.volumeLevel; }
+  public getNotificationPermission() { return this.notifications.permission(); }
+  public async enableNotifications() {
+    const permission = await this.notifications.enable();
+    this.emit("notificationChange", permission);
+    return permission;
   }
 
-  // --- MediaSession & WakeLock ---
-  private initSilentAudio() {
-    if (this.silentAudio) return;
-    try {
-      // 1-second silent WAV base64
-      const silentWav =
-        "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-      this.silentAudio = new Audio(silentWav);
-      this.silentAudio.loop = true;
-      this.silentAudio.volume = 0.001;
-    } catch {}
-  }
-
-  private setupMediaSession() {
-    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
-
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: "Gravação Contínua em Andamento",
-        artist: "HiNoter-Lite",
-        album: "Sessão de Áudio ao Vivo",
-      });
-
-      navigator.mediaSession.playbackState = "playing";
-
-      navigator.mediaSession.setActionHandler("pause", () => {
-        this.pause();
-      });
-
-      navigator.mediaSession.setActionHandler("play", () => {
-        this.resume();
-      });
-
-      navigator.mediaSession.setActionHandler("stop", () => {
-        this.stop();
-      });
-    } catch {}
-  }
-
-  private async requestWakeLock() {
-    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
-    try {
-      this.wakeLock = await (navigator as any).wakeLock.request("screen");
-    } catch {}
-  }
-
-  private releaseWakeLock() {
-    if (this.wakeLock) {
-      try {
-        this.wakeLock.release();
-      } catch {}
-      this.wakeLock = null;
-    }
-  }
-
-  // Cancellation token — set to true by cancel() to abort an in-flight start()
-  private startAborted = false;
-  private recordingStartTime = 0;
-  private accumulatedSeconds = 0;
-
-  // --- Start Recording ---
-  public async start(deviceId?: string): Promise<void> {
-    if (this.status === "recording" || this.status === "paused") {
-      return;
-    }
-
-    // Pre-validation: check secure context & browser support
-    const isLocalhost =
-      typeof window !== "undefined" &&
-      (window.location.hostname === "localhost" ||
-        window.location.hostname === "127.0.0.1" ||
-        window.location.protocol === "https:");
-
-    if (typeof navigator === "undefined" || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-      const msg = !isLocalhost
-        ? "A captura de áudio no navegador exige HTTPS ou localhost. Verifique se o endereço é seguro."
-        : "Seu navegador (ou configurações do Brave Shields) bloqueou o acesso ao microfone. Verifique as permissões do site.";
-      this.emit("error", msg);
-      throw new Error(msg);
-    }
-
-    this.startAborted = false;
-    this.status = "starting";
-    this.emit("statusChange", "starting");
-    this.elapsedSeconds = 0;
-    this.accumulatedSeconds = 0;
-    this.recordingStartTime = 0;
+  public start(deviceId?: string): Promise<void> {
+    if (this.status === "starting" && this.startPromise) return this.startPromise;
+    if (this.status !== "idle") return Promise.resolve();
+    const id = ++this.generation;
+    this.backup.cancelRecovery();
+    this.recordingSessionId = `recording-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.backupWarningEmitted = false;
+    this.finalFile = null; this.stopPromise = null; this.captureError = null; this.chunks = [];
+    this.accumulatedMs = 0; this.segmentStart = null; this.elapsedSeconds = 0;
     this.emit("durationChange", 0);
+    this.setStatus("starting");
+    const task = this.startWeb(id, deviceId);
+    this.startPromise = task.catch(error => {
+      if (id !== this.generation || error?.name === "AbortError") return;
+      this.releaseWebResources();
+      void this.backup.clear(this.recordingSessionId).catch(() => {});
+      this.setStatus("idle");
+      const message = this.microphoneError(error);
+      this.emit("error", message);
+      throw new Error(message);
+    }).finally(() => { if (id === this.generation) { this.startPromise = null; this.cancelStart = null; } });
+    return this.startPromise;
+  }
 
-    try {
-      this.chunks = [];
-      void this.clearDBChunks();
-
-      // Check permissions proactively if supported by browser
-      if (typeof navigator !== "undefined" && navigator.permissions && navigator.permissions.query) {
-        try {
-          const perm = await navigator.permissions.query({ name: "microphone" as PermissionName });
-          if (perm.state === "denied") {
-            throw new Error(
-              "Permissão do microfone bloqueada no navegador. Clique no ícone de cadeado ou escudo do Brave na barra de endereço (ao lado de localhost:8000) e altere Microfone para 'Permitir'.",
-            );
-          }
-        } catch (e: any) {
-          if (e.message?.includes("bloqueada")) throw e;
-        }
-      }
-
-      // 1. Get user media stream directly (instantaneous native browser prompt)
-      let stream: MediaStream | null = null;
-      try {
-        const constraints: MediaStreamConstraints = deviceId
-          ? { audio: { deviceId: { ideal: deviceId } } }
-          : { audio: true };
-        stream = await navigator.mediaDevices.getUserMedia(constraints);
-      } catch (err: any) {
-        if (deviceId && !this.startAborted) {
-          // Fallback to generic audio
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } else {
-          throw err;
-        }
-      }
-
-      if (!stream) {
-        throw new Error("Falha ao obter fluxo de áudio do microfone.");
-      }
-
-      // Check if cancel() was called while we were waiting for permission
-      if (this.startAborted) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-
-      this.mediaStream = stream;
-
-      // 2. Setup MediaRecorder with cross-browser mime fallback
-      let recorderOptions: MediaRecorderOptions = {};
-      if (typeof MediaRecorder !== "undefined") {
-        for (const m of [
-          "audio/webm;codecs=opus",
-          "audio/webm",
-          "audio/ogg;codecs=opus",
-          "audio/mp4",
-          "audio/aac",
-        ]) {
-          try {
-            if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) {
-              recorderOptions = { mimeType: m };
-              break;
-            }
-          } catch {}
-        }
-      }
-
-      try {
-        this.mediaRecorder = new MediaRecorder(this.mediaStream, recorderOptions);
-      } catch {
-        // Fallback without mime options
-        this.mediaRecorder = new MediaRecorder(this.mediaStream);
-      }
-
-      this.mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          this.chunks.push(e.data);
-          this.saveChunkToDB(e.data);
-        }
-      };
-
-      this.mediaRecorder.onerror = (e) => {
-        console.error("[MediaRecorder error]", e);
-      };
-
-      // Start capturing 1-second chunks
-      this.mediaRecorder.start(1000);
-
-      // 3. IMMEDIATELY transition to RECORDING status
-      this.status = "recording";
-      this.emit("statusChange", "recording");
-      this.startTimer();
-      this.emit("durationChange", 0);
-
-      // 4. Audio Context Volume Monitoring (isolated & non-blocking)
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          if (!this.audioContext || this.audioContext.state === "closed") {
-            this.audioContext = new AudioCtx();
-          }
-          if (this.audioContext.state === "suspended") {
-            void this.audioContext.resume();
-          }
-          const source = this.audioContext.createMediaStreamSource(this.mediaStream);
-          this.analyser = this.audioContext.createAnalyser();
-          this.analyser.fftSize = 64;
-          source.connect(this.analyser);
-          this.startVolumeMonitoring();
-        }
-      } catch {
-        // Volume visualizer is optional — don't break recording
-      }
-
-      // 5. Background services (all optional)
-      try { this.initSilentAudio(); this.silentAudio?.play().catch(() => {}); } catch {}
-      try { this.setupMediaSession(); } catch {}
-      try { void this.requestWakeLock(); } catch {}
-    } catch (err: any) {
-      if (this.startAborted) return;
-
-      this.cleanup();
-      this.status = "idle";
-      this.emit("statusChange", "idle");
-      const msg =
-        err.name === "NotAllowedError" || err.name === "PermissionDeniedError"
-          ? "Permissão do microfone negada. Clique no ícone de cadeado/escudo do Brave na barra de endereço e autorize o microfone."
-          : err.name === "NotFoundError" || err.name === "DevicesNotFoundError"
-          ? "Nenhum microfone encontrado. Conecte um microfone e tente novamente."
-          : err.name === "OverconstrainedError"
-          ? "Configuração de microfone incompatível com o dispositivo. Tentando modo padrão."
-          : err.message?.includes("timed out")
-          ? "Tempo esgotado aguardando autorização do microfone no navegador. Autorize o microfone e tente novamente."
-          : `Erro ao acessar microfone: ${err.message || err.name || "Falha desconhecida"}`;
-      this.emit("error", msg);
-      throw new Error(msg);
+  private async startWeb(id: number, deviceId?: string) {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error(typeof window !== "undefined" && window.isSecureContext === false
+        ? "O microfone exige um endereço HTTPS ou localhost. No celular, abra o site por HTTPS; HTTP pelo IP da rede não permite gravar."
+        : "Este navegador não disponibilizou o microfone. Confira a permissão do site e tente em um navegador atualizado.");
     }
+    if (typeof MediaRecorder === "undefined") throw new Error("Este navegador não suporta gravação de áudio. Use um navegador atualizado.");
+    // Ask during the click; a separate Permissions API query can stall before the actual prompt.
+    let stream: MediaStream;
+    try {
+      stream = await this.requestMicrophone(id, deviceId ? { audio: { deviceId: { ideal: deviceId } } } : { audio: true });
+    } catch (error: any) {
+      if (!deviceId || id !== this.generation || !["OverconstrainedError", "NotFoundError", "DevicesNotFoundError"].includes(error?.name)) throw error;
+      stream = await this.requestMicrophone(id, { audio: true });
+    }
+    if (id !== this.generation) { stream.getTracks().forEach(track => track.stop()); return; }
+    this.mediaStream = stream;
+    let options: MediaRecorderOptions = {};
+    for (const type of ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm", "audio/aac"]) {
+      try { if (MediaRecorder.isTypeSupported(type)) { options = { mimeType: type }; break; } } catch {}
+    }
+    let recorder: MediaRecorder;
+    try { recorder = new MediaRecorder(stream, options); } catch { recorder = new MediaRecorder(stream); }
+    this.mediaRecorder = recorder;
+    const extension = this.fileExtension(recorder.mimeType);
+    this.outputFilename = `gravacao_ao_vivo_${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
+    void this.backup.begin(this.recordingSessionId, recorder.mimeType, this.outputFilename).catch(() => { if (id === this.generation) this.warnBackup(); });
+    recorder.ondataavailable = event => {
+      if (id !== this.generation || !event.data?.size) return;
+      this.updateDuration(); this.chunks.push(event.data);
+      void this.backup.append(event.data, this.elapsedSeconds).catch(() => { if (id === this.generation) this.warnBackup(); });
+    };
+    recorder.onstop = () => this.finishWeb(id);
+    recorder.onerror = () => {
+      if (id !== this.generation) return;
+      this.captureError = "O navegador interrompeu o microfone. O áudio capturado foi preservado; salve a gravação antes de iniciar outra.";
+      void this.stop();
+    };
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener("mute", () => {
+        if (id !== this.generation || this.status !== "recording") return;
+        this.pause();
+        this.emit("error", "O navegador suspendeu o microfone. A gravação foi pausada para evitar trechos sem áudio. Volte para esta aba e toque em Retomar Gravação.");
+      });
+      track.addEventListener("ended", () => {
+        if (id !== this.generation || !["recording", "paused"].includes(this.status)) return;
+        this.captureError = "O microfone foi desconectado ou interrompido pelo sistema. Salve o áudio capturado e confira a conexão do microfone.";
+        void this.stop();
+      }, { once: true });
+    }
+    recorder.start(1000);
+    this.setStatus("recording"); this.startTimer(); this.startAnalyser(stream); this.setupMediaSession();
+    void this.requestWakeLock(id);
+    void this.startForegroundNative(id);
+  }
+
+  private requestMicrophone(id: number, constraints: MediaStreamConstraints): Promise<MediaStream> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error, stream?: MediaStream) => {
+        if (settled) { stream?.getTracks().forEach(track => track.stop()); return; }
+        settled = true; window.clearTimeout(timeout);
+        if (id === this.generation) this.cancelStart = null;
+        if (error) { stream?.getTracks().forEach(track => track.stop()); reject(error); } else resolve(stream!);
+      };
+      const timeout = window.setTimeout(() => finish(new Error("A autorização do microfone demorou demais. Permita o acesso no aviso do navegador e tente novamente. Você também pode cancelar e repetir a tentativa.")), MICROPHONE_TIMEOUT_MS);
+      this.cancelStart = () => finish(abortError());
+      try { navigator.mediaDevices.getUserMedia(constraints).then(stream => finish(id === this.generation ? undefined : abortError(), stream), error => finish(error)); }
+      catch (error) { finish(error as Error); }
+    });
   }
 
   public pause(): void {
-    if (this.status !== "recording" || !this.mediaRecorder) return;
+    if (this.status !== "recording") return;
     try {
-      this.mediaRecorder.pause();
-      if (this.audioContext && this.audioContext.state === "running") {
-        this.audioContext.suspend();
-      }
-      this.stopTimer();
-      if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
-        navigator.mediaSession.playbackState = "paused";
-      }
-      this.status = "paused";
-      this.emit("statusChange", "paused");
-    } catch {}
+      this.mediaRecorder?.pause(); this.stopTimer(); this.setStatus("paused"); this.stopVolumeMonitoring();
+      void this.backup.finish(this.elapsedSeconds).catch(() => this.warnBackup());
+      void this.audioContext?.suspend().catch(() => {});
+      this.releaseWakeLock(); this.setPlaybackState("paused");
+      void this.updateForegroundNative("Gravação pausada.");
+    } catch { this.emit("error", "Não foi possível pausar a gravação. Tente novamente ou finalize para salvar o áudio."); }
   }
 
   public resume(): void {
-    if (this.status !== "paused" || !this.mediaRecorder) return;
+    if (this.status !== "paused") return;
+    if (this.mediaStream?.getAudioTracks().some(track => track.muted)) {
+      this.emit("error", "O microfone ainda está suspenso pelo navegador. Mantenha esta aba aberta, confira a permissão e tente retomar novamente."); return;
+    }
     try {
-      this.mediaRecorder.resume();
-      if (this.audioContext && this.audioContext.state === "suspended") {
-        this.audioContext.resume();
-      }
-      this.startTimer();
-      if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
-        navigator.mediaSession.playbackState = "playing";
-      }
-      this.status = "recording";
-      this.emit("statusChange", "recording");
-    } catch {}
+      this.mediaRecorder?.resume(); this.setStatus("recording"); this.startTimer();
+      void this.audioContext?.resume().catch(() => {});
+      this.startVolumeMonitoring(); void this.requestWakeLock(this.generation); this.setPlaybackState("playing");
+      void this.updateForegroundNative("Sua gravação continua em segundo plano.");
+    } catch { this.emit("error", "Não foi possível retomar o microfone. Finalize para salvar o áudio capturado."); }
   }
 
-  public async stop(): Promise<File | null> {
-    if (this.status === "idle") return null;
+  public stop(): Promise<File | null> {
+    if (this.finalFile) return Promise.resolve(this.finalFile);
+    if (this.stopPromise) return this.stopPromise;
+    if (this.status === "idle") return Promise.resolve(null);
+    if (this.status === "starting") { this.cancel(); return Promise.resolve(null); }
+    const id = this.generation, recorder = this.mediaRecorder;
+    this.setStatus("finishing"); this.stopTimer(); this.stopVolumeMonitoring();
+    this.stopPromise = new Promise(resolve => { this.resolveStop = resolve; });
+    this.scheduleFinalization(id);
+    try { if (recorder && recorder.state !== "inactive") recorder.stop(); else if (!recorder) this.finishWeb(id); }
+    catch { this.finishWeb(id); }
+    return this.stopPromise;
+  }
 
-    this.status = "finishing";
-    this.emit("statusChange", "finishing");
-    this.stopTimer();
-    this.stopVolumeMonitoring();
+  private scheduleFinalization(id: number) {
+    if (this.finalizationTimer !== null) window.clearTimeout(this.finalizationTimer);
+    this.finalizationTimer = window.setTimeout(() => {
+      this.finalizationTimer = null;
+      // Mobile browsers can defer the final dataavailable event while the screen is locked.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      this.captureError ??= "O navegador demorou para finalizar o áudio. O trecho disponível foi preservado para você salvar.";
+      this.finishWeb(id);
+    }, FINALIZE_TIMEOUT_MS);
+  }
 
-    return new Promise<File | null>((resolve) => {
-      if (!this.mediaRecorder || this.mediaRecorder.state === "inactive") {
-        const file = this.compileAudioFile();
-        this.cleanup();
-        resolve(file);
-        return;
-      }
+  private finishWeb(id: number) {
+    if (id !== this.generation || this.finalFile) return;
+    const mime = this.mediaRecorder?.mimeType || this.chunks[0]?.type || "audio/webm";
+    const blob = new Blob(this.chunks, { type: mime });
+    this.finalFile = blob.size ? new File([blob], this.outputFilename, { type: mime }) : null;
+    this.chunks = []; this.releaseWebResources();
+    if (this.finalFile) void this.backup.finish(this.elapsedSeconds).catch(() => this.warnBackup());
+    else void this.backup.clear(this.recordingSessionId).catch(() => {});
+    this.setStatus(this.finalFile ? "ready" : "idle");
+    if (this.captureError || !this.finalFile) this.emit("error", this.captureError || "O microfone não produziu áudio. Confira a permissão e inicie uma nova gravação.");
+    this.resolveStop?.(this.finalFile); this.resolveStop = null;
+  }
 
-      this.mediaRecorder.onstop = () => {
-        const file = this.compileAudioFile();
-        this.cleanup();
-        resolve(file);
-      };
-
-      try {
-        this.mediaRecorder.stop();
-      } catch {
-        const file = this.compileAudioFile();
-        this.cleanup();
-        resolve(file);
-      }
-    });
+  /** Release a finished recording only after the resumable upload succeeds. */
+  public async acknowledge(): Promise<void> {
+    if (this.status !== "ready") return;
+    await this.backup.clear(this.recordingSessionId);
+    this.resetSession();
   }
 
   public cancel(): void {
-    this.startAborted = true;
-    this.cleanup();
-    this.clearDBChunks();
-    this.status = "idle";
-    this.elapsedSeconds = 0;
-    this.accumulatedSeconds = 0;
-    this.recordingStartTime = 0;
-    this.emit("statusChange", "idle");
-    this.emit("durationChange", 0);
+    this.backup.cancelRecovery();
+    void this.backup.clear(this.recordingSessionId).catch(() => {});
+    this.resetSession();
   }
 
-  private compileAudioFile(): File | null {
-    if (this.chunks.length === 0) return null;
-    const mimeType = this.mediaRecorder?.mimeType || "audio/webm";
-    const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "mp4" : "webm";
-    const blob = new Blob(this.chunks, { type: mimeType });
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(
-      now.getHours(),
-    )}-${pad(now.getMinutes())}`;
-    const filename = `gravacao_ao_vivo_${dateStr}.${ext}`;
-    return new File([blob], filename, { type: mimeType });
+  private resetSession() {
+    ++this.generation; this.cancelStart?.(); this.cancelStart = null;
+    this.resolveStop?.(null); this.resolveStop = null;
+    const recorder = this.mediaRecorder;
+    this.releaseWebResources();
+    try { if (recorder && recorder.state !== "inactive") recorder.stop(); } catch {}
+    this.startPromise = null; this.stopPromise = null; this.finalFile = null;
+    this.chunks = [];
+    this.accumulatedMs = 0; this.segmentStart = null; this.elapsedSeconds = 0;
+    this.emit("durationChange", 0); this.setStatus("idle");
+    this.recordingSessionId = "";
+  }
+
+  private fileExtension(mime: string) { return mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : mime.includes("aac") ? "aac" : "webm"; }
+
+  private flushAudioChunk() {
+    if (this.status !== "recording") return;
+    try { this.mediaRecorder?.requestData(); } catch {}
+  }
+
+  private warnBackup() {
+    if (this.backupWarningEmitted) return;
+    this.backupWarningEmitted = true;
+    this.emit("error", "Não foi possível atualizar a cópia local do áudio. A gravação continua; mantenha esta aba aberta e salve ao finalizar.");
+  }
+
+  private async restoreBackup() {
+    try {
+      const recovered = await this.backup.recover();
+      if (!recovered || this.status !== "idle") return;
+      this.finalFile = recovered.file; this.outputFilename = recovered.file.name;
+      this.recordingSessionId = recovered.id; this.elapsedSeconds = recovered.durationSeconds;
+      this.emit("durationChange", this.elapsedSeconds); this.setStatus("ready");
+      this.emit("error", "Recuperamos o áudio salvo neste navegador após uma interrupção. Confira e salve a gravação antes de iniciar outra.");
+    } catch (error) { console.warn("[recording] Não foi possível recuperar a cópia local:", error); }
+  }
+
+  private microphoneError(error: any): string {
+    if (["NotAllowedError", "PermissionDeniedError"].includes(error?.name)) return "Acesso ao microfone negado. Permita o microfone nas configurações deste site ou do aplicativo e tente novamente.";
+    if (["NotFoundError", "DevicesNotFoundError"].includes(error?.name)) return "Nenhum microfone encontrado. Conecte ou habilite um microfone e tente novamente.";
+    if (["NotReadableError", "TrackStartError"].includes(error?.name)) return "O microfone está ocupado ou indisponível. Feche outros aplicativos que usam áudio e tente novamente.";
+    if (error?.name === "OverconstrainedError") return "O microfone selecionado está indisponível. Selecione outro dispositivo e tente novamente.";
+    return error?.message || "Não foi possível iniciar a gravação. Confira a permissão do microfone e tente novamente.";
   }
 
   private startTimer() {
-    this.stopTimer();
-    this.recordingStartTime = Date.now();
-    this.timerInterval = window.setInterval(() => {
-      if (this.recordingStartTime > 0) {
-        const currentSegment = Math.floor((Date.now() - this.recordingStartTime) / 1000);
-        this.elapsedSeconds = this.accumulatedSeconds + currentSegment;
-        this.emit("durationChange", this.elapsedSeconds);
-      }
-    }, 500);
+    this.stopTimer(); this.segmentStart = performance.now();
+    this.timerInterval = window.setInterval(() => this.updateDuration(), 500);
+  }
+
+  private updateDuration() {
+    const next = Math.floor((this.accumulatedMs + (this.segmentStart === null ? 0 : performance.now() - this.segmentStart)) / 1000);
+    if (next !== this.elapsedSeconds) { this.elapsedSeconds = next; this.emit("durationChange", next); }
   }
 
   private stopTimer() {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
-    if (this.recordingStartTime > 0) {
-      this.accumulatedSeconds += Math.floor((Date.now() - this.recordingStartTime) / 1000);
-      this.elapsedSeconds = this.accumulatedSeconds;
-      this.recordingStartTime = 0;
-      this.emit("durationChange", this.elapsedSeconds);
-    }
+    if (this.timerInterval !== null) window.clearInterval(this.timerInterval);
+    this.timerInterval = null;
+    if (this.segmentStart !== null) { this.accumulatedMs += performance.now() - this.segmentStart; this.segmentStart = null; this.updateDuration(); }
+  }
+
+  private startAnalyser(stream: MediaStream) {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const context: AudioContext = new AudioCtx(); this.audioContext = context;
+      void context.resume().catch(() => {});
+      this.analyser = context.createAnalyser(); this.analyser.fftSize = 64;
+      context.createMediaStreamSource(stream).connect(this.analyser); this.startVolumeMonitoring();
+    } catch { /* Meter failures must not prevent microphone capture. */ }
   }
 
   private startVolumeMonitoring() {
     this.stopVolumeMonitoring();
     if (!this.analyser) return;
-
-    const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
-
-    const updateVolume = () => {
+    const values = new Uint8Array(this.analyser.frequencyBinCount);
+    const update = () => {
       if (this.status !== "recording" || !this.analyser) return;
-      this.analyser.getByteFrequencyData(dataArray);
-
-      let sum = 0;
-      for (let i = 0; i < dataArray.length; i++) {
-        sum += dataArray[i];
-      }
-      const avg = sum / dataArray.length;
-      const normalized = Math.min(100, Math.round((avg / 128) * 100));
-      this.emit("volumeChange", normalized);
-
-      this.animationFrameId = requestAnimationFrame(updateVolume);
+      this.analyser.getByteFrequencyData(values);
+      this.emit("volumeChange", Math.min(100, Math.round(values.reduce((sum, value) => sum + value, 0) / values.length / 128 * 100)));
+      this.animationFrameId = requestAnimationFrame(update);
     };
-
-    this.animationFrameId = requestAnimationFrame(updateVolume);
+    this.animationFrameId = requestAnimationFrame(update);
   }
 
   private stopVolumeMonitoring() {
-    if (this.animationFrameId) {
-      cancelAnimationFrame(this.animationFrameId);
-      this.animationFrameId = null;
-    }
-    this.emit("volumeChange", 0);
+    if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
+    this.animationFrameId = null; this.emit("volumeChange", 0);
   }
 
-  private cleanup() {
-    this.stopTimer();
-    this.stopVolumeMonitoring();
-    this.releaseWakeLock();
-
-    if (this.silentAudio) {
-      this.silentAudio.pause();
-      this.silentAudio = null;
+  private setupMediaSession() {
+    if (!navigator.mediaSession) return;
+    try { navigator.mediaSession.metadata = new MediaMetadata({ title: "Gravação ao vivo", artist: "HiAnoter" }); } catch {}
+    for (const [action, handler] of [["pause", () => this.pause()], ["play", () => this.resume()], ["stop", () => { void this.stop(); }]] as const) {
+      try { navigator.mediaSession.setActionHandler(action, handler); } catch {}
     }
+    this.setPlaybackState("playing");
+  }
 
-    if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach((t) => t.stop());
-      this.mediaStream = null;
-    }
+  private setPlaybackState(state: MediaSessionPlaybackState) {
+    try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state; } catch {}
+  }
 
-    if (this.audioContext && this.audioContext.state !== "closed") {
-      this.audioContext.close().catch(() => {});
-      this.audioContext = null;
-    }
+  private async requestWakeLock(id: number) {
+    if (!navigator.wakeLock || this.wakeLock || this.requestingWakeLock) return;
+    this.requestingWakeLock = true;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (id !== this.generation || this.status !== "recording") { await lock.release(); return; }
+      this.wakeLock = lock;
+      lock.addEventListener("release", () => { if (this.wakeLock === lock) this.wakeLock = null; }, { once: true });
+    } catch {} finally { this.requestingWakeLock = false; }
+  }
 
-    this.analyser = null;
-    this.mediaRecorder = null;
+  private releaseWakeLock() {
+    if (this.wakeLock) { void this.wakeLock.release().catch(() => {}); this.wakeLock = null; }
+  }
 
-    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
-      navigator.mediaSession.playbackState = "none";
-    }
+  // Keep the existing optional shell integration; browser recording does not depend on it.
+  private async startForegroundNative(id: number) {
+    if (!isNativeApp() || this.foregroundStarted) return;
+    try {
+      const permission = await ForegroundService.checkPermissions();
+      if (permission.display !== "granted") await ForegroundService.requestPermissions();
+      if (id !== this.generation || this.status !== "recording") return;
+      await ForegroundService.createNotificationChannel({ id: "hianoter_recording", name: "Gravação em andamento", description: "Mantém a gravação ativa mesmo com a tela apagada.", importance: Importance.Low });
+      if (id !== this.generation || this.status !== "recording") return;
+      await ForegroundService.startForegroundService({ id: 4737, title: "HiAnoter — gravando", body: "Sua gravação continua em segundo plano.", smallIcon: "ic_stat_hianoter", serviceType: ServiceType.Microphone, notificationChannelId: "hianoter_recording" });
+      this.foregroundStarted = true;
+      if (id !== this.generation) await this.stopForegroundNative();
+    } catch {}
+  }
 
-    this.status = "idle";
-    this.emit("statusChange", "idle");
+  private async updateForegroundNative(body: string) {
+    if (!isNativeApp() || !this.foregroundStarted) return;
+    try { await ForegroundService.updateForegroundService({ id: 4737, title: "HiAnoter — gravando", body, smallIcon: "ic_stat_hianoter", serviceType: ServiceType.Microphone, notificationChannelId: "hianoter_recording" }); } catch {}
+  }
+
+  private async stopForegroundNative() {
+    if (!this.foregroundStarted) return;
+    this.foregroundStarted = false;
+    try { await ForegroundService.stopForegroundService(); } catch {}
+  }
+
+  private releaseWebResources() {
+    void this.stopForegroundNative();
+    if (this.finalizationTimer !== null) window.clearTimeout(this.finalizationTimer);
+    this.finalizationTimer = null; this.stopTimer(); this.stopVolumeMonitoring(); this.releaseWakeLock();
+    if (this.mediaRecorder) { this.mediaRecorder.ondataavailable = null; this.mediaRecorder.onstop = null; this.mediaRecorder.onerror = null; }
+    this.mediaStream?.getTracks().forEach(track => track.stop()); this.mediaStream = null; this.mediaRecorder = null;
+    void this.audioContext?.close().catch(() => {}); this.audioContext = null; this.analyser = null;
+    this.setPlaybackState("none");
+    for (const action of ["play", "pause", "stop"] as const) { try { navigator.mediaSession?.setActionHandler(action, null); } catch {} }
   }
 }
 

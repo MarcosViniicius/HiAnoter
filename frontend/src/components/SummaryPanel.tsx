@@ -17,6 +17,9 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useExportNotion, useSummarizeRecording } from "@/hooks/queries";
+import { api } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
+import { CancelSummaryButton, ElapsedClock, IndeterminateBar } from "./SummarizingIndicator";
 import { SUMMARY_STYLES } from "./SummaryStyleSelector";
 import { ReconfigureSummaryModal } from "./ReconfigureSummaryModal";
 import { RecordingChatDrawer } from "./RecordingChatDrawer";
@@ -40,9 +43,15 @@ export const SummaryPanel = memo(function SummaryPanel({
   const [reconfigureOpen, setReconfigureOpen] = useState(Boolean(initialTranscriptionId && !recording.summary_markdown));
   const [chatOpen, setChatOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
 
   const summarizeMutation = useSummarizeRecording();
+
+  // Reabre o modal se uma nova transcrição chegar sem resumo (evita modal preso/fechado).
+  useEffect(() => {
+    if (initialTranscriptionId && !recording.summary_markdown) setReconfigureOpen(true);
+  }, [initialTranscriptionId, recording.summary_markdown]);
 
   const activeSv = (recording.summary_versions ?? []).find(
     (sv) => sv.id === recording.active_summary_id,
@@ -127,10 +136,11 @@ export const SummaryPanel = memo(function SummaryPanel({
   const handleCopySummary = async () => {
     if (!markdown) return;
     try {
-      await navigator.clipboard.writeText(markdown);
+      setCopyError("");
+      await copyText(markdown);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    } catch { setCopyError("Não foi possível copiar. Tente baixar o resumo em Markdown."); }
   };
 
   const handleDownloadMarkdown = () => {
@@ -160,13 +170,14 @@ export const SummaryPanel = memo(function SummaryPanel({
 
   const readTimeMin = Math.max(1, Math.ceil(wordCount / 200));
 
-  if (summarizeMutation.isPending) {
-    return <SummaryGeneratingLoader style={recording.summary_style} />;
-  }
-
   const isSummarizing = (recording.status || "").toUpperCase() === "SUMMARIZING" || summarizeMutation.isPending;
 
+  // Regeneração em andamento: mantém o resumo atual visível + banner (não apaga a tela).
+
   if (!markdown) {
+    if (isSummarizing) {
+      return <SummaryGeneratingLoader style={recording.summary_style} recordingId={recording.id} />;
+    }
     return (
       <>
         <SummaryMissing
@@ -187,6 +198,7 @@ export const SummaryPanel = memo(function SummaryPanel({
 
   return (
     <div className="space-y-4">
+      {copyError && <p role="alert" className="text-sm text-danger-fg">{copyError}</p>}
       {/* Banner de geração em segundo plano se já existir um resumo anterior */}
       {isSummarizing && (
         <div className="rounded-2xl border border-accent/40 bg-accent-soft/40 p-4 flex items-center gap-3.5 shadow-soft animate-pulse">
@@ -200,7 +212,11 @@ export const SummaryPanel = memo(function SummaryPanel({
             <p className="text-[11px] text-ink-soft">
               Você pode continuar lendo o resumo atual. Assim que o processamento for concluído, os dados atualizarão automaticamente em tempo real.
             </p>
+            <div className="mt-1.5 flex items-center gap-3 text-[11px] text-ink-faint">
+              <ElapsedClock />
+            </div>
           </div>
+          <CancelSummaryButton recordingId={recording.id} />
         </div>
       )}
 
@@ -298,10 +314,10 @@ export const SummaryPanel = memo(function SummaryPanel({
               size="sm"
               onClick={() => setChatOpen(true)}
               className="text-xs shadow-soft font-semibold min-h-[38px] sm:min-h-[36px] flex-1 sm:flex-initial justify-center"
-              title="Abrir chat interativo com IA sobre esta aula"
+              title="Abrir Assistente para tirar dúvidas sobre esta aula"
             >
               <MessageSquareHeart className="h-4 w-4 mr-1.5" />
-              Tirar Dúvidas com IA
+              Assistente
             </Button>
             <Button
               variant="surface"
@@ -312,7 +328,7 @@ export const SummaryPanel = memo(function SummaryPanel({
               {copied ? (
                 <>
                   <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-                  <span className="text-emerald-600 font-semibold">Copiado!</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copiado!</span>
                 </>
               ) : (
                 "Copiar"
@@ -414,11 +430,15 @@ export const SummaryPanel = memo(function SummaryPanel({
 
 function CodeBlock({ language, code }: { language?: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    setCopyError("");
+    try {
+      await copyText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { setCopyError("Não foi possível copiar este trecho."); }
   };
 
   return (
@@ -438,6 +458,7 @@ function CodeBlock({ language, code }: { language?: string; code: string }) {
       <pre className="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-ink">
         <code>{code}</code>
       </pre>
+      {copyError && <p role="alert" className="px-4 pb-3 text-xs text-danger-fg">{copyError}</p>}
     </div>
   );
 }
@@ -493,7 +514,7 @@ function SummaryMissing({
         )}
       </div>
 
-      <div className="flex justify-center">
+      <div className="flex flex-col sm:flex-row justify-center gap-2">
         <Button
           variant="primary"
           size="lg"
@@ -504,6 +525,16 @@ function SummaryMissing({
           <Wand2 className="h-4 w-4 mr-2" />
           Configurar e Gerar Resumo
         </Button>
+        {msg && (
+          <Button
+            variant="surface"
+            size="lg"
+            onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
+            className="font-semibold"
+          >
+            Abrir Configurações
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -580,7 +611,7 @@ function ExportPanel({
 
         {/* Baixar Legendas SRT */}
         <a
-          href={`/api/recordings/${recording.id}/export/srt`}
+          href={api.exportSrtUrl(recording.id)}
           download={`${recording.title || "transcricao"}.srt`}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
@@ -593,7 +624,7 @@ function ExportPanel({
 
         {/* Baixar Legendas VTT */}
         <a
-          href={`/api/recordings/${recording.id}/export/vtt`}
+          href={api.exportVttUrl(recording.id)}
           download={`${recording.title || "transcricao"}.vtt`}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
@@ -601,6 +632,45 @@ function ExportPanel({
           <div className="min-w-0 flex-1">
             <p className="font-bold">Legendas .VTT</p>
             <p className="text-[10px] text-ink-faint">Padrão WebVTT para navegadores</p>
+          </div>
+        </a>
+
+        {/* Pacote completo (resumo + tarefas + transcrição) */}
+        <a
+          href={api.exportMarkdownUrl(recording.id)}
+          download
+          className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
+        >
+          <Download className="h-4 w-4 text-violet-500 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">Pacote .MD</p>
+            <p className="text-[10px] text-ink-faint">Resumo + tarefas + transcrição</p>
+          </div>
+        </a>
+
+        {/* Obsidian */}
+        <a
+          href={api.exportMarkdownUrl(recording.id, true)}
+          download
+          className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
+        >
+          <Download className="h-4 w-4 text-indigo-500 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">Obsidian .MD</p>
+            <p className="text-[10px] text-ink-faint">Com front-matter e tags</p>
+          </div>
+        </a>
+
+        {/* Anki */}
+        <a
+          href={api.exportAnkiUrl(recording.id)}
+          download
+          className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
+        >
+          <Download className="h-4 w-4 text-amber-500 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">Flashcards Anki</p>
+            <p className="text-[10px] text-ink-faint">Conceitos e tarefas (.txt)</p>
           </div>
         </a>
       </div>
@@ -631,7 +701,7 @@ function ExportPanel({
   );
 }
 
-function SummaryGeneratingLoader({ style }: { style?: string }) {
+function SummaryGeneratingLoader({ style, recordingId }: { style?: string; recordingId?: string }) {
   const [stepIndex, setStepIndex] = useState(0);
   const steps = [
     "Conectando ao modelo de inteligência artificial…",
@@ -673,16 +743,18 @@ function SummaryGeneratingLoader({ style }: { style?: string }) {
         </p>
       </div>
 
-      {/* Animated progress track */}
-      <div className="w-full max-w-sm overflow-hidden rounded-full bg-accent/20 h-2">
-        <div
-          className="h-full bg-accent transition-all duration-700 ease-out"
-          style={{ width: `${Math.min(95, (stepIndex + 1) * 20)}%` }}
-        />
+      {/* Indeterminado (honesto) + tempo decorrido + cancelar */}
+      <div className="w-full max-w-sm">
+        <IndeterminateBar />
+      </div>
+
+      <div className="flex items-center gap-3 text-[11px] text-ink-faint">
+        <ElapsedClock />
+        <CancelSummaryButton recordingId={recordingId ?? ""} />
       </div>
 
       <p className="text-[11px] text-ink-faint">
-        O modelo LLM está sintetizando a transcrição. Isso geralmente leva de 5 a 20 segundos.
+        O modelo de IA está sintetizando a transcrição e os anexos.
       </p>
     </div>
   );

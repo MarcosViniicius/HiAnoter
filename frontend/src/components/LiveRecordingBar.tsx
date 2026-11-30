@@ -7,20 +7,23 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useLiveRecording } from "@/context/LiveRecordingContext";
+import { useLiveRecording, useLiveVolume } from "@/context/LiveRecordingContext";
+import { useConfirm } from "./ui/confirm-dialog";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
+  const confirm = useConfirm();
+  const volumeLevel = useLiveVolume();
   const {
     status,
     durationSeconds,
-    volumeLevel,
     attachedDocuments,
     sessionNotes,
     isStudioOpen,
     pauseRecording,
     resumeRecording,
+    stopAndFinalize,
     cancelRecording,
     addLiveNote,
     openStudio,
@@ -33,6 +36,9 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
   if (status === "idle" || isStudioOpen) return null;
 
   const isRecording = status === "recording";
+  const isPaused = status === "paused";
+  const isReady = status === "ready";
+  const isBusy = status === "starting" || status === "finishing";
 
   const handleQuickNoteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,9 +51,9 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
   return (
     <aside
       aria-label="Controles de gravação contínua"
-      className="fixed bottom-3 sm:bottom-5 left-1/2 z-50 -translate-x-1/2 w-[95%] sm:w-[92%] max-w-2xl animate-fade-up"
+      className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-5 left-1/2 z-50 -translate-x-1/2 w-[95%] sm:w-[92%] max-w-2xl"
     >
-      <div className="relative overflow-hidden rounded-2xl border border-line bg-paper/95 p-2.5 sm:p-3.5 shadow-2xl backdrop-blur-md">
+      <div className="relative overflow-hidden rounded-2xl border border-line bg-paper/95 p-2.5 sm:p-3.5 shadow-2xl backdrop-blur-md animate-fade-up">
         {/* Top glow indicator */}
         <div
           className={cn(
@@ -56,13 +62,13 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
           )}
         />
 
-        <div className="flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 sm:gap-3">
           {/* Status & Timer */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={openStudio}
-              className="flex items-center gap-2 rounded-xl bg-surface2 px-2 sm:px-2.5 py-1.5 transition-colors hover:bg-surface2/80 touch-tap"
+              className="flex min-h-11 sm:min-h-0 items-center gap-2 rounded-xl bg-surface2 px-2 sm:px-2.5 py-1.5 transition-colors hover:bg-surface2/80 touch-tap"
               title="Abrir Estúdio de Gravação"
             >
               <span className="relative flex h-2.5 w-2.5 sm:h-3 sm:w-3">
@@ -79,6 +85,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               <span className="font-mono text-xs sm:text-sm font-semibold tabular-nums text-ink">
                 {formatDuration(durationSeconds)}
               </span>
+              <span className="sm:hidden text-xs text-ink-soft">{isRecording ? "Gravando" : isPaused ? "Pausada" : isReady ? "Áudio gravado" : "Aguarde…"}</span>
             </button>
 
             {/* Live Audio Visualizer Bars */}
@@ -116,7 +123,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
           </div>
 
           {/* Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center justify-between sm:justify-end gap-1 sm:gap-2 shrink-0 [&>button]:min-h-11 [&>button]:min-w-11 sm:[&>button]:min-h-0 sm:[&>button]:min-w-0">
             {/* Quick Note Button */}
             <button
               type="button"
@@ -139,7 +146,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
                 <Pause className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Pausar</span>
               </button>
-            ) : (
+            ) : isPaused ? (
               <button
                 type="button"
                 onClick={resumeRecording}
@@ -149,20 +156,23 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
                 <Play className="h-3.5 w-3.5 fill-current" />
                 <span className="hidden sm:inline">Retomar</span>
               </button>
-            )}
+            ) : null}
 
             {/* Finalize Button */}
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => {
-                if (onFinalize) onFinalize();
-                else openStudio();
+                void (async () => {
+                  if (isRecording || isPaused) await stopAndFinalize();
+                  if (onFinalize) onFinalize(); else openStudio();
+                })();
               }}
               className="flex items-center gap-1 sm:gap-1.5 rounded-lg bg-red-600 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white shadow-md transition-all hover:bg-red-700 touch-tap"
               title="Finalizar e compilar gravação"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              <span>Finalizar</span>
+              <span>{isReady ? "Salvar áudio" : isBusy ? "Aguarde…" : "Finalizar"}</span>
             </button>
 
             {/* Expand studio */}
@@ -179,12 +189,20 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
             <button
               type="button"
               onClick={() => {
-                if (confirm("Deseja realmente cancelar e descartar a gravação atual?")) {
-                  cancelRecording();
-                }
+                void (async () => {
+                  const ok = await confirm({
+                    title: "Descartar a gravação atual?",
+                    description: "O áudio gravado será perdido e não pode ser recuperado.",
+                    tone: "danger",
+                    confirmLabel: "Descartar",
+                    requireText: "DESCARTAR",
+                  });
+                  if (ok) cancelRecording();
+                })();
               }}
               className="rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-danger-bg hover:text-danger-fg touch-tap"
               title="Descartar gravação"
+              aria-label="Descartar gravação"
             >
               <Trash2 className="h-4 w-4" />
             </button>

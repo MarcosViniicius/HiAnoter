@@ -1,6 +1,7 @@
-from typing import Any
+import asyncio
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from .. import config as config_mod
@@ -54,6 +55,7 @@ async def list_settings() -> SettingsListResponse:
         "openrouter": config_mod.is_real_secret(current.openrouter_api_key) or config_mod.is_real_secret(current.llm_api_key),
         "openai": config_mod.is_real_secret(current.openai_api_key),
         "gemini": config_mod.is_real_secret(current.gemini_api_key),
+        "groq": config_mod.is_real_secret(current.groq_api_key),
         "notion": config_mod.is_real_secret(current.notion_api_key),
         "custom": True,
     }
@@ -78,7 +80,7 @@ async def list_settings() -> SettingsListResponse:
 @router.patch("/api/settings", response_model=SettingsUpdateResponse)
 async def update_settings(body: SettingsUpdateRequest) -> SettingsUpdateResponse:
     try:
-        result = _update(body.values)
+        result = await asyncio.to_thread(_update, body.values)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
@@ -88,7 +90,19 @@ async def update_settings(body: SettingsUpdateRequest) -> SettingsUpdateResponse
 
 @router.post("/api/settings/reset", response_model=SettingsUpdateResponse)
 async def reset_settings() -> SettingsUpdateResponse:
-    return SettingsUpdateResponse(**_reset())
+    return SettingsUpdateResponse(**(await asyncio.to_thread(_reset)))
+
+
+@router.post("/api/settings/test")
+async def test_settings(body: SettingsUpdateRequest | None = None) -> dict:
+    """Diagnóstico: valida ffmpeg, transcrição e a IA de resumo/chat."""
+    from ..services.diagnostics import run_diagnostics
+
+    try:
+        snapshot = await asyncio.to_thread(config_mod.preview_settings, body.values) if body else await asyncio.to_thread(config_mod.get_settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await run_diagnostics(snapshot)
 
 
 # ---------------------------------------------------------------- modelos
@@ -113,12 +127,17 @@ async def list_models(
     api_key: str | None = None,
     base_url: str | None = None,
     force: bool = False,
+    purpose: Literal["text", "transcription"] = "text",
+    x_llm_api_key: str | None = Header(default=None, alias="X-LLM-Api-Key"),
+    x_llm_base_url: str | None = Header(default=None, alias="X-LLM-Base-Url"),
 ) -> ModelsResponse:
+    # Prefere headers (não vazam em logs de URL) com fallback p/ query por compatibilidade.
     result = await fetch_models(
         provider=provider,
-        api_key=api_key,
-        base_url=base_url,
+        api_key=x_llm_api_key or api_key,
+        base_url=x_llm_base_url or base_url,
         force=force,
+        purpose=purpose,
     )
     return ModelsResponse(
         models=[ModelInfo(**m) for m in result["models"]],

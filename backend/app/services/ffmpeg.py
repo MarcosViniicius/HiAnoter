@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -14,54 +15,98 @@ class FfmpegError(RuntimeError):
     pass
 
 
+def _android() -> bool:
+    """True no app Android (sem ffmpeg externo: usa MediaCodec via ponte nativa)."""
+    return bool(os.getenv("HIANOTER_ANDROID"))
+
+
+def _android_native():
+    from . import android_native
+
+    return android_native
+
+
 def ffmpeg_available() -> bool:
+    if _android():
+        # No Android o processamento de áudio usa a ponte nativa (MediaCodec).
+        try:
+            return _android_native().available()
+        except Exception:  # noqa: BLE001
+            return False
     return shutil.which("ffmpeg") is not None
 
 
-async def normalize_to_wav(src: Path, dst: Path, timeout: int = 600) -> Path:
-    """Convert `src` to 16kHz mono PCM WAV at `dst`. Raises FfmpegError on failure."""
+# Formatos de armazenamento do áudio normalizado (16 kHz mono).
+# - wav  : PCM sem compressão (maior, compatibilidade total)
+# - flac : lossless (~40-50% menor, sem perda de dados)
+# - opus : lossy para voz (~10x menor; transcrição praticamente idêntica)
+AUDIO_FORMATS: dict[str, dict] = {
+    "wav": {"ext": ".wav", "args": ["-c:a", "pcm_s16le"]},
+    "flac": {"ext": ".flac", "args": ["-c:a", "flac", "-compression_level", "5"]},
+    "opus": {
+        "ext": ".ogg",
+        "args": ["-c:a", "libopus", "-b:a", "32k", "-application", "voip"],
+    },
+}
+
+
+def audio_extension(fmt: str) -> str:
+    return AUDIO_FORMATS.get((fmt or "wav").lower(), AUDIO_FORMATS["wav"])["ext"]
+
+
+async def transcode_audio(src: Path, dst: Path, fmt: str = "flac", timeout: int = 600) -> Path:
+    """Converte `src` para 16kHz mono no formato pedido. Cai para WAV se o codec falhar."""
+    if _android():
+        # Android: decodifica via MediaCodec e grava WAV 16 kHz mono (PCM).
+        bridge = _android_native()
+        wav_dst = dst.with_suffix(".wav")
+        await bridge.decode_to_wav(src, wav_dst)
+        return wav_dst
+    fmt = (fmt or "wav").lower()
+    if fmt not in AUDIO_FORMATS:
+        fmt = "wav"
     if not ffmpeg_available():
         raise FfmpegError(
             "ffmpeg nao encontrado no PATH. Instale-o (choco install ffmpeg / brew install ffmpeg / apt install ffmpeg) e tente novamente."
         )
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        str(src),
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-        str(dst),
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
+        *AUDIO_FORMATS[fmt]["args"], str(dst),
     ]
-    logger.info("[ffmpeg] normalizando %s -> %s", src.name, dst.name)
+    logger.info("[ffmpeg] transcodificando %s -> %s (%s)", src.name, dst.name, fmt)
     proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         raise FfmpegError("ffmpeg excedeu o tempo limite ao normalizar o audio.") from None
-    if proc.returncode != 0:
+    if proc.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
         err = stderr.decode("utf-8", errors="replace").strip()[-500:]
+        if fmt != "wav":
+            # codec indisponível (ex.: libopus ausente) → tenta WAV
+            logger.warning("[ffmpeg] falha em %s (%s); caindo para WAV", fmt, err)
+            return await transcode_audio(src, dst.with_suffix(".wav"), "wav", timeout=timeout)
         raise FfmpegError(f"Falha ao normalizar o audio com ffmpeg: {err}")
-    if not dst.exists() or dst.stat().st_size == 0:
-        raise FfmpegError("ffmpeg concluiu mas nao produziu o arquivo WAV esperado.")
     return dst
 
 
+async def normalize_to_wav(src: Path, dst: Path, timeout: int = 600) -> Path:
+    """Compat: converte `src` para WAV 16kHz mono PCM em `dst`."""
+    return await transcode_audio(src, dst, "wav", timeout=timeout)
+
+
 async def compress_for_api(src: Path, dst: Path, bitrate: str = "32k", timeout: int = 600) -> Path:
-    """Compacta áudio em MP3 mono 16kHz otimizado para voz para envio a APIs remotas (limite 25MB)."""
+    """Compacta áudio mono 16kHz otimizado para voz para envio a APIs remotas (limite 25MB)."""
+    if _android():
+        # Android: MediaCodec/AAC (M4A) — formato aceito pelas APIs de transcrição.
+        kbps = int("".join(ch for ch in bitrate if ch.isdigit()) or "32")
+        bridge = _android_native()
+        m4a_dst = dst.with_suffix(".m4a")
+        return await bridge.compress_for_api(src, m4a_dst, bitrate_kbps=kbps)
     if not ffmpeg_available():
         raise FfmpegError("ffmpeg nao encontrado no PATH.")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +146,13 @@ async def compress_for_api(src: Path, dst: Path, bitrate: str = "32k", timeout: 
 
 
 async def get_audio_duration(src: Path) -> float:
-    """Retorna a duração exata do áudio em segundos via wave ou ffprobe."""
+    """Retorna a duração exata do áudio em segundos via wave, ponte Android ou ffprobe."""
+    if _android():
+        try:
+            return await _android_native().audio_duration(src)
+        except Exception:  # noqa: BLE001
+            return 0.0
+
     try:
         import wave
         with wave.open(str(src), "rb") as wf:
@@ -145,7 +196,14 @@ async def extract_audio_chunk(
     bitrate: str = "32k",
     timeout: int = 300,
 ) -> Path:
-    """Extrai e compacta um trecho específico de áudio em MP3 mono 16kHz (ex: 10 minutos ~ 2.4MB)."""
+    """Extrai e compacta um trecho específico de áudio mono 16kHz (ex: 10 minutos ~ 2.4MB)."""
+    if _android():
+        kbps = int("".join(ch for ch in bitrate if ch.isdigit()) or "32")
+        bridge = _android_native()
+        m4a_dst = dst.with_suffix(".m4a")
+        return await bridge.compress_for_api(
+            src, m4a_dst, start_sec=start_sec, duration_sec=duration_sec, bitrate_kbps=kbps
+        )
     if not ffmpeg_available():
         raise FfmpegError("ffmpeg nao encontrado no PATH.")
     dst.parent.mkdir(parents=True, exist_ok=True)
