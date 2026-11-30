@@ -162,7 +162,7 @@ essas duas partes automaticamente.
 
 - 📖 **Como compilar e rodar:** [`docs/ANDROID.md`](docs/ANDROID.md)
 - 🚀 **Como publicar na Play Store:** [`docs/PLAYSTORE.md`](docs/PLAYSTORE.md)
-- 🔐 **Política de privacidade:** [`docs/privacy-policy.md`](docs/privacy-policy.md)
+- 🔐 **Política de privacidade:** [página pública](https://marcosviniicius.github.io/HiAnoter/privacy-policy.html)
 
 ```powershell
 # Windows: build do APK de debug (e instala no aparelho conectado)

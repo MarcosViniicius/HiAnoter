@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Política de Privacidade do HiAnoter</title>
+  <style>
+    body { margin: 0; font: 1rem/1.65 system-ui, sans-serif; background: #f5f2ed; color: #24201a; }
+    main { max-width: 67ch; margin: auto; padding: 2rem 1.25rem 3rem; }
+    h1, h2 { line-height: 1.25; }
+    h1 { font-size: 1.75rem; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; }
+    a { color: #035f53; overflow-wrap: anywhere; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #181612; color: #f5f2ed; }
+      a { color: #8bd5c7; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Política de Privacidade do HiAnoter</h1>
+    <p>Atualizada em <time datetime="2026-11-30">30 de novembro de 2026</time>.</p>
+    <p>Esta política descreve como o HiAnoter trata dados no aplicativo Android. Para dúvidas ou pedidos sobre privacidade, escreva para <a href="mailto:marcosvinicius.lucena27@gmail.com">marcosvinicius.lucena27@gmail.com</a>.</p>
+
+    <h2>Dados utilizados</h2>
+    <p>O HiAnoter usa os áudios e vídeos que você grava ou importa, as fotos e os documentos que você anexa, as anotações e as mensagens que você escreve. A biblioteca também guarda resultados como transcrições, resumos e conversas. Chaves de API e endereços de integração são usados para conectar aos serviços que você configura.</p>
+    <p>No modo embarcado, a biblioteca usa o armazenamento do aplicativo no Android. Se você trocar para um servidor HiAnoter próprio, ele recebe os arquivos e guarda os resultados desse modo. O HiAnoter pode ser usado sem criar uma conta com o desenvolvedor. O app não usa publicidade nem ferramentas de análise de uso.</p>
+
+    <h2>Envio a serviços externos</h2>
+    <ul>
+      <li>Na transcrição na nuvem, o provedor selecionado recebe o áudio e os parâmetros necessários para transcrevê-lo.</li>
+      <li>Nos resumos, mapas e chats, a API de IA configurada pode receber transcrições, mensagens, anotações, texto extraído e imagens de anexos. Se o resumo automático estiver habilitado, esse envio pode ocorrer ao concluir a transcrição.</li>
+      <li>Ao usar integrações opcionais, o Notion recebe o conteúdo que você exporta, o webhook configurado recebe informações do evento e o destino de compartilhamento recebe os arquivos ou textos que você seleciona. Ao importar um link, seu conteúdo é consultado na origem.</li>
+      <li>Para baixar modelos usados na transcrição local, o app se conecta ao repositório do modelo. A gravação usada na transcrição local não é enviada para esse download.</li>
+    </ul>
+    <p>Os provedores externos tratam os dados conforme seus próprios termos. As APIs oficiais usam HTTPS. Ao configurar endereços próprios, use HTTPS para proteger o tráfego. Um endereço HTTP pode transmitir informações sem criptografia fora do aparelho.</p>
+
+    <h2>Permissões</h2>
+    <p>O microfone é usado quando você inicia uma gravação. O Android usa um serviço de primeiro plano com notificação durante a gravação em segundo plano. A câmera é usada quando você escolhe fotografar um material. A conexão à internet permite baixar modelos e usar servidores e integrações configurados.</p>
+
+    <h2>Retenção e exclusão</h2>
+    <p>As gravações e materiais são mantidos na biblioteca até serem apagados. Use as opções de exclusão do app para apagar itens da biblioteca atual. Chaves podem ser removidas nas configurações. Limpar os dados do HiAnoter no Android apaga o armazenamento do aplicativo naquele aparelho.</p>
+    <p>Arquivos exportados, cópias de segurança e cópias já enviadas a um servidor ou provedor externo são gerenciados nos respectivos destinos. A exclusão dentro do HiAnoter não remove essas cópias. Para pedir a exclusão de uma mensagem que você enviou ao suporte, entre em contato pelo e-mail desta política.</p>
+  </main>
+</body>
+</html>

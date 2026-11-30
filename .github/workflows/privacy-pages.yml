@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - frontend/public/privacy.html
+      - docs/privacy-policy.html
       - .github/workflows/privacy-pages.yml
   workflow_dispatch:
 
@@ -34,7 +35,10 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Preparar a página estática
-        run: install -D -m 0644 frontend/public/privacy.html _site/index.html
+        run: |
+          cmp frontend/public/privacy.html docs/privacy-policy.html
+          install -D -m 0644 docs/privacy-policy.html _site/privacy-policy.html
+          cp _site/privacy-policy.html _site/index.html
 
       - name: Enviar página para publicação
         uses: actions/upload-pages-artifact@v4
