@@ -96,6 +96,7 @@ async def run_summary_job(
     segments_snapshot: list[dict] | None,
     additional_instructions: str | None,
     is_materials_only: bool,
+    llm_provider: str | None = None,
 ) -> None:
     """Executa o LLM e persiste a SummaryVersion. Erros degradam para COMPLETED."""
     async with async_session() as db:
@@ -113,6 +114,7 @@ async def run_summary_job(
                     style=style,
                     title=rec.title,
                     additional_instructions=additional_instructions,
+                    llm_provider=llm_provider,
                 )
             else:
                 result = await summarize_transcript(
@@ -121,8 +123,9 @@ async def run_summary_job(
                     style=style,
                     context_docs=docs_snapshot,
                     additional_instructions=additional_instructions,
+                    llm_provider=llm_provider,
                 )
-            effective_model = str(get_settings().get_effective_llm_config()["model"])
+            effective_model = str(get_settings().get_effective_llm_config(llm_provider)["model"])
             sv_id = new_id()
             db.add(
                 SummaryVersion(
@@ -171,7 +174,9 @@ async def run_summary_job(
             })
 
 
-async def gather_and_run_summary(recording_id: str, *, style: str | None = None) -> None:
+async def gather_and_run_summary(
+    recording_id: str, *, style: str | None = None, llm_provider: str | None = None,
+) -> None:
     """Coleta transcrição+documentos e roda o resumo (usado pelo auto-resumo do pipeline)."""
     async with async_session() as db:
         rec = await db.get(Recording, recording_id)
@@ -230,6 +235,7 @@ async def gather_and_run_summary(recording_id: str, *, style: str | None = None)
         segments_snapshot=segments,
         additional_instructions=None,
         is_materials_only=is_materials_only,
+        llm_provider=llm_provider,
     )
     await task
 
@@ -240,11 +246,12 @@ async def run_mindmap_job(
     source_text: str,
     docs_context: list[dict],
     title: str,
+    llm_provider: str | None = None,
 ) -> None:
     """Gera o mapa mental dedicado e persiste em background."""
     async with async_session() as db:
         try:
-            res = await generate_standalone_mindmap(source_text, context_docs=docs_context)
+            res = await generate_standalone_mindmap(source_text, context_docs=docs_context, llm_provider=llm_provider)
             rec = await db.get(Recording, recording_id)
             if rec is None:
                 return

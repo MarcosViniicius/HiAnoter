@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useState } from "react";
 import {
   Maximize2,
@@ -13,6 +14,7 @@ import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
+  useUiLanguage();
   const confirm = useConfirm();
   const volumeLevel = useLiveVolume();
   const {
@@ -50,10 +52,10 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
 
   return (
     <aside
-      aria-label="Controles de gravação contínua"
+      aria-label={tr("Controles de gravação contínua")}
       className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-5 left-1/2 z-50 -translate-x-1/2 w-[95%] sm:w-[92%] max-w-2xl"
     >
-      <div className="relative overflow-hidden rounded-2xl border border-line bg-paper/95 p-2.5 sm:p-3.5 shadow-2xl backdrop-blur-md animate-fade-up">
+      <div className="liquid-sheet relative overflow-hidden rounded-2xl border border-line bg-paper/95 p-2.5 sm:p-3.5">
         {/* Top glow indicator */}
         <div
           className={cn(
@@ -69,7 +71,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               type="button"
               onClick={openStudio}
               className="flex min-h-11 sm:min-h-0 items-center gap-2 rounded-xl bg-surface2 px-2 sm:px-2.5 py-1.5 transition-colors hover:bg-surface2/80 touch-tap"
-              title="Abrir Estúdio de Gravação"
+              title={tr("Abrir Estúdio de Gravação")}
             >
               <span className="relative flex h-2.5 w-2.5 sm:h-3 sm:w-3">
                 {isRecording && (
@@ -85,7 +87,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               <span className="font-mono text-xs sm:text-sm font-semibold tabular-nums text-ink">
                 {formatDuration(durationSeconds)}
               </span>
-              <span className="sm:hidden text-xs text-ink-soft">{isRecording ? "Gravando" : isPaused ? "Pausada" : isReady ? "Áudio gravado" : "Aguarde…"}</span>
+              <span className="sm:hidden text-xs text-ink-soft">{isRecording ? tr("Gravando") : isPaused ? tr("Pausada") : isReady ? tr("Áudio gravado") : tr("Aguarde…")}</span>
             </button>
 
             {/* Live Audio Visualizer Bars */}
@@ -111,12 +113,12 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
             <div className="hidden md:flex items-center gap-1.5 text-xs text-ink-faint">
               {attachedDocuments.length > 0 && (
                 <span className="rounded bg-subtle px-1.5 py-0.5 font-medium text-ink-soft">
-                  {attachedDocuments.length} doc(s)
+                  {attachedDocuments.length}{" "}{tr("doc(s)")}
                 </span>
               )}
               {sessionNotes.length > 0 && (
                 <span className="rounded bg-subtle px-1.5 py-0.5 font-medium text-ink-soft">
-                  {sessionNotes.length} nota(s)
+                  {sessionNotes.length}{" "}{tr("nota(s)")}
                 </span>
               )}
             </div>
@@ -129,10 +131,10 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               type="button"
               onClick={() => setShowQuickNote((v) => !v)}
               className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 sm:px-2.5 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:bg-surface2 hover:text-ink touch-tap"
-              title="Adicionar anotação instantânea com timestamp"
+              title={tr("Adicionar anotação instantânea com timestamp")}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Nota</span>
+              <span className="hidden sm:inline">{tr("Nota")}</span>
             </button>
 
             {/* Pause / Resume */}
@@ -141,20 +143,20 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
                 type="button"
                 onClick={pauseRecording}
                 className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 sm:px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface2 touch-tap"
-                title="Pausar gravação"
+                title={tr("Pausar gravação")}
               >
                 <Pause className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Pausar</span>
+                <span className="hidden sm:inline">{tr("Pausar")}</span>
               </button>
             ) : isPaused ? (
               <button
                 type="button"
                 onClick={resumeRecording}
                 className="flex items-center gap-1 rounded-lg bg-accent px-2 sm:px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-accent-deep touch-tap"
-                title="Retomar gravação"
+                title={tr("Retomar gravação")}
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                <span className="hidden sm:inline">Retomar</span>
+                <span className="hidden sm:inline">{tr("Retomar")}</span>
               </button>
             ) : null}
 
@@ -169,10 +171,10 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
                 })();
               }}
               className="flex items-center gap-1 sm:gap-1.5 rounded-lg bg-red-600 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white shadow-md transition-all hover:bg-red-700 touch-tap"
-              title="Finalizar e compilar gravação"
+              title={tr("Finalizar e compilar gravação")}
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              <span>{isReady ? "Salvar áudio" : isBusy ? "Aguarde…" : "Finalizar"}</span>
+              <span>{isReady ? tr("Salvar áudio") : isBusy ? tr("Aguarde…") : tr("Finalizar")}</span>
             </button>
 
             {/* Expand studio */}
@@ -180,7 +182,7 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               type="button"
               onClick={openStudio}
               className="rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
-              title="Expandir Estúdio Completo"
+              title={tr("Expandir Estúdio Completo")}
             >
               <Maximize2 className="h-4 w-4" />
             </button>
@@ -191,18 +193,18 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               onClick={() => {
                 void (async () => {
                   const ok = await confirm({
-                    title: "Descartar a gravação atual?",
-                    description: "O áudio gravado será perdido e não pode ser recuperado.",
+                    title: tr("Descartar a gravação atual?"),
+                    description: tr("O áudio gravado será perdido e não pode ser recuperado."),
                     tone: "danger",
-                    confirmLabel: "Descartar",
+                    confirmLabel: tr("Descartar"),
                     requireText: "DESCARTAR",
                   });
                   if (ok) cancelRecording();
                 })();
               }}
               className="rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-danger-bg hover:text-danger-fg touch-tap"
-              title="Descartar gravação"
-              aria-label="Descartar gravação"
+              title={tr("Descartar gravação")}
+              aria-label={tr("Descartar gravação")}
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -219,14 +221,14 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
               autoFocus
               value={quickNoteText}
               onChange={(e) => setQuickNoteText(e.target.value)}
-              placeholder="Anotação rápida…"
+              placeholder={tr("Anotação rápida…")}
               className="flex-1 min-w-0 rounded-lg border border-line bg-surface px-2.5 sm:px-3 py-1 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
             />
             <button
               type="submit"
               className="rounded-lg bg-accent px-2.5 sm:px-3 py-1 text-xs font-semibold text-white hover:bg-accent-deep shrink-0 touch-tap"
             >
-              Salvar
+              {tr("Salvar")}
             </button>
           </form>
         )}

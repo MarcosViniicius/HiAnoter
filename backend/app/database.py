@@ -79,6 +79,8 @@ async def _migrate(conn) -> None:
         await conn.exec_driver_sql(
             "ALTER TABLE recordings ADD COLUMN transcription_provider VARCHAR(50) DEFAULT 'local'"
         )
+    if "llm_provider" not in cols:
+        await conn.exec_driver_sql("ALTER TABLE recordings ADD COLUMN llm_provider VARCHAR(50)")
     if "whisper_model" not in cols:
         await conn.exec_driver_sql(
             "ALTER TABLE recordings ADD COLUMN whisper_model VARCHAR(100)"

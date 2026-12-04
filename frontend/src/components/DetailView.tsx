@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -14,9 +15,10 @@ import {
   Search,
   Settings as SettingsIcon,
   Sparkles,
+  Square,
   Trash2,
 } from "lucide-react";
-import { useDeleteRecordings, useProcessRecording, useRecording, useRetryRecording } from "@/hooks/queries";
+import { useCancelTranscription, useDeleteRecordings, useProcessRecording, useRecording, useRetryRecording } from "@/hooks/queries";
 import { CancelSummaryButton, ElapsedClock, IndeterminateBar } from "./SummarizingIndicator";
 import { StatusBadge } from "./StatusBadge";
 import { Player } from "./Player";
@@ -36,7 +38,11 @@ import { formatDate, formatDuration } from "@/lib/format";
 import type { Recording, SummaryStyle } from "@/types";
 import { TranscriptionLanguageSelect } from "./TranscriptionLanguageSelect";
 import { AudioPreprocessingOption } from "./AudioPreprocessingOption";
-import { useSettings } from "@/hooks/useSettings";
+import { useUpdateSettings } from "@/hooks/useSettings";
+import { buildDefaultSummaryAiPatch, buildDefaultTranscriptionPatch } from "@/lib/engine-choices";
+import { EngineConfigurationDialog, ProcessingEngineFields, useProcessingEngines } from "./ProcessingEngineFields";
+import { AudioDownloadButton } from "./AudioDownloadButton";
+import { useToast } from "./ui/toast";
 
 const SummaryPanel = lazy(() => import("./SummaryPanel").then((m) => ({ default: m.SummaryPanel })));
 const MindmapPanel = lazy(() => import("./MindmapPanel").then((m) => ({ default: m.MindmapPanel })));
@@ -50,6 +56,7 @@ export function DetailView({
   onBack?: () => void;
   onOpenSettings?: () => void;
 }) {
+  const uiLanguage = useUiLanguage();
   const { data: recording, isLoading, error } = useRecording(recordingId);
   const deleteMutation = useDeleteRecordings();
   const status = (recording?.status || "").toUpperCase();
@@ -64,17 +71,17 @@ export function DetailView({
   const docsCount = recording?.documents?.length ?? recording?.documents_count ?? 0;
 
   const tabs: TabDef[] = useMemo(() => [
-    { id: "resumo", label: "Resumo", icon: <FileText className="h-4 w-4" /> },
-    { id: "mapa_mental", label: "Mapa Mental", icon: <BrainCircuit className="h-4 w-4" /> },
-    { id: "transcricao", label: "Transcrição", icon: <ScrollText className="h-4 w-4" /> },
-    { id: "buscar", label: "Buscar", icon: <Search className="h-4 w-4" /> },
-    { id: "historico", label: "Histórico", icon: <History className="h-4 w-4" /> },
+    { id: "resumo", label: tr("Resumo"), icon: <FileText className="h-4 w-4" /> },
+    { id: "mapa_mental", label: tr("Mapa Mental"), icon: <BrainCircuit className="h-4 w-4" /> },
+    { id: "transcricao", label: tr("Transcrição"), icon: <ScrollText className="h-4 w-4" /> },
+    { id: "buscar", label: tr("Buscar"), icon: <Search className="h-4 w-4" /> },
+    { id: "historico", label: tr("Histórico"), icon: <History className="h-4 w-4" /> },
     {
       id: "contexto",
-      label: docsCount > 0 ? `Documentos (${docsCount})` : "Documentos",
+      label: docsCount > 0 ? tr("Documentos ({0})", { 0: docsCount }) : tr("Documentos"),
       icon: <Sparkles className="h-4 w-4" />,
     },
-  ], [docsCount]);
+  ], [docsCount, uiLanguage]);
 
   // Mantém a aba Resumo como inicial por padrão, permitindo troca livre
   useEffect(() => {
@@ -89,10 +96,10 @@ export function DetailView({
   const handleDelete = async () => {
     if (!recording) return;
     const ok = await confirm({
-      title: `Excluir "${recording.title || "esta gravação"}"?`,
-      description: "Esta ação apagará o áudio e a transcrição.",
+      title: tr("Excluir \"{0}\"?", { 0: recording.title || "esta gravação" }),
+      description: tr("Esta ação apagará o áudio e a transcrição."),
       tone: "danger",
-      confirmLabel: "Excluir",
+      confirmLabel: tr("Excluir"),
     });
     if (!ok) return;
     deleteMutation.mutate([recording.id], {
@@ -108,12 +115,12 @@ export function DetailView({
       <div className="flex h-full items-center justify-center px-4 py-8">
         <div className="max-w-sm text-center">
           <p className="text-sm text-ink-soft">
-            Não foi possível carregar esta gravação. Ela pode ter sido apagada.
+            {tr("Não foi possível carregar esta gravação. Ela pode ter sido apagada.")}
           </p>
           {onBack && (
             <Button variant="surface" size="sm" onClick={onBack} className="mt-4">
               <ArrowLeft className="h-4 w-4 mr-1" />
-              Voltar para a lista
+              {tr("Voltar para a lista")}
             </Button>
           )}
         </div>
@@ -128,16 +135,17 @@ export function DetailView({
   const hasAudio = Boolean(recording.duration_seconds > 0 && !isMaterialsSession);
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-2.5 py-3 sm:px-6 sm:py-6 lg:px-8 space-y-4 sm:space-y-6 animate-fade-in">
+    <div className="liquid-detail mx-auto w-full max-w-5xl space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6 lg:px-8">
       <DetailHeader recording={recording} onDelete={handleDelete} isDeleting={deleteMutation.isPending} />
 
       <div className="space-y-4 sm:space-y-6">
         {/* Rascunho / Deferido */}
-        {isDraft && <DraftState recording={recording} />}
+        {isDraft && <DraftState key={recording.id} recording={recording} />}
 
         {/* Estados em andamento de áudio inicial ou sessão de materiais inicial */}
         {status === "TRANSCRIBING" && <Transcribing recording={recording} />}
         {status === "QUEUED" && <Queued recording={recording} />}
+        {isInitialTranscribing && <CancelTranscriptionButton recordingId={recording.id} />}
         {isInitialMaterialsSummarizing && <Summarizing recording={recording} />}
         {isFailed && <Failed recording={recording} />}
 
@@ -151,10 +159,11 @@ export function DetailView({
               tabs={tabs}
               value={tab}
               onChange={setTab}
-              className="sticky top-0 z-sticky -mx-1 sm:-mx-2 bg-paper/95 px-1 sm:px-2 backdrop-blur-md pt-1"
+              className="sticky top-0 z-sticky"
             />
-            <ErrorBoundary key={tab} fallbackTitle="Erro ao exibir esta aba">
-              <Suspense fallback={<p role="status" className="py-4 text-sm text-ink-soft">Carregando conteúdo…</p>}>
+            <div id="recording-tab-panel" role="tabpanel" aria-labelledby={`recording-tab-${tab}`} tabIndex={0} className="min-w-0">
+            <ErrorBoundary key={tab} fallbackTitle={tr("Erro ao exibir esta aba")}>
+              <Suspense fallback={<p role="status" className="py-4 text-sm text-ink-soft">{tr("Carregando conteúdo…")}</p>}>
               {tab === "resumo" && (
                 <div className="animate-fade-in">
                   <SummaryPanel
@@ -205,6 +214,7 @@ export function DetailView({
               )}
               </Suspense>
             </ErrorBoundary>
+            </div>
           </div>
         )}
 
@@ -219,6 +229,8 @@ export function DetailView({
 
       <TranscribeModal
         recordingId={recording.id}
+        transcriptionProvider={recording.transcription_provider}
+        llmProvider={recording.llm_provider}
         open={transcribeModalOpen}
         onClose={() => setTranscribeModalOpen(false)}
         onOpenSettings={onOpenSettings}
@@ -238,21 +250,22 @@ function DetailHeader({
   onDelete?: () => void;
   isDeleting?: boolean;
 }) {
+  useUiLanguage();
   const styleMeta =
     SUMMARY_STYLES.find((s) => s.id === (recording.summary_style || "ABSTRACT")) ??
     SUMMARY_STYLES[0];
 
   return (
-    <header className="rounded-2xl sm:rounded-3xl border border-line bg-surface/85 p-3.5 sm:p-6 lg:p-7 shadow-soft backdrop-blur-sm space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 pb-2.5">
+    <header className="liquid-surface space-y-2 rounded-3xl border border-line bg-surface p-3.5 sm:px-6 sm:py-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <StatusBadge status={recording.status} />
-          <span className="rounded-full border border-line bg-subtle/80 px-2 py-0.5 font-mono text-[10px] sm:text-[10.5px] font-semibold text-ink-soft">
-            {styleMeta.title}
+          <span className="hidden text-xs font-medium text-ink-soft sm:inline">
+            {tr(styleMeta.title)}
           </span>
           {recording.retry_count > 0 && (
             <span className="rounded-full bg-subtle px-2 py-0.5 font-mono text-[10px] sm:text-[10.5px] tabular-nums text-ink-soft">
-              {recording.retry_count} tent.
+              {recording.retry_count}{" "}{tr("tent.")}
             </span>
           )}
         </div>
@@ -263,45 +276,45 @@ function DetailHeader({
               type="button"
               onClick={onDelete}
               disabled={isDeleting}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-faint hover:text-danger-fg hover:bg-danger-bg/40 transition-colors touch-tap"
-              title="Excluir gravação"
+              className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium text-ink-faint transition-colors hover:bg-danger-bg hover:text-danger-fg"
+              title={tr("Excluir gravação")}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline">{isDeleting ? "Excluindo…" : "Excluir"}</span>
+              <span className="hidden xs:inline">{isDeleting ? tr("Excluindo…") : tr("Excluir")}</span>
             </button>
           )}
         </div>
       </div>
 
-      <h1 className="font-serif text-xl sm:text-2xl lg:text-[30px] font-bold leading-snug tracking-tight text-ink break-words flex items-start sm:items-center gap-2">
+      <h1 className="flex items-start gap-2 break-words font-serif text-[1.375rem] font-semibold leading-tight tracking-tight text-ink sm:items-center sm:text-[2rem]">
         {recording.icon && <span className="shrink-0 text-xl sm:text-2xl mt-0.5 sm:mt-0">{recording.icon}</span>}
         <span className="flex-1 min-w-0">{recording.title}</span>
       </h1>
 
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 text-xs text-ink-soft pt-0.5">
-        <span className="inline-flex items-center gap-1.5 rounded-lg sm:rounded-xl border border-line bg-surface2 px-2 py-1 max-w-full text-[11px] sm:text-xs">
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs">
           {recording.execution_mode === "MATERIALS" ? (
             <>
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span className="truncate">Estudo por Materiais</span>
+              <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
+              <span className="truncate">{tr("Sessão por Documentos")}</span>
             </>
           ) : (
             <>
-              <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
               <span className="truncate">{recording.original_filename}</span>
             </>
           )}
         </span>
         {recording.duration_seconds > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-lg sm:rounded-xl border border-line bg-surface2 px-2 py-1 font-mono font-semibold tabular-nums text-ink text-[11px] sm:text-xs">
+          <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-ink-soft">
             <Clock className="h-3 w-3 text-ink-faint" />
             {formatDuration(recording.duration_seconds)}
           </span>
         )}
         {(recording.documents?.length ?? recording.documents_count ?? 0) > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-lg sm:rounded-xl border border-accent/20 bg-accent/5 px-2 py-1 font-medium text-accent text-[11px] sm:text-xs">
+          <span className="inline-flex items-center gap-1 rounded-lg sm:rounded-xl border border-accent/20 bg-accent/5 px-2 py-1 font-medium text-accent-ink text-[11px] sm:text-xs">
             <Sparkles className="h-3 w-3" />
-            {recording.documents?.length ?? recording.documents_count} anexo(s)
+            {recording.documents?.length ?? recording.documents_count}{" "}{tr("anexo(s)")}
           </span>
         )}
         {recording.llm_cost_usd != null && (
@@ -310,30 +323,70 @@ function DetailHeader({
           </span>
         )}
       </div>
+      {recording.execution_mode !== "MATERIALS" && (recording.original_file_path || recording.file_path || recording.original_filename) && (
+        <AudioDownloadButton recordingId={recording.id} />
+      )}
     </header>
   );
 }
 
 /* ---------------------------------------------------------------- states */
 
+function CancelTranscriptionButton({ recordingId }: { recordingId: string }) {
+  useUiLanguage();
+  const cancel = useCancelTranscription();
+  const toast = useToast();
+  return (
+    <div className="space-y-2">
+      <Button variant="surface" size="sm" loading={cancel.isPending} onClick={() => cancel.mutate(recordingId, {
+        onSuccess: () => toast.success(tr("Transcrição cancelada. O áudio foi mantido.")),
+      })}>
+        <Square className="h-3.5 w-3.5" />
+        {tr("Cancelar transcrição")}
+      </Button>
+      {cancel.error && <p role="alert" className="text-sm text-danger-fg">{tr(cancel.error.message)}</p>}
+    </div>
+  );
+}
+
 function DraftState({ recording }: { recording: Recording }) {
-  const { data: settings } = useSettings();
+  useUiLanguage();
+  const isMaterials = recording.execution_mode === "MATERIALS";
+  const engines = useProcessingEngines({
+    transcription: recording.transcription_provider,
+    generation: recording.llm_provider,
+  }, !isMaterials);
+  const updateSettings = useUpdateSettings();
+  const [saveAsDefault, setSaveAsDefault] = useState(false);
   const [languageOverride, setLanguageOverride] = useState<string | null>(null);
   const [audioPreprocessing, setAudioPreprocessing] = useState(recording.audio_preprocessing ?? false);
-  const language = languageOverride ?? recording.language ?? String(settings?.settings.find((item) => item.key === "whisper_language")?.value ?? "");
+  const language = languageOverride ?? recording.language ??
+    String(engines.settings.data?.settings.find((item) => item.key === "whisper_language")?.value ?? "");
   const processMutation = useProcessRecording();
-  const [style, setStyle] = useState<SummaryStyle>(
-    (recording.summary_style as SummaryStyle) || "ABSTRACT",
-  );
+  const [style, setStyle] = useState<SummaryStyle>((recording.summary_style as SummaryStyle) || "ABSTRACT");
+  const { transcription, generation } = engines;
+  const canProcess = Boolean(engines.settings.data && !engines.settings.error && (isMaterials ? generation : transcription?.configured));
 
-  const handleStart = () => {
-    processMutation.mutate({
-      id: recording.id,
-      summaryStyle: style,
-      language,
-      audioPreprocessing,
-    });
+  const handleStart = async () => {
+    if (!canProcess) return;
+    try {
+      if (saveAsDefault) {
+        await updateSettings.mutateAsync({
+          ...(!isMaterials && transcription ? buildDefaultTranscriptionPatch(transcription.id) : {}),
+          ...(generation && generation.id !== "none" ? buildDefaultSummaryAiPatch(generation.id) : {}),
+        });
+      }
+      await processMutation.mutateAsync({
+        id: recording.id, summaryStyle: style,
+        transcriptionProvider: isMaterials ? undefined : transcription?.id,
+        whisperModel: isMaterials ? undefined : transcription?.model,
+        llmProvider: generation?.id, language, audioPreprocessing,
+      });
+    } catch {
+      // Falhas de configuração e processamento são exibidas abaixo.
+    }
   };
+  const isBusy = processMutation.isPending || updateSettings.isPending;
 
   return (
     <section className="space-y-4 sm:space-y-5 rounded-2xl border border-line bg-surface p-4 sm:p-7 shadow-soft">
@@ -343,30 +396,43 @@ function DraftState({ recording }: { recording: Recording }) {
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-subtle text-ink-soft">
               <Clock className="h-4 w-4" />
             </span>
-            <h3 className="text-base font-semibold text-ink">Gravação em Rascunho</h3>
+            <h3 className="text-base font-semibold text-ink">{tr("Gravação em Rascunho")}</h3>
           </div>
           <p className="mt-1 text-xs sm:text-[13px] leading-relaxed text-ink-soft">
-            O áudio e os documentos estão salvos no seu dispositivo. Escolha o formato desejado e
-            inicie o processamento quando quiser.
+            {tr("O áudio e os documentos estão salvos no seu dispositivo. Escolha como processar e o formato desejado quando quiser.")}
           </p>
         </div>
 
         <Button
           variant="primary"
           size="md"
-          onClick={handleStart}
-          loading={processMutation.isPending}
+          onClick={() => void handleStart()}
+          disabled={!canProcess}
+          loading={isBusy}
           className="w-full sm:w-auto shrink-0 font-medium justify-center"
         >
           <Play className="h-4 w-4 fill-current" />
-          Processar Agora
+          {tr("Processar Agora")}
         </Button>
       </div>
 
+      <ProcessingEngineFields engines={engines} audio={!isMaterials} disabled={isBusy} />
+      <EngineConfigurationDialog engines={engines} />
+      {canProcess && (
+        <label className="flex items-center gap-2 text-xs text-ink-soft">
+          <input type="checkbox" checked={saveAsDefault} onChange={(event) => setSaveAsDefault(event.target.checked)} />
+          {tr("Definir como meu padrão para os próximos processamentos")}
+        </label>
+      )}
+
       <div className="pt-2 border-t border-line/60">
-        {recording.execution_mode !== "MATERIALS" && <TranscriptionLanguageSelect value={language} onChange={setLanguageOverride} disabled={processMutation.isPending} />}
-        {recording.execution_mode !== "MATERIALS" && <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={processMutation.isPending} />}
-        {processMutation.error && <p role="alert" className="mt-2 text-sm text-danger-fg">{processMutation.error.message}</p>}
+        {!isMaterials && <TranscriptionLanguageSelect value={language} onChange={setLanguageOverride} disabled={isBusy} />}
+        {!isMaterials && <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isBusy} />}
+        {(processMutation.error || updateSettings.error) && (
+          <p role="alert" className="mt-2 text-sm text-danger-fg">
+            {processMutation.error?.message || updateSettings.error?.message}
+          </p>
+        )}
         <SummaryStyleSelector value={style} onChange={setStyle} />
       </div>
 
@@ -381,9 +447,10 @@ function DraftState({ recording }: { recording: Recording }) {
 }
 
 function Transcribing({ recording }: { recording: Recording }) {
+  useUiLanguage();
   const pct = recording.progress_pct ?? 0;
   const stage = recording.audio_preprocessing_stage;
-  const stageLabel = stage ? { analyzing: "Analisando áudio", enhancing: "Aplicando ajustes", validating: "Validando áudio" }[stage] : null;
+  const stageLabel = stage ? { analyzing: tr("Analisando áudio"), enhancing: tr("Aplicando ajustes"), validating: tr("Validando áudio") }[stage] : null;
   const isCloud = Boolean(recording.transcription_provider && recording.transcription_provider !== "local");
   const modelName = isCloud
     ? (recording.whisper_model || recording.transcription_provider || "Nuvem")
@@ -402,24 +469,24 @@ function Transcribing({ recording }: { recording: Recording }) {
           </span>
           <div>
             <h3 className="text-sm sm:text-base font-bold text-ink flex items-center gap-2">
-              <span>{stageLabel ?? (isCloud ? "Transcrevendo via Nuvem" : "Transcrevendo Localmente")}</span>
-              <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-deep">
+              <span>{stageLabel ?? (isCloud ? tr("Transcrevendo via Nuvem") : tr("Transcrevendo Localmente"))}</span>
+              <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-ink">
                 {modelName}
               </span>
             </h3>
             <p className="text-xs text-ink-soft mt-0.5">
-              {stageLabel ? "Preparando o áudio para a transcrição…" : pct < 25
-                ? "Lendo e preparando fluxo de áudio…"
+              {stageLabel ? tr("Preparando o áudio para a transcrição…") : pct < 25
+                ? tr("Lendo e preparando fluxo de áudio…")
                 : pct < 85
-                ? "Decodificando fala e alinhando pontuação com IA…"
-                : "Finalizando transcrição e gerando marcadores de tempo…"}
+                ? tr("Decodificando fala e alinhando pontuação com IA…")
+                : tr("Finalizando transcrição e gerando marcadores de tempo…")}
             </p>
           </div>
         </div>
 
         <div className="flex items-baseline gap-1 self-end sm:self-center font-mono">
-          <span className="text-2xl font-bold tabular-nums text-accent-deep">{pct}</span>
-          <span className="text-xs text-accent-deep font-semibold">%</span>
+          <span className="text-2xl font-bold tabular-nums text-accent-ink">{pct}</span>
+          <span className="text-xs text-accent-ink font-semibold">%</span>
         </div>
       </div>
 
@@ -428,15 +495,16 @@ function Transcribing({ recording }: { recording: Recording }) {
       <div className="flex items-center justify-between pt-1 text-[11px] text-ink-faint">
         <span className="flex items-center gap-1.5">
           <span className="flex h-2 w-2 rounded-full bg-accent animate-ping" />
-          {stageLabel ? "Preparação no servidor do HiAnoter" : isCloud ? `Provedor ${recording.transcription_provider}` : "Processamento local"}
+          {stageLabel ? tr("Preparação no servidor do HiAnoter") : isCloud ? tr("Provedor {0}", { 0: recording.transcription_provider }) : tr("Processamento local")}
         </span>
-        <span className="font-mono">{pct === 100 ? "Concluindo…" : "Em andamento"}</span>
+        <span className="font-mono">{pct === 100 ? tr("Concluindo…") : tr("Em andamento")}</span>
       </div>
     </section>
   );
 }
 
 function Queued({ recording }: { recording?: Recording }) {
+  useUiLanguage();
   const position = recording?.queue_position ?? null;
   return (
     <section className="flex items-start gap-4 rounded-3xl border border-warn-line bg-warn-bg/60 p-5 sm:p-6 shadow-soft animate-fade-in">
@@ -445,15 +513,15 @@ function Queued({ recording }: { recording?: Recording }) {
       </span>
       <div className="space-y-1">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-bold text-warn-fg">Aguardando na Fila de Processamento</h3>
+          <h3 className="text-sm font-bold text-warn-fg">{tr("Aguardando na Fila de Processamento")}</h3>
           <span className="rounded-full bg-warn-fg/20 px-2 py-0.5 text-[10px] font-bold uppercase text-warn-fg">
-            {position ? `Posição ${position}` : "Fila Ativa"}
+            {position ? tr("Posição {0}", { 0: position }) : tr("Fila Ativa")}
           </span>
         </div>
         <p className="text-xs sm:text-[13px] leading-relaxed text-warn-fg/90">
           {position
-            ? `Existe${position > 1 ? "m" : ""} ${position - 1} gravação(ões) à frente. Assim que a atual finalizar, esta inicia a transcrição automaticamente.`
-            : "Existe outra gravação sendo processada no momento. Assim que a atual finalizar, esta gravação iniciará a transcrição de forma 100% automática."}
+            ? tr("Existe{0} {1} gravação(ões) à frente. Assim que a atual finalizar, esta inicia a transcrição automaticamente.", { 0: position > 1 ? "m" : "", 1: position - 1 })
+            : tr("Existe outra gravação sendo processada no momento. Assim que a atual finalizar, esta gravação iniciará a transcrição de forma 100% automática.")}
         </p>
       </div>
     </section>
@@ -461,13 +529,14 @@ function Queued({ recording }: { recording?: Recording }) {
 }
 
 function Summarizing({ recording }: { recording?: Recording }) {
+  useUiLanguage();
   const [stepIndex, setStepIndex] = useState(0);
   const steps = [
-    "Conectando ao modelo de inteligência artificial…",
-    "Analisando transcrição e documentos de apoio…",
-    "Estruturando seções conceituais, fórmulas e códigos…",
-    "Extraindo tarefas, deliberações e mapa mental…",
-    "Finalizando formatação do resumo em Markdown…",
+    tr("Conectando ao modelo de inteligência artificial…"),
+    tr("Analisando transcrição e documentos de apoio…"),
+    tr("Estruturando seções conceituais, fórmulas e códigos…"),
+    tr("Extraindo tarefas, deliberações e mapa mental…"),
+    tr("Finalizando formatação do resumo em Markdown…"),
   ];
 
   useEffect(() => {
@@ -487,9 +556,9 @@ function Summarizing({ recording }: { recording?: Recording }) {
           </span>
           <div>
             <h3 className="text-sm sm:text-base font-bold text-ink flex items-center gap-2">
-              <span>Gerando Resumo Inteligente com IA</span>
+              <span>{tr("Gerando Resumo Inteligente com IA")}</span>
               {recording?.summary_style && (
-                <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-deep">
+                <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-ink">
                   {recording.summary_style}
                 </span>
               )}
@@ -500,8 +569,8 @@ function Summarizing({ recording }: { recording?: Recording }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-center font-mono text-xs font-semibold text-accent-deep">
-          <span className="animate-pulse motion-reduce:animate-none">Processando…</span>
+        <div className="flex items-center gap-2 self-end sm:self-center font-mono text-xs font-semibold text-accent-ink">
+          <span className="animate-pulse motion-reduce:animate-none">{tr("Processando…")}</span>
         </div>
       </div>
 
@@ -510,7 +579,7 @@ function Summarizing({ recording }: { recording?: Recording }) {
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-ink-faint">
         <span className="flex items-center gap-1.5">
           <span className="flex h-2 w-2 rounded-full bg-accent animate-ping motion-reduce:animate-none" />
-          Síntese com suporte a matemática e código em andamento
+          {tr("Síntese com suporte a matemática e código em andamento")}
         </span>
         <div className="flex items-center gap-3">
           <ElapsedClock />
@@ -522,6 +591,7 @@ function Summarizing({ recording }: { recording?: Recording }) {
 }
 
 function Failed({ recording }: { recording: Recording }) {
+  useUiLanguage();
   const retry = useRetryRecording();
   const msg = (recording.error_message || "").toLowerCase();
   const looksLikeConfig = /chave|configur|api|ffmpeg|modelo|provider/.test(msg);
@@ -533,7 +603,7 @@ function Failed({ recording }: { recording: Recording }) {
         </span>
         <div className="flex-1 min-w-0">
           <p className="text-sm sm:text-[15px] font-semibold text-danger-fg">
-            A gravação não pôde ser processada
+            {tr("A gravação não pôde ser processada")}
           </p>
           <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-danger-fg/90">
             {recording.error_message || "Erro desconhecido durante o processamento."}
@@ -546,7 +616,7 @@ function Failed({ recording }: { recording: Recording }) {
               loading={retry.isPending}
             >
               <RefreshCw className="h-4 w-4" />
-              Tentar novamente
+              {tr("Tentar novamente")}
             </Button>
             {looksLikeConfig && (
               <Button
@@ -555,7 +625,7 @@ function Failed({ recording }: { recording: Recording }) {
                 onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
               >
                 <SettingsIcon className="h-4 w-4" />
-                Abrir Configurações
+                {tr("Abrir Configurações")}
               </Button>
             )}
           </div>
@@ -578,6 +648,7 @@ function AlertIcon() {
 /* ---------------------------------------------------------------- loaders */
 
 function DetailSkeleton({ onBack }: { onBack?: () => void }) {
+  useUiLanguage();
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-20 pt-4 sm:px-8 sm:pt-8 sm:pb-16">
       {onBack && (
@@ -587,7 +658,7 @@ function DetailSkeleton({ onBack }: { onBack?: () => void }) {
           className="mb-3 md:hidden inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink shadow-soft"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Gravações</span>
+          <span>{tr("Gravações")}</span>
         </button>
       )}
       <div className="flex items-center gap-3">

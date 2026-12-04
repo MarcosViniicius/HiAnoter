@@ -32,6 +32,7 @@ class SettingsListResponse(BaseModel):
     file: str
     configured_providers: dict[str, bool] = {}
     keys_status: dict[str, dict[str, Any]] = {}
+    sponsored_available: bool = False
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -47,17 +48,21 @@ class SettingsUpdateResponse(BaseModel):
 
 @router.get("/api/settings", response_model=SettingsListResponse)
 async def list_settings() -> SettingsListResponse:
-    ui_items = config_mod.get_settings_ui()
-    items = [SettingItem(**item) for item in ui_items]
     current = config_mod.get_settings()
+    items = [SettingItem(**item) for item in config_mod.get_settings_ui(current)]
 
     configured_provs = {
-        "openrouter": config_mod.is_real_secret(current.openrouter_api_key) or config_mod.is_real_secret(current.llm_api_key),
-        "openai": config_mod.is_real_secret(current.openai_api_key),
-        "gemini": config_mod.is_real_secret(current.gemini_api_key),
+        **{
+            provider: config_mod.is_real_secret(current.get_personal_llm_config(provider)["api_key"])
+            for provider in ("openrouter", "openai", "gemini")
+        },
+        "freellmapi": (
+            current.freellmapi_mode == "embedded"
+            or config_mod.is_real_secret(current.get_personal_llm_config("freellmapi")["api_key"])
+        ),
         "groq": config_mod.is_real_secret(current.groq_api_key),
         "notion": config_mod.is_real_secret(current.notion_api_key),
-        "custom": True,
+        "custom": bool(current.custom_llm_base_url.strip() or current.llm_provider == "custom"),
     }
 
     keys_status = {}
@@ -74,6 +79,7 @@ async def list_settings() -> SettingsListResponse:
         file=str(config_mod.settings_file_path()),
         configured_providers=configured_provs,
         keys_status=keys_status,
+        sponsored_available=current.sponsored_available,
     )
 
 

@@ -1,3 +1,5 @@
+import { getUiLanguage } from "./ui-language";
+
 export type RecordingNotificationPermission = NotificationPermission | "unsupported";
 export interface RecordingNotificationSnapshot {
   sessionId: string;
@@ -56,9 +58,17 @@ export class RecordingNotifications {
     if (this.permission() !== "granted") return;
     void this.prepare().then(registration => {
       // Read the current state after registration so slow installation cannot publish an obsolete state.
-      registration.active?.postMessage({ type: "hianoter-recording-state", ...(snapshot.status === "idle" ? snapshot : this.latest) });
+      registration.active?.postMessage({ type: "hianoter-recording-state", ...(snapshot.status === "idle" ? snapshot : this.latest), language: getUiLanguage() });
+    }).catch(() => {});
+  }
+
+  public announceTranscription(recordingId: string, success: boolean) {
+    if (this.permission() !== "granted") return;
+    void this.prepare().then(registration => {
+      registration.active?.postMessage({ type: "hianoter-transcription-result", recordingId, success, language: getUiLanguage() });
     }).catch(() => {});
   }
 }
 
 const isInsecure = () => typeof window !== "undefined" && window.isSecureContext === false;
+export const transcriptionNotifications = new RecordingNotifications();

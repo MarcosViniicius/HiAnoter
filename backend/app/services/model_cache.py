@@ -98,8 +98,7 @@ def discover() -> dict[str, Path]:
                 found[f"faster-whisper:{model}"] = child
         elif child.is_file() and name.startswith("ggml-") and name.endswith(".bin"):
             rest = name[len("ggml-") : -len(".bin")]
-            model = rest.split("-q")[0] if "-q" in rest else rest  # ggml-small-q5_0 -> small
-            found[f"whisper-cpp:{model}"] = child
+            found[f"whisper-cpp:{rest}"] = child
     return found
 
 
@@ -160,9 +159,15 @@ async def evict_unused(
     usage = load_usage()
     cutoff = time.time() - days * 86400
 
-    # Mantém sempre: modelo do motor ativo + carregados em memória + extras
+    # Mantém sempre: modelo do motor ativo + variante GGML canônica + carregados em memória + extras
+    from .ggml_models import canonical_ggml_stem, faster_whisper_model_name
+
     active_engine = _active_engine()
-    keep: set[str] = {f"{active_engine}:{s.whisper_model}"} | _loaded_keys()
+    keep: set[str] = {
+        f"{active_engine}:{s.whisper_model}",
+        f"whisper-cpp:{canonical_ggml_stem(s.whisper_model)}",
+        f"faster-whisper:{faster_whisper_model_name(s.whisper_model)}",
+    } | _loaded_keys()
     if extra_keep:
         keep |= extra_keep
 

@@ -18,6 +18,7 @@ from .pipeline import recover_stale_recordings
 from .queue import queue
 from .routes import auth as auth_router
 from .routes import backup as backup_router
+from .routes import freellmapi as freellmapi_router
 from .routes import health as health_router
 from .routes import recordings as recordings_router
 from .routes import settings as settings_router
@@ -57,6 +58,8 @@ async def lifespan(app: FastAPI):
     pending_ids = await recover_stale_recordings()
     from .services.audio_preprocessing import clean_cache
     await asyncio.to_thread(clean_cache, settings.data_path)
+    from .services.freellmapi_router import router_service as freellmapi_service
+    freellmapi_service.sync_with_settings(settings)
 
     hub.bind_loop(asyncio.get_running_loop())
     await auth_service.warm_cache()
@@ -79,6 +82,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        freellmapi_service.deactivate()
         eviction_task.cancel()
         await asyncio.gather(eviction_task, return_exceptions=True)
         try:
@@ -121,6 +125,7 @@ app.add_middleware(
 
 app.include_router(health_router.router)
 app.include_router(auth_router.router)
+app.include_router(freellmapi_router.router)
 app.include_router(recordings_router.router)
 app.include_router(settings_router.router)
 app.include_router(backup_router.router)

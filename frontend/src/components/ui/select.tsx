@@ -178,7 +178,7 @@ export function Select<T extends string = string>({
           id={listboxId}
           role="listbox"
           className={cn(
-            "absolute left-0 right-0 top-[calc(100%+4px)] z-[70] max-h-72 overflow-hidden rounded-2xl border border-line bg-surface shadow-depth animate-scale-up flex flex-col",
+            "liquid-popover absolute left-0 right-0 top-[calc(100%+4px)] z-[70] flex max-h-72 flex-col overflow-hidden rounded-2xl border border-line bg-surface",
             dropdownClassName,
           )}
         >

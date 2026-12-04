@@ -5,6 +5,17 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 
 self.addEventListener('message', event => {
   const state = event.data;
+  const en = state?.language === 'en';
+  const localize = (pt, english) => en ? english : pt;
+  if (state?.type === 'hianoter-transcription-result' && typeof state.recordingId === 'string'
+      && typeof state.success === 'boolean' && event.source?.id) {
+    event.waitUntil(self.registration.showNotification(state.success ? localize('Transcrição concluída', 'Transcription complete') : localize('Não foi possível transcrever', 'Transcription failed'), {
+      tag: 'hianoter-transcription-' + state.recordingId,
+      body: state.success ? localize('Toque para consultar o texto.', 'Tap to read the transcript.') : localize('Seu áudio está salvo. Toque para tentar novamente.', 'Your audio is saved. Tap to try again.'),
+      data: { recordingId: state.recordingId },
+    }));
+    return;
+  }
   if (state?.type !== 'hianoter-recording-state' || !state.sessionId || !event.source?.id) return;
   if (!['recording', 'paused', 'ready', 'idle', 'finishing'].includes(state.status)) return;
   const source = event.source;
@@ -15,17 +26,33 @@ self.addEventListener('message', event => {
       return;
     }
     const paused = state.status === 'paused', ready = state.status === 'ready', finishing = state.status === 'finishing';
-    await self.registration.showNotification(ready ? 'HiAnoter · Áudio gravado' : finishing ? 'HiAnoter · Finalizando gravação' : paused ? 'HiAnoter · Gravação pausada' : 'HiAnoter · Gravação no navegador', {
+    await self.registration.showNotification(ready ? localize('HiAnoter · Áudio gravado', 'HiAnoter · Audio recorded')
+      : finishing ? localize('HiAnoter · Finalizando gravação', 'HiAnoter · Finishing recording')
+      : paused ? localize('HiAnoter · Gravação pausada', 'HiAnoter · Recording paused')
+      : localize('HiAnoter · Gravação no navegador', 'HiAnoter · Browser recording'), {
       tag, silent: true, requireInteraction: !ready,
-      body: ready ? 'Toque para salvar ou transcrever o áudio.' : finishing ? 'Toque para voltar à aba e concluir a captura do áudio.' : paused ? 'A captura está pausada. Retome quando desejar.' : 'Microfone ativo nesta aba. O navegador controla a continuidade em segundo plano.',
+      body: ready ? localize('Toque para salvar ou transcrever o áudio.', 'Tap to save or transcribe your audio.')
+        : finishing ? localize('Toque para voltar à aba e concluir a captura do áudio.', 'Tap to return to the tab and finish recording.')
+        : paused ? localize('A captura está pausada. Retome quando desejar.', 'Recording is paused. Resume whenever you’re ready.')
+        : localize('Microfone ativo nesta aba. O navegador controla a continuidade em segundo plano.', 'This tab is using the microphone. The browser controls recording in the background.'),
       data: { ownerClientId: source.id, sessionId: state.sessionId },
-      actions: ready || finishing ? [] : [{ action: paused ? 'resume' : 'pause', title: paused ? 'Retomar' : 'Pausar' }, { action: 'stop', title: 'Finalizar' }],
+      actions: ready || finishing ? [] : [{ action: paused ? 'resume' : 'pause', title: paused ? localize('Retomar', 'Resume') : localize('Pausar', 'Pause') }, { action: 'stop', title: localize('Finalizar', 'Finish') }],
     });
   }));
 });
 
 self.addEventListener('notificationclick', event => {
-  const { ownerClientId, sessionId } = event.notification.data || {};
+  const { ownerClientId, sessionId, recordingId } = event.notification.data || {};
+  if (recordingId) {
+    event.notification.close();
+    const path = '/#/recording/' + encodeURIComponent(recordingId);
+    event.waitUntil(self.clients.matchAll({ type: 'window' }).then(async windows => {
+      if (windows.length === 0) return self.clients.openWindow(path);
+      const existing = await windows[0].navigate(path);
+      return existing?.focus();
+    }));
+    return;
+  }
   if (!sessionId || !ownerClientId) return;
   event.waitUntil((async () => {
     const client = await self.clients.get(ownerClientId);

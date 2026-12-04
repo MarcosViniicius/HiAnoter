@@ -19,6 +19,7 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
     let size = { width: container.clientWidth, height: container.clientHeight };
     let mouse: { id: number; point: Point } | null = null;
     let gesture: { ids: string; point: Point; distance: number; view: View } | null = null;
+    let pendingTouch: { ids: string; point: Point; distance: number; view: View } | null = null;
     let suppressClickUntil = 0;
 
     const paint = () => {
@@ -48,6 +49,7 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
       const pointerId = mouse?.id;
       mouse = null;
       gesture = null;
+      pendingTouch = null;
       container.dataset.interacting = "false";
       if (pointerId !== undefined && container.hasPointerCapture(pointerId)) container.releasePointerCapture(pointerId);
     };
@@ -86,7 +88,11 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
       const touches = touchPoints(event);
       // Embedded maps leave one-finger scrolling to the page. Fullscreen supports direct dragging.
       if (!touches.length || (touches.length === 1 && !fullscreen && !gesture)) return;
-      if (touches.length === 1 && !gesture && (event.target as Element).closest("[data-collapse-btn]")) return;
+      if (touches.length === 1 && !gesture && (event.target as Element).closest("[data-collapse-btn]")) {
+        pendingTouch = { ...sample(touches), view: { ...view } };
+        return;
+      }
+      pendingTouch = null;
       event.preventDefault();
       gesture = { ...sample(touches), view: { ...view } };
       container.dataset.interacting = "true";
@@ -94,9 +100,15 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
     };
     const touchMove = (event: TouchEvent) => {
       const touches = touchPoints(event);
-      if (!touches.length || (!gesture && touches.length === 1 && !fullscreen)) return;
-      event.preventDefault();
+      if (!touches.length || (!gesture && !pendingTouch && touches.length === 1 && !fullscreen)) return;
       const current = sample(touches);
+      if (!gesture && pendingTouch) {
+        if (Math.hypot(current.point.x - pendingTouch.point.x, current.point.y - pendingTouch.point.y) < 4) return;
+        gesture = pendingTouch;
+        pendingTouch = null;
+        container.dataset.interacting = "true";
+      }
+      event.preventDefault();
       if (!gesture || current.ids !== gesture.ids) {
         gesture = { ...current, view: { ...view } };
         return;
@@ -108,6 +120,7 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
       suppressClickUntil = performance.now() + 500;
     };
     const touchEnd = (event: TouchEvent) => {
+      pendingTouch = null;
       if (!gesture) return;
       const touches = touchPoints(event);
       if (event.type === "touchcancel" || !touches.length) stop();

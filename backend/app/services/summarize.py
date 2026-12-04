@@ -312,16 +312,44 @@ async def _call_llm(
     user_prompt: str,
     *,
     retries: int | None = None,
+    llm_provider: str | None = None,
 ) -> tuple[str, dict]:
     """One LLM request with exponential backoff on timeout/429/5xx (Universal OpenAI-compatible API)."""
     s = get_settings()
-    cfg = s.get_effective_llm_config()
+    cfg = s.get_effective_llm_config(llm_provider)
     provider = cfg["provider"]
     api_key = cfg["api_key"]
     model_name = cfg["model"]
     base_url = cfg["base_url"]
 
-    if provider != "custom" and not is_real_secret(api_key):
+    if provider == "freellmapi" and cfg.get("mode") == "embedded":
+        from .freellmapi_router import router_service
+
+        try:
+            data = await router_service.chat_completion(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=model_name,
+                temperature=0.2,
+                max_tokens=8192,
+                timeout=120.0,
+            )
+            content = data["choices"][0]["message"]["content"]
+            usage = data.get("usage") or {}
+            meta = data.get("freellmapi") or {}
+            logger.info(
+                "[llm] ok (freellmapi-embedded / %s -> %s): %d tokens totais, custo=0",
+                model_name,
+                meta.get("route_id") or data.get("model"),
+                int(usage.get("total_tokens") or 0),
+            )
+            return content, usage
+        except Exception as exc:
+            raise _ReadableLLMError(exc) from exc
+
+    if provider not in ("custom", "hianoter") and not is_real_secret(api_key):
         raise _ReadableLLMError(
             f"Chave de API para o provedor '{provider}' não configurada (ou placeholder). Configure em Configurações (menu) ou em backend/.env."
         )
@@ -329,9 +357,10 @@ async def _call_llm(
     base_delay = s.llm_retry_base_delay
     url = f"{base_url}/chat/completions"
     headers = {
-        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://github.com/hinoter/hinoter-lite"
         headers["X-Title"] = "HiAnoter"
@@ -351,6 +380,8 @@ async def _call_llm(
         try:
             async with httpx.AsyncClient(timeout=180) as client:
                 resp = await client.post(url, json=payload, headers=headers)
+            if provider == "hianoter" and resp.status_code == 429:
+                raise _ReadableLLMError("O limite do modo patrocinado foi atingido. Tente novamente mais tarde.")
             if resp.status_code in (429, 500, 502, 503, 504):
                 last_exc = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
             else:
@@ -374,6 +405,8 @@ async def _call_llm(
                     cost,
                 )
                 return content, usage
+        except _ReadableLLMError:
+            raise
         except (httpx.HTTPError, RuntimeError, KeyError) as exc:
             last_exc = exc
         if attempt < max_retries:
@@ -408,6 +441,7 @@ async def summarize_transcript(
     style: str = "ABSTRACT",
     context_docs: list[dict] | None = None,
     additional_instructions: str | None = None,
+    llm_provider: str | None = None,
 ) -> dict[str, Any]:
     """Full summarization pipeline. Returns {summary_markdown, action_items, icon, mindmap, mindmap_json, llm_cost_usd, total_tokens}."""
     s = get_settings()
@@ -434,16 +468,18 @@ async def summarize_transcript(
             f"<user_custom_instructions>\nOBSERVAÇÕES E INSTRUÇÕES ESPECÍFICAS DO USUÁRIO PARA ESTE RESUMO:\n{additional_instructions.strip()}\n</user_custom_instructions>"
         )
 
+    llm_kwargs = {"llm_provider": llm_provider} if llm_provider else {}
+
     if len(chunks) <= 1:
         prompt_sections.append(f"TRANSCRIÇÃO DO ÁUDIO (fonte principal):\n<transcript>\n{text}\n</transcript>")
         user_prompt = "\n\n".join(prompt_sections)
-        content, usage = await _call_llm(system_prompt, user_prompt)
+        content, usage = await _call_llm(system_prompt, user_prompt, **llm_kwargs)
         body = _strip_marker_block(content)
         items = extract_action_items(content)
         icon = extract_icon(content)
         mindmap = extract_mindmap(content)
         mindmap_json = json.dumps(mindmap, ensure_ascii=False) if mindmap else None
-        cost = _estimate_cost(usage, s.get_effective_llm_config()["model"])
+        cost = _estimate_cost(usage, s.get_effective_llm_config(llm_provider)["model"])
         return {
             "summary_markdown": body,
             "action_items": items,
@@ -463,9 +499,9 @@ async def summarize_transcript(
         start, end = chunk[0].get("start"), chunk[-1].get("end")
         interval = f" (intervalo original: {start}s a {end}s)" if start is not None and end is not None else ""
         chunk_input = f"Trecho {idx}/{len(chunks)}{interval}:\n<transcript_excerpt>\n{chunk_text}\n</transcript_excerpt>"
-        content, usage = await _call_llm(SYSTEM_CHUNK, chunk_input)
+        content, usage = await _call_llm(SYSTEM_CHUNK, chunk_input, **llm_kwargs)
         total_tokens += int(usage.get("total_tokens") or 0)
-        costs.append(_estimate_cost(usage, s.get_effective_llm_config()["model"]))
+        costs.append(_estimate_cost(usage, s.get_effective_llm_config(llm_provider)["model"]))
         logger.info("[llm] resumo parcial %d/%d gerado", idx, len(chunks))
         partial.append(content.strip())
 
@@ -475,13 +511,13 @@ async def summarize_transcript(
     prompt_sections.append(f"NOTAS FACTUAIS DOS TRECHOS DA TRANSCRIÇÃO (dados intermediários):\n<transcript_notes>\n{consolidate_input}\n</transcript_notes>\nConsolide sem duplicações. Preserve divergências, sequência, números, condições e ações explícitas; não preencha lacunas por suposição.")
     consolidate_prompt = "\n\n".join(prompt_sections)
 
-    content, usage = await _call_llm(system_prompt, consolidate_prompt)
+    content, usage = await _call_llm(system_prompt, consolidate_prompt, **llm_kwargs)
     body = _strip_marker_block(content)
     items = extract_action_items(content)
     icon = extract_icon(content)
     mindmap = extract_mindmap(content)
     mindmap_json = json.dumps(mindmap, ensure_ascii=False) if mindmap else None
-    costs.append(_estimate_cost(usage, s.get_effective_llm_config()["model"]))
+    costs.append(_estimate_cost(usage, s.get_effective_llm_config(llm_provider)["model"]))
     cost = round(sum(value for value in costs if value is not None), 6) if all(value is not None for value in costs) else None
     return {
         "summary_markdown": body,
@@ -504,6 +540,7 @@ async def summarize_materials(
     style: str = "ABSTRACT",
     title: str | None = None,
     additional_instructions: str | None = None,
+    llm_provider: str | None = None,
 ) -> dict[str, Any]:
     """Gera síntese analítica exaustiva, tarefas, emoji e mapa mental para uma sessão baseada em materiais."""
     s = get_settings()
@@ -529,13 +566,14 @@ async def summarize_materials(
         f"{materials_block}{custom_block}\n\n"
         "Esta é uma sessão sem áudio. Sintetize os materiais conforme o estilo solicitado, identificando fontes, preservando o conteúdo relevante e sinalizando lacunas ou omissões da entrada."
     )
-    content, usage = await _call_llm(system_prompt, user_prompt)
+    llm_kwargs = {"llm_provider": llm_provider} if llm_provider else {}
+    content, usage = await _call_llm(system_prompt, user_prompt, **llm_kwargs)
     body = _strip_marker_block(content)
     items = extract_action_items(content)
     icon = extract_icon(content)
     mindmap = extract_mindmap(content)
     mindmap_json = json.dumps(mindmap, ensure_ascii=False) if mindmap else None
-    cfg = s.get_effective_llm_config()
+    cfg = s.get_effective_llm_config(llm_provider)
     cost = _estimate_cost(usage, cfg["model"])
     return {
         "summary_markdown": body,
@@ -551,13 +589,15 @@ async def summarize_materials(
 async def generate_standalone_mindmap(
     text: str,
     context_docs: list[dict] | None = None,
+    *,
+    llm_provider: str | None = None,
 ) -> dict[str, Any]:
     """Gera um mapa mental dedicado sob demanda para uma transcrição ou resumo."""
     s = get_settings()
     context_block = format_context_documents(context_docs, max_total_tokens=max(256, s.llm_chunk_token_limit // 2))
     excerpt = text[:12000] + ("\n[Trecho omitido por limite de contexto.]" if len(text) > 12000 else "")
     user_prompt = f"{context_block}\n\nCONTEÚDO:\n\n{excerpt}" if context_block else excerpt
-    content, usage = await _call_llm(SYSTEM_MINDMAP_STANDALONE, user_prompt)
+    content, usage = await _call_llm(SYSTEM_MINDMAP_STANDALONE, user_prompt, llm_provider=llm_provider)
     mindmap = extract_mindmap(content)
     if not mindmap:
         # fallback: tenta extrair json cru
@@ -566,7 +606,7 @@ async def generate_standalone_mindmap(
         except Exception:
             mindmap = {"name": "Conteúdo", "subbranches": [{"name": "Síntese", "subbranches": []}]}
     mindmap_json = json.dumps(mindmap, ensure_ascii=False)
-    cost = _estimate_cost(usage, s.get_effective_llm_config()["model"])
+    cost = _estimate_cost(usage, s.get_effective_llm_config(llm_provider)["model"])
     return {
         "mindmap": mindmap,
         "mindmap_json": mindmap_json,
@@ -642,16 +682,18 @@ async def chat_with_recording_context(
     context_docs: list[dict] | None = None,
     action_items: list[str] | None = None,
     retrieved_context: str | None = None,
+    llm_provider: str | None = None,
 ) -> dict[str, Any]:
     """Conversa interativa ágil com a IA usando um Guia de Conteúdo sintetizado da gravação."""
     s = get_settings()
-    cfg = s.get_effective_llm_config()
+    cfg = s.get_effective_llm_config(llm_provider)
     provider = cfg["provider"]
     api_key = cfg["api_key"]
     model_name = cfg["model"]
     base_url = cfg["base_url"]
 
-    if provider != "custom" and not is_real_secret(api_key):
+    is_embedded_freellmapi = provider == "freellmapi" and cfg.get("mode") == "embedded"
+    if not is_embedded_freellmapi and provider not in ("custom", "hianoter") and not is_real_secret(api_key):
         raise _ReadableLLMError(
             f"Chave de API para o provedor '{provider}' não configurada (ou placeholder). Configure em Configurações (menu) ou em backend/.env."
         )
@@ -720,11 +762,33 @@ DIRETRIZES DE ATENDIMENTO:
         if role in ("user", "assistant"):
             llm_messages.append({"role": role, "content": m.get("content", "")})
 
+    if is_embedded_freellmapi:
+        from .freellmapi_router import router_service
+
+        try:
+            data = await router_service.chat_completion(
+                llm_messages,
+                model=model_name,
+                temperature=0.3,
+                max_tokens=2000,
+                timeout=45.0,
+            )
+            reply = _strip_thinking_blocks(data["choices"][0]["message"]["content"])
+            usage = data.get("usage") or {}
+            return {
+                "reply": reply.strip(),
+                "llm_cost_usd": 0.0,
+                "total_tokens": int(usage.get("total_tokens") or 0),
+            }
+        except Exception as exc:
+            raise _ReadableLLMError(exc) from exc
+
     url = f"{base_url}/chat/completions"
     headers = {
-        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://github.com/MarcosViniicius/HiAnoter"
         headers["X-Title"] = "HiAnoter-Lite"
@@ -740,6 +804,8 @@ DIRETRIZES DE ATENDIMENTO:
     try:
         async with httpx.AsyncClient(timeout=45) as client:
             resp = await client.post(url, json=payload, headers=headers)
+            if provider == "hianoter" and resp.status_code == 429:
+                raise _ReadableLLMError("O limite do modo patrocinado foi atingido. Tente novamente mais tarde.")
             resp.raise_for_status()
             data = resp.json()
             choice = data["choices"][0]

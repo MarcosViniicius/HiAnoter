@@ -58,6 +58,16 @@ def export_settings(include_secrets: bool = False) -> dict[str, Any]:
         },
         "ai": {
             "llm_provider": s.llm_provider,
+            "default_llm_provider": s.default_llm_provider,
+            "openai_llm_model": s.openai_llm_model,
+            "openai_llm_base_url": s.openai_llm_base_url,
+            "gemini_llm_model": s.gemini_llm_model,
+            "gemini_llm_base_url": s.gemini_llm_base_url,
+            "freellmapi_mode": s.freellmapi_mode,
+            "freellmapi_model": s.freellmapi_model,
+            "freellmapi_base_url": s.freellmapi_base_url,
+            "custom_llm_model": s.custom_llm_model,
+            "custom_llm_base_url": s.custom_llm_base_url,
             "llm_model": s.llm_model,
             "llm_base_url": s.llm_base_url,
             "openrouter_model": s.openrouter_model,
@@ -68,7 +78,12 @@ def export_settings(include_secrets: bool = False) -> dict[str, Any]:
         },
         "transcription": {
             "transcription_provider": s.transcription_provider,
+            "default_transcription_provider": s.default_transcription_provider,
             "openrouter_whisper_model": s.openrouter_whisper_model,
+            "openai_transcription_model": s.openai_transcription_model,
+            "groq_transcription_model": s.groq_transcription_model,
+            "custom_transcription_model": s.custom_transcription_model,
+            "custom_transcription_base_url": s.custom_transcription_base_url,
             "whisper_model": s.whisper_model,
             "whisper_device": s.whisper_device,
             "whisper_engine": s.whisper_engine,
@@ -93,10 +108,18 @@ def export_settings(include_secrets: bool = False) -> dict[str, Any]:
             settings_payload["ai"]["openai_api_key"] = s.openai_api_key
         if is_real_secret(s.gemini_api_key):
             settings_payload["ai"]["gemini_api_key"] = s.gemini_api_key
+        if is_real_secret(s.freellmapi_api_key):
+            settings_payload["ai"]["freellmapi_api_key"] = s.freellmapi_api_key
+        if is_real_secret(s.custom_llm_api_key):
+            settings_payload["ai"]["custom_llm_api_key"] = s.custom_llm_api_key
         if is_real_secret(s.llm_api_key):
             settings_payload["ai"]["llm_api_key"] = s.llm_api_key
         if is_real_secret(s.notion_api_key):
             settings_payload["integrations"]["notion_api_key"] = s.notion_api_key
+        if is_real_secret(s.groq_api_key):
+            settings_payload["transcription"]["groq_api_key"] = s.groq_api_key
+        if is_real_secret(s.custom_transcription_api_key):
+            settings_payload["transcription"]["custom_transcription_api_key"] = s.custom_transcription_api_key
 
     return {
         "format": SETTINGS_FORMAT_ID,
@@ -249,6 +272,7 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
             "active_transcription_id": r.active_transcription_id,
             "active_summary_id": r.active_summary_id,
             "transcription_provider": r.transcription_provider,
+            "llm_provider": r.llm_provider,
             "whisper_model": r.whisper_model,
             "language": r.language,
             "audio_preprocessing": r.audio_preprocessing,
@@ -631,6 +655,9 @@ async def restore_full_backup_zip(
                         active_transcription_id=r.get("active_transcription_id"),
                         active_summary_id=r.get("active_summary_id"),
                         transcription_provider=r.get("transcription_provider"),
+                        llm_provider=r.get("llm_provider") if r.get("llm_provider") in (
+                            "hianoter", "openrouter", "openai", "gemini", "freellmapi", "custom", "none",
+                        ) else None,
                         whisper_model=r.get("whisper_model"),
                         language=r.get("language"),
                         audio_preprocessing=bool(r.get("audio_preprocessing", False)),

@@ -1,0 +1,34 @@
+# HiAnoter
+
+> Plataforma open-source unificada (Desktop/Web + App Android embarcado) para gravação de áudio, transcrição local/nuvem (Whisper), resumos científicos multimodais, mapas mentais interativos e chat contextual com IA.
+
+## Entrada e Guias Principais
+- [README.md](README.md): Visão geral do projeto, início rápido (Desktop/Web e Android), recursos e comandos de teste.
+- [AGENTS.md](AGENTS.md): Guia operacional obrigatório para agentes de IA (regras de edição, contratos Java/Python/Capacitor, runbook de build, testes e deploy).
+- [CHANGELOG.md](CHANGELOG.md): Histórico consolidado de versões e correções.
+
+## Documentação Técnica e Deploy
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Arquitetura completa (FastAPI, SQLite/7 tabelas, pipeline, engines Whisper, pré-processamento de áudio, documentos multimodais, segurança PBKDF2 e stack embarcada Android).
+- [docs/DESKTOP-DEPLOY.md](docs/DESKTOP-DEPLOY.md): Execução local, modo dev, aceleração GPU (CUDA/Vulkan/Metal), rede local, deploy em produção Linux/VPS (Caddy/Nginx + systemd) e gateway patrocinado.
+- [docs/ANDROID.md](docs/ANDROID.md): Build Android (Capacitor 8 + Chaquopy 17 / CPython 3.13 + whisper.cpp v1.9.5 JNI), requisitos, Android Studio, emulador, wheels nativos e troubleshooting.
+- [docs/PLAYSTORE.md](docs/PLAYSTORE.md): Publicação na Google Play, AdMob/UMP, modo patrocinado, serviços em primeiro plano, segurança dos dados e política de privacidade (GitHub Pages).
+- [docs/API.md](docs/API.md): Referência completa de endpoints HTTP/SSE, autenticação, webhooks e variáveis de ambiente.
+
+## Pontos de Entrada do Código e Scripts
+- `VERSION`: Fonte única de versão (`1.2.5 Beta`) consumida por backend, frontend e `build.gradle`.
+- `run.bat` / `run.sh`: Atalhos na raiz para rodar a versão Desktop/Web.
+- `android.cmd`: Atalho Windows na raiz para `debug`, `install`, `release`, `release-next` e `keystore`.
+- `scripts/verify-all.py`: Verificador único (paridade Web/Android + testes backend/frontend/E2E + APK opcional).
+- `scripts/desktop/`: `run.ps1`, `run.sh`, `setup.bat`, `setup.ps1`, `setup.sh`, `build-whisper-cpp.ps1`, `build-whisper-cpp.sh`.
+- `scripts/android/`: `android-debug.ps1`, `android-release.ps1`, `android-keystore.ps1`, `android-env.ps1`, `build-android-wheels.ps1`, `build-android-wheels.sh`, `generate_android_icons.py`.
+- `backend/requirements-core.txt` / `backend/requirements-desktop.txt`: Dependências compartilhadas (lidas também pelo Gradle/Chaquopy) e exclusivas do desktop.
+- `backend/app/platform.py`: Camada única de abstração de plataforma do backend (`is_android`, mídia, pré-processamento, threads).
+- `backend/app/main.py`: Aplicação FastAPI, middleware de autenticação, CORS, lifespan e serving da SPA.
+- `backend/app/config.py`: Fonte única de configuração viva (`.env` + `<DATA_DIR>/settings.json` cifrado).
+- `backend/app/models.py`: Modelos SQLAlchemy (7 tabelas SQLite).
+- `backend/sponsored_gateway.py`: Serviço HTTP independente do modo patrocinado (cotas SQLite + proxy OpenRouter).
+- `frontend/src/lib/platform.ts`: Fachada única de plataforma do frontend (Capacitor, Foreground Service, download, idioma, AdMob).
+- `frontend/src/App.tsx`: Aplicação React 18 + Vite + TypeScript + Tailwind (compartilhada entre web e Android).
+- `frontend/android/app/build.gradle`: Configuração de build Android (lê `VERSION` e `backend/requirements-core.txt` + `android-constraints.txt`).
+- `frontend/android/app/src/main/python/android_boot.py`: Bootstrap do backend embarcado no Android (`127.0.0.1:8765`, `HIANOTER_ANDROID=1`).
+- `.github/workflows/ci.yml`: CI unificado (paridade + backend + frontend + E2E em push/PR; APK em tags `v*`/manual).

@@ -1,6 +1,7 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, ServerCrash } from "lucide-react";
-import { Logomark, Wordmark } from "@/components/Logo";
+import { RefreshCw, ServerCrash } from "lucide-react";
+import { StartupBrand } from "@/components/LaunchAnimation";
 import { Button } from "@/components/ui/button";
 import { getServerUrlOverride, isNativeApp, probeHianoterServer, resolveApiBase, setServerUrlOverride } from "@/lib/native";
 
@@ -12,9 +13,11 @@ const POLL_INTERVAL_MS = 700;
 
 /**
  * No app Android, aguarda o backend embarcado (Python) subir antes de renderizar
- * a interface. Na web não interfere em nada (renderiza imediatamente).
+ * a interface, exibindo uma animação fluida de ondas sonoras.
+ * Na web não interfere em nada (renderiza imediatamente).
  */
 export function NativeBootGate({ children }: { children: React.ReactNode }) {
+  useUiLanguage();
   const native = isNativeApp();
   const remote = native && Boolean(getServerUrlOverride());
   const [state, setState] = useState<BootState>(native ? "checking" : "ready");
@@ -75,53 +78,52 @@ export function NativeBootGate({ children }: { children: React.ReactNode }) {
   if (state === "ready") return <>{children}</>;
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-paper px-8 text-center">
-      <div className="flex flex-col items-center gap-3">
-        <Logomark className="h-14 w-14" />
-        <Wordmark className="text-xl" />
-      </div>
+    <div className="hianoter-startup hianoter-boot-stage" data-state={state}>
+      <div className="startup-content">
+        <StartupBrand />
 
-      {state === "checking" && (
-        <div className="flex flex-col items-center gap-3">
-          <div role="status" className="flex items-center gap-2 text-sm text-ink-soft">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            {remote ? "Conectando ao servidor da rede…" : "Iniciando o motor local…"}
+        {state === "checking" && (
+          <div className="startup-status">
+            <p role="status">
+              {remote ? tr("Conectando ao servidor da rede…") : tr("Preparando o HiAnoter…")}
+            </p>
+            {!remote && elapsed > 8 && (
+              <p className="max-w-xs text-xs leading-relaxed">
+                {tr("A primeira abertura prepara o armazenamento local do aparelho.")}
+              </p>
+            )}
+            {elapsed > 30 && (
+              <p className="font-mono text-[11px] tabular-nums">
+                {elapsed}s
+              </p>
+            )}
           </div>
-          {!remote && elapsed > 6 && (
-            <p className="max-w-xs text-xs text-ink-soft">
-              A primeira abertura pode levar um pouco mais enquanto o aplicativo prepara o armazenamento.
-            </p>
-          )}
-          {elapsed > 30 && (
-            <p className="max-w-xs text-xs text-ink-soft">
-              Ainda iniciando… ({elapsed}s)
-            </p>
-          )}
-        </div>
-      )}
+        )}
 
-      {state === "error" && (
-        <div className="flex max-w-sm flex-col items-center gap-3">
-          <div role="alert" className="flex items-center gap-2 text-sm font-medium text-danger-fg">
-            <ServerCrash className="h-4 w-4" />
-            {remote ? "Não foi possível conectar ao servidor da rede." : "Não foi possível iniciar o motor local."}
+        {state === "error" && (
+          <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-danger-line bg-surface p-5 shadow-soft">
+            <div role="alert" className="flex items-center gap-2 text-sm font-medium text-danger-fg">
+              <ServerCrash className="h-4 w-4" />
+              {remote ? tr("Não foi possível conectar ao servidor da rede.") : tr("Não foi possível iniciar o aplicativo.")}
+            </div>
+            <p className="text-xs text-ink-soft leading-relaxed">
+              {remote
+                ? tr("Verifique se o servidor está ligado e se o celular está na mesma rede.")
+                : tr("Se o problema persistir, confira o espaço livre e reabra o aplicativo.")}
+            </p>
+            <Button variant="surface" size="sm" onClick={retry}>
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              {tr("Tentar novamente")}
+            </Button>
           </div>
-          <p className="text-xs text-ink-soft">
-            {remote
-              ? "Verifique se o servidor está ligado e se o celular está na mesma rede."
-              : "Se o problema persistir, confira o espaço livre e reabra o aplicativo."}
-          </p>
-          <Button variant="surface" size="sm" onClick={retry}>
-            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-            Tentar novamente
+        )}
+
+        {remote && (
+          <Button variant="surface" size="sm" className="border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white" onClick={useLocalServer}>
+            {tr("Usar neste aparelho")}
           </Button>
-        </div>
-      )}
-      {remote && (
-        <Button variant="surface" size="sm" onClick={useLocalServer}>
-          Usar neste aparelho
-        </Button>
-      )}
+        )}
+      </div>
     </div>
   );
 }

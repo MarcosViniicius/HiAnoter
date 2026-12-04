@@ -20,6 +20,13 @@ export default {
       "2xl": "1536px",
     },
     extend: {
+      borderRadius: {
+        md: "0.5rem",
+        lg: "0.75rem",
+        xl: "1rem",
+        "2xl": "1.4rem",
+        "3xl": "1.9rem",
+      },
       colors: {
         paper: "rgb(var(--bg-paper) / <alpha-value>)",
         surface: "rgb(var(--bg-surface) / <alpha-value>)",
@@ -38,6 +45,7 @@ export default {
           deep: "#0A5B51",
           soft: "rgb(var(--accent-soft) / <alpha-value>)",
           line: "rgb(var(--accent-line) / <alpha-value>)",
+          ink: "rgb(var(--accent-ink) / <alpha-value>)",
           onDark: "#6FD2C1",
         },
         night: {
@@ -45,7 +53,7 @@ export default {
           soft: "#2B2720",
           text: "#ECE7DA",
           muted: "#A8A192",
-          faint: "#74705F",
+          faint: "#A29A88",
           line: "#3B362B",
         },
         warn: { fg: "#D97706", bg: "rgb(var(--bg-subtle) / <alpha-value>)", line: "rgb(var(--border-line) / <alpha-value>)" },
@@ -123,7 +131,6 @@ export default {
         },
       },
       zIndex: {
-        grain: "5",
         sticky: "40",
       },
     },

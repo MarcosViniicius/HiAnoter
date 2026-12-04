@@ -37,6 +37,7 @@ public final class HianoterNative {
     /** Progresso 0–100 reportado de volta ao Python durante a transcrição. */
     public interface ProgressCallback {
         void onProgress(int pct);
+        boolean isCancelled();
     }
 
     private HianoterNative() {}
@@ -54,30 +55,37 @@ public final class HianoterNative {
             String language,
             int threads,
             String workDir,
+            boolean pcm16kMono,
             ProgressCallback callback) {
-        File wav = new File(workDir, "hianoter_decode_" + UUID.randomUUID() + ".wav");
+        File wav = pcm16kMono ? new File(audioPath) : new File(workDir, "hianoter_decode_" + UUID.randomUUID() + ".wav");
         ScheduledFuture<?> updates = null;
         byte[] result;
         try {
             if (callback != null) callback.onProgress(0);
-            if (!AudioTools.decodeToWav16kMono(audioPath, wav.getAbsolutePath())) {
+            if (!pcm16kMono && !AudioTools.decodeToWav16kMono(audioPath, wav.getAbsolutePath(),
+                    () -> callback != null && callback.isCancelled())) {
                 throw new IllegalStateException("falha ao decodificar o áudio");
             }
-            ByteBuffer progress = ByteBuffer.allocateDirect(Integer.BYTES);
+            ByteBuffer progress = ByteBuffer.allocateDirect(2 * Integer.BYTES);
             if (callback != null) {
+                if (callback.isCancelled()) nativeCancel(progress);
                 callback.onProgress(2);
                 updates = PROGRESS_EXECUTOR.scheduleWithFixedDelay(new Runnable() {
                     private int lastReport = 2;
 
                     @Override
                     public void run() {
+                        if (callback.isCancelled()) {
+                            nativeCancel(progress);
+                            return;
+                        }
                         int current = nativeProgress(progress);
                         if (current > lastReport) {
                             lastReport = current;
                             callback.onProgress(current);
                         }
                     }
-                }, 500, 500, TimeUnit.MILLISECONDS);
+                }, 200, 200, TimeUnit.MILLISECONDS);
             }
             result = nativeTranscribe(
                     wav.getAbsolutePath(),
@@ -88,7 +96,7 @@ public final class HianoterNative {
         } finally {
             if (updates != null) updates.cancel(false);
             //noinspection ResultOfMethodCallIgnored
-            wav.delete();
+            if (!pcm16kMono) wav.delete();
         }
         if (callback != null) callback.onProgress(100);
         return new String(result, StandardCharsets.UTF_8);
@@ -98,11 +106,16 @@ public final class HianoterNative {
             String wavPath, String modelPath, String language, int threads, ByteBuffer progress);
 
     private static native int nativeProgress(ByteBuffer progress);
+    private static native void nativeCancel(ByteBuffer progress);
 
     // ------------------------------------------------------------------ áudio
 
     public static boolean decodeToWav16kMono(String input, String output) {
         return AudioTools.decodeToWav16kMono(input, output);
+    }
+
+    public static boolean decodeToWav16kMonoLimited(String input, String output, int maxFrames) {
+        return AudioTools.decodeToWav16kMono(input, output, maxFrames);
     }
 
     /** @return caminho do arquivo realmente gravado ("." vazio em falha). */

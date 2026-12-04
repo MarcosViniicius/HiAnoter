@@ -1,8 +1,11 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { tr, useUiLanguage } from "@/lib/ui-language";
+import { Children, cloneElement, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   CheckSquare,
+  Clock,
   Download,
   ExternalLink,
   FileCode,
@@ -29,6 +32,69 @@ import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
 import type { Recording } from "@/types";
 
+const TIMESTAMP_TOKEN_RE = /\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g;
+
+function parseTimestampToSeconds(label: string): number {
+  const parts = label.split(":").map((n) => Number(n));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return parts[0] * 60 + parts[1];
+}
+
+function seekMainPlayer(seconds: number) {
+  const audio =
+    document.querySelector<HTMLAudioElement>('audio[data-player="main-recording-player"]') ||
+    document.querySelector<HTMLAudioElement>("audio");
+  if (audio && Number.isFinite(seconds)) {
+    audio.currentTime = seconds;
+    void audio.play().catch(() => undefined);
+  }
+}
+
+function renderWithClickableTimestamps(node: ReactNode): ReactNode {
+  return Children.map(node, (child, idx) => {
+    if (typeof child === "string") {
+      if (!child.includes("[") || !TIMESTAMP_TOKEN_RE.test(child)) {
+        TIMESTAMP_TOKEN_RE.lastIndex = 0;
+        return child;
+      }
+      TIMESTAMP_TOKEN_RE.lastIndex = 0;
+      const parts: ReactNode[] = [];
+      let lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = TIMESTAMP_TOKEN_RE.exec(child)) !== null) {
+        if (match.index > lastIndex) {
+          parts.push(child.slice(lastIndex, match.index));
+        }
+        const label = match[1];
+        const secs = parseTimestampToSeconds(label);
+        parts.push(
+          <button
+            key={`ts-${idx}-${match.index}`}
+            type="button"
+            onClick={() => seekMainPlayer(secs)}
+            title={tr("Pular áudio para este instante")}
+            className="mx-0.5 inline-flex items-center gap-0.5 rounded-md border border-accent/25 bg-accent-soft/60 px-1.5 py-0.5 align-baseline font-mono text-[11px] font-semibold leading-none text-accent-ink transition-colors hover:bg-accent hover:text-white no-print"
+          >
+            <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            {label}
+          </button>,
+        );
+        lastIndex = match.index + match[0].length;
+      }
+      if (lastIndex < child.length) {
+        parts.push(child.slice(lastIndex));
+      }
+      return parts;
+    }
+    if (isValidElement<{ children?: ReactNode }>(child) && child.props?.children) {
+      if (child.type === "code" || child.type === "pre") return child;
+      return cloneElement(child, undefined, renderWithClickableTimestamps(child.props.children));
+    }
+    return child;
+  });
+}
+
 export const SummaryPanel = memo(function SummaryPanel({
   recording,
   initialTranscriptionId,
@@ -40,6 +106,7 @@ export const SummaryPanel = memo(function SummaryPanel({
   onOpenHistory?: () => void;
   onOpenDocuments?: () => void;
 }) {
+  useUiLanguage();
   const [reconfigureOpen, setReconfigureOpen] = useState(Boolean(initialTranscriptionId && !recording.summary_markdown));
   const [chatOpen, setChatOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -94,25 +161,35 @@ export const SummaryPanel = memo(function SummaryPanel({
       },
       table({ children }: any) {
         return (
-          <div className="my-4 overflow-x-auto rounded-2xl border border-line bg-surface shadow-soft">
-            <table className="w-full text-left text-sm border-collapse">{children}</table>
+          <div className="my-5 overflow-x-auto rounded-2xl border border-line bg-surface shadow-sm">
+            <table className="w-full text-left text-[13.5px] border-collapse">{children}</table>
           </div>
         );
       },
       th({ children }: any) {
         return (
-          <th className="border-b border-line bg-surface2 px-4 py-2.5 font-bold text-ink">
+          <th className="border-b border-line bg-surface2/90 px-4 py-2.5 text-xs font-bold uppercase tracking-wide text-ink">
             {children}
           </th>
         );
       },
       td({ children }: any) {
-        return <td className="border-b border-line/60 px-4 py-2.5 text-ink-soft">{children}</td>;
+        return (
+          <td className="border-b border-line/50 px-4 py-2.5 text-ink/90 align-top">
+            {renderWithClickableTimestamps(children)}
+          </td>
+        );
+      },
+      p({ children }: any) {
+        return <p>{renderWithClickableTimestamps(children)}</p>;
+      },
+      li({ children }: any) {
+        return <li>{renderWithClickableTimestamps(children)}</li>;
       },
       blockquote({ children }: any) {
         return (
-          <blockquote className="my-4 border-l-4 border-accent bg-accent-soft/30 px-4 py-2 italic text-ink-soft rounded-r-xl">
-            {children}
+          <blockquote className="my-4 rounded-2xl border border-accent/25 border-l-4 border-l-accent bg-accent-soft/35 px-4 py-3 text-ink shadow-sm">
+            {renderWithClickableTimestamps(children)}
           </blockquote>
         );
       },
@@ -221,9 +298,9 @@ export const SummaryPanel = memo(function SummaryPanel({
       )}
 
       {/* Controles de estilo e contexto */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 rounded-2xl border border-line bg-surface p-3 sm:px-4 sm:py-3 no-print">
+      <div className="liquid-surface no-print flex flex-col justify-between gap-2.5 rounded-2xl border border-line bg-surface p-3 sm:flex-row sm:items-center sm:gap-3 sm:px-4 sm:py-3">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent shrink-0">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent-ink shrink-0">
             <Sparkles className="h-4 w-4" />
           </span>
           <span className="text-xs sm:text-[13px] font-semibold text-ink">
@@ -238,7 +315,7 @@ export const SummaryPanel = memo(function SummaryPanel({
             </span>
           )}
           {sourceTv && (
-            <span className="rounded bg-accent/10 px-2 py-0.5 text-[9.5px] sm:text-[10px] font-medium text-accent">
+            <span className="rounded bg-accent/10 px-2 py-0.5 text-[9.5px] sm:text-[10px] font-medium text-accent-ink">
               Áudio v{sourceTv.version_number}
             </span>
           )}
@@ -269,7 +346,7 @@ export const SummaryPanel = memo(function SummaryPanel({
             variant="surface"
             size="sm"
             onClick={() => setReconfigureOpen(true)}
-            className="text-xs font-semibold text-accent border-accent/30 hover:bg-accent/10 h-8 sm:h-9"
+            className="text-xs font-semibold text-accent-ink border-accent/30 hover:bg-accent/10 h-8 sm:h-9"
             title="Reconfigurar modelo, documentos e observações para gerar novo resumo"
           >
             <Wand2 className="h-3.5 w-3.5 mr-1" />
@@ -288,36 +365,42 @@ export const SummaryPanel = memo(function SummaryPanel({
 
       {/* folha do documento */}
       <section
-        aria-label="Conteúdo do Resumo"
-        className="rounded-2xl sm:rounded-3xl border border-line bg-paper p-3.5 sm:p-7 md:p-9 shadow-soft space-y-4 sm:space-y-6"
+        aria-label={tr("Conteúdo do Resumo")}
+        className="min-w-0 space-y-5 rounded-2xl border border-line bg-surface p-4 sm:space-y-6 sm:p-8 shadow-soft"
       >
-        <header className="flex flex-col gap-3 sm:gap-4 border-b border-line pb-4 sm:pb-5">
-          <div className="space-y-1">
+        <header className="flex flex-col gap-3.5 sm:gap-4 border-b border-line pb-4 sm:pb-5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <span className="font-mono text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-accent-deep">
-                {currentStyleMeta.title} [{currentStyleMeta.badge}]
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent/12 px-2.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-accent-ink">
+                {tr(currentStyleMeta.title)} · {tr(currentStyleMeta.badge)}
               </span>
-              <span className="text-ink-faint">·</span>
-              <span className="text-[11px] sm:text-xs text-ink-faint">
-                {wordCount} palavras · ~{readTimeMin} min de leitura
+              <span className="inline-flex items-center gap-1 rounded-full bg-subtle px-2.5 py-0.5 text-[11px] text-ink-soft">
+                <BookOpen className="h-3 w-3 text-ink-faint" aria-hidden="true" />
+                {wordCount} {tr("palavras")} · ~{readTimeMin} min
               </span>
+              {recording.action_items && recording.action_items.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <CheckSquare className="h-3 w-3" aria-hidden="true" />
+                  {recording.action_items.length} {tr("ações")}
+                </span>
+              )}
             </div>
-            <h2 className="font-serif text-xl sm:text-2xl font-bold tracking-tight text-ink sm:text-3xl leading-snug">
+            <h2 className="font-serif text-2xl font-semibold tracking-tight text-ink sm:text-[1.9rem] leading-snug">
               {recording.title}
             </h2>
           </div>
 
           {/* Quick Actions: Chat IA, Copiar & Baixar */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 no-print pt-1">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 no-print pt-0.5">
             <Button
               variant="primary"
               size="sm"
               onClick={() => setChatOpen(true)}
               className="text-xs shadow-soft font-semibold min-h-[38px] sm:min-h-[36px] flex-1 sm:flex-initial justify-center"
-              title="Abrir Assistente para tirar dúvidas sobre esta aula"
+              title={tr("Abrir Assistente para tirar dúvidas sobre esta gravação")}
             >
               <MessageSquareHeart className="h-4 w-4 mr-1.5" />
-              Assistente
+              {tr("Assistente")}
             </Button>
             <Button
               variant="surface"
@@ -328,10 +411,10 @@ export const SummaryPanel = memo(function SummaryPanel({
               {copied ? (
                 <>
                   <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copiado!</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{tr("Copiado!")}</span>
                 </>
               ) : (
-                "Copiar"
+                tr("Copiar")
               )}
             </Button>
             <Button
@@ -339,7 +422,7 @@ export const SummaryPanel = memo(function SummaryPanel({
               size="sm"
               onClick={handleDownloadMarkdown}
               className="text-xs min-h-[38px] sm:min-h-[36px]"
-              title="Baixar resumo como arquivo Markdown (.md)"
+              title={tr("Baixar resumo como arquivo Markdown (.md)")}
             >
               <Download className="h-3.5 w-3.5 mr-1 text-ink-faint" />
               .md
@@ -349,15 +432,15 @@ export const SummaryPanel = memo(function SummaryPanel({
               size="sm"
               onClick={handlePrintPdf}
               className="text-xs min-h-[38px] sm:min-h-[36px]"
-              title="Salvar ou imprimir como documento PDF"
+              title={tr("Salvar ou imprimir como documento PDF")}
             >
-              <Printer className="h-3.5 w-3.5 mr-1 text-accent" />
+              <Printer className="h-3.5 w-3.5 mr-1 text-accent-ink" />
               PDF
             </Button>
             {recording.llm_cost_usd != null && (
               <span
                 className="hidden md:inline rounded-lg bg-subtle px-2 py-1 font-mono text-[11px] text-ink-faint"
-                title="Custo estimado da chamada ao modelo LLM"
+                title={tr("Custo estimado da chamada ao modelo LLM")}
               >
                 ≈ {formatCost(recording.llm_cost_usd)}
               </span>
@@ -366,23 +449,38 @@ export const SummaryPanel = memo(function SummaryPanel({
         </header>
 
         {/* markdown rendered with math / LaTeX */}
-        <div className="summary-markdown-content prose max-w-none text-ink text-sm sm:text-[15px] leading-relaxed sm:leading-[1.85] font-sans">
+        <div className="summary-markdown-content max-w-none font-sans">
           {renderedMarkdown}
         </div>
 
         {/* interactive action items */}
-        {recording.action_items && recording.action_items.length > 0 && (
-          <div className="mt-6 sm:mt-8 rounded-2xl border border-line bg-surface2/60 p-3.5 sm:p-5 shadow-sm">
-            <h3 className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-ink-soft">
-              <span className="flex items-center gap-2">
-                <CheckSquare className="h-4 w-4 text-accent" />
-                Itens de Ação & Tarefas ({recording.action_items.length})
-              </span>
-              <span className="text-[11px] font-normal lowercase text-ink-faint no-print">
-                (clique para marcar)
-              </span>
-            </h3>
-            <ul className="space-y-2 sm:space-y-2.5">
+        {recording.action_items && recording.action_items.length > 0 && (() => {
+          const totalItems = recording.action_items.length;
+          const doneItems = recording.action_items.reduce(
+            (acc, _item, idx) => acc + (checkedItems[idx] ? 1 : 0),
+            0,
+          );
+          const pct = Math.round((doneItems / totalItems) * 100);
+          return (
+          <div className="mt-6 sm:mt-8 rounded-2xl border border-line bg-surface2/60 p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="space-y-2">
+              <h3 className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-ink-soft">
+                <span className="flex items-center gap-2">
+                  <CheckSquare className="h-4 w-4 text-accent-ink" />
+                  {tr("Itens de Ação & Tarefas")} ({totalItems})
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-accent-ink no-print">
+                  {doneItems}/{totalItems} {tr("concluídas")}
+                </span>
+              </h3>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle no-print">
+                <div
+                  className="h-full rounded-full bg-accent transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+            <ul className="space-y-1.5 sm:space-y-2">
               {recording.action_items.map((item, idx) => {
                 const isChecked = Boolean(checkedItems[idx]);
                 return (
@@ -390,14 +488,15 @@ export const SummaryPanel = memo(function SummaryPanel({
                     key={idx}
                     onClick={() => toggleCheckItem(idx)}
                     className={cn(
-                      "flex items-start gap-3 rounded-xl p-2 cursor-pointer transition-colors select-none",
+                      "flex items-start gap-3 rounded-xl p-2.5 cursor-pointer transition-colors select-none",
                       isChecked
                         ? "bg-accent/5 text-ink-faint line-through"
-                        : "hover:bg-surface text-ink",
+                        : "bg-surface/60 hover:bg-surface text-ink",
                     )}
                   >
                     <button
                       type="button"
+                      aria-label={isChecked ? tr("Desmarcar tarefa") : tr("Marcar tarefa como concluída")}
                       className={cn(
                         "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
                         isChecked
@@ -413,7 +512,8 @@ export const SummaryPanel = memo(function SummaryPanel({
               })}
             </ul>
           </div>
-        )}
+          );
+        })()}
       </section>
 
       {/* exportação */}
@@ -429,6 +529,7 @@ export const SummaryPanel = memo(function SummaryPanel({
 });
 
 function CodeBlock({ language, code }: { language?: string; code: string }) {
+  useUiLanguage();
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
 
@@ -438,21 +539,21 @@ function CodeBlock({ language, code }: { language?: string; code: string }) {
       await copyText(code);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch { setCopyError("Não foi possível copiar este trecho."); }
+    } catch { setCopyError(tr("Não foi possível copiar este trecho.")); }
   };
 
   return (
     <div className="relative my-4 rounded-2xl border border-line bg-surface2/90 overflow-hidden shadow-soft not-prose">
       <div className="flex items-center justify-between px-4 py-2 border-b border-line bg-surface text-xs text-ink-faint font-mono">
-        <span className="font-semibold text-accent">{language || "código"}</span>
+        <span className="font-semibold text-accent-ink">{language || "código"}</span>
         <button
           type="button"
           onClick={handleCopy}
           className="flex items-center gap-1 text-[11px] text-ink-soft hover:text-ink transition-colors p-1"
-          title="Copiar trecho de código"
+          title={tr("Copiar trecho de código")}
         >
           {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <FileCode className="h-3.5 w-3.5" />}
-          <span>{copied ? "Copiado!" : "Copiar"}</span>
+          <span>{copied ? tr("Copiado!") : tr("Copiar")}</span>
         </button>
       </div>
       <pre className="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-ink">
@@ -474,6 +575,7 @@ function SummaryMissing({
   isLoading?: boolean;
   isSummarizing?: boolean;
 }) {
+  useUiLanguage();
   const msg = recording.summary_error_message;
 
   if (isSummarizing) {
@@ -484,10 +586,10 @@ function SummaryMissing({
         </div>
         <div className="max-w-md space-y-2">
           <h3 className="text-lg font-bold text-ink">
-            Sintetizando Resumo Analítico...
+            {tr("Sintetizando Resumo Analítico...")}
           </h3>
           <p className="text-xs sm:text-sm text-ink-soft leading-relaxed">
-            O modelo está processando o conteúdo e documentos de apoio. Assim que concluir, o resumo estruturado aparecerá aqui em tempo real.
+            {tr("O modelo está processando o conteúdo e documentos de apoio. Assim que concluir, o resumo estruturado aparecerá aqui em tempo real.")}
           </p>
         </div>
       </div>
@@ -502,10 +604,10 @@ function SummaryMissing({
 
       <div className="max-w-md mx-auto space-y-1.5">
         <h3 className="text-lg font-bold text-ink">
-          Pronto para Gerar o Resumo Inteligente
+          {tr("Pronto para Gerar o Resumo Inteligente")}
         </h3>
         <p className="text-xs sm:text-sm text-ink-soft leading-relaxed">
-          Configure os documentos de apoio, o modelo analítico e gere o resumo com suporte total a fórmulas matemáticas e códigos.
+          {tr("Configure os documentos de apoio, o modelo analítico e gere o resumo com suporte total a fórmulas matemáticas e códigos.")}
         </p>
         {msg && (
           <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded-lg p-2.5">
@@ -523,7 +625,7 @@ function SummaryMissing({
           className="shadow-depth font-bold"
         >
           <Wand2 className="h-4 w-4 mr-2" />
-          Configurar e Gerar Resumo
+          {tr("Configurar e Gerar Resumo")}
         </Button>
         {msg && (
           <Button
@@ -532,7 +634,7 @@ function SummaryMissing({
             onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
             className="font-semibold"
           >
-            Abrir Configurações
+            {tr("Abrir Configurações")}
           </Button>
         )}
       </div>
@@ -547,6 +649,7 @@ function ExportPanel({
   recording: Recording;
   onPrintPdf: () => void;
 }) {
+  useUiLanguage();
   const exportMutation = useExportNotion();
   const exporting = exportMutation.isPending;
 
@@ -554,17 +657,17 @@ function ExportPanel({
     <div className="space-y-4 rounded-3xl border border-line bg-surface p-5 sm:p-6 shadow-soft no-print">
       <div className="flex items-center justify-between">
         <h3 className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-          Exportações & Downloads
+          {tr("Exportações & Downloads")}
         </h3>
         {recording.notion_page_url && (
           <a
             href={recording.notion_page_url}
             target="_blank"
             rel="noreferrer"
-            className="flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+            className="flex items-center gap-1 text-xs font-medium text-accent-ink hover:underline"
           >
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-            <span>Página no Notion</span>
+            <span>{tr("Página no Notion")}</span>
             <ExternalLink className="h-3 w-3" />
           </a>
         )}
@@ -589,10 +692,10 @@ function ExportPanel({
           }}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
-          <FileText className="h-4 w-4 text-accent shrink-0" />
+          <FileText className="h-4 w-4 text-accent-ink shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Baixar .MD</p>
-            <p className="text-[10px] text-ink-faint">Markdown com LaTeX nativo</p>
+            <p className="font-bold">{tr("Baixar .MD")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Markdown com LaTeX nativo")}</p>
           </div>
         </button>
 
@@ -602,10 +705,10 @@ function ExportPanel({
           onClick={onPrintPdf}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
-          <Printer className="h-4 w-4 text-accent shrink-0" />
+          <Printer className="h-4 w-4 text-accent-ink shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Salvar como PDF</p>
-            <p className="text-[10px] text-ink-faint">Fórmulas renderizadas com KaTeX</p>
+            <p className="font-bold">{tr("Salvar como PDF")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Fórmulas renderizadas com KaTeX")}</p>
           </div>
         </button>
 
@@ -617,8 +720,8 @@ function ExportPanel({
         >
           <FileCode className="h-4 w-4 text-emerald-500 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Legendas .SRT</p>
-            <p className="text-[10px] text-ink-faint">Sincronizado para YouTube / VLC</p>
+            <p className="font-bold">{tr("Legendas .SRT")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Sincronizado para YouTube / VLC")}</p>
           </div>
         </a>
 
@@ -630,8 +733,8 @@ function ExportPanel({
         >
           <Download className="h-4 w-4 text-sky-500 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Legendas .VTT</p>
-            <p className="text-[10px] text-ink-faint">Padrão WebVTT para navegadores</p>
+            <p className="font-bold">{tr("Legendas .VTT")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Padrão WebVTT para navegadores")}</p>
           </div>
         </a>
 
@@ -643,8 +746,8 @@ function ExportPanel({
         >
           <Download className="h-4 w-4 text-violet-500 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Pacote .MD</p>
-            <p className="text-[10px] text-ink-faint">Resumo + tarefas + transcrição</p>
+            <p className="font-bold">{tr("Pacote .MD")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Resumo + tarefas + transcrição")}</p>
           </div>
         </a>
 
@@ -656,8 +759,8 @@ function ExportPanel({
         >
           <Download className="h-4 w-4 text-indigo-500 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Obsidian .MD</p>
-            <p className="text-[10px] text-ink-faint">Com front-matter e tags</p>
+            <p className="font-bold">{tr("Obsidian .MD")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Com front-matter e tags")}</p>
           </div>
         </a>
 
@@ -669,8 +772,8 @@ function ExportPanel({
         >
           <Download className="h-4 w-4 text-amber-500 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="font-bold">Flashcards Anki</p>
-            <p className="text-[10px] text-ink-faint">Conceitos e tarefas (.txt)</p>
+            <p className="font-bold">{tr("Flashcards Anki")}</p>
+            <p className="text-[10px] text-ink-faint">{tr("Conceitos e tarefas (.txt)")}</p>
           </div>
         </a>
       </div>
@@ -679,10 +782,10 @@ function ExportPanel({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-line/60">
         <div className="space-y-0.5">
           <p className="text-xs font-semibold text-ink">
-            Sincronizar com Notion
+            {tr("Sincronizar com Notion")}
           </p>
           <p className="text-[10px] sm:text-[11px] text-ink-faint">
-            Envia o resumo e tarefas para seu workspace no Notion.
+            {tr("Envia o resumo e tarefas para seu workspace no Notion.")}
           </p>
         </div>
         <Button
@@ -694,7 +797,7 @@ function ExportPanel({
           className="justify-center font-medium text-xs"
         >
           {!exporting && <ExternalLink className="h-3 w-3 mr-1" />}
-          Exportar para o Notion
+          {tr("Exportar para o Notion")}
         </Button>
       </div>
     </div>
@@ -702,14 +805,15 @@ function ExportPanel({
 }
 
 function SummaryGeneratingLoader({ style, recordingId }: { style?: string; recordingId?: string }) {
+  useUiLanguage();
   const [stepIndex, setStepIndex] = useState(0);
   const steps = [
-    "Conectando ao modelo de inteligência artificial…",
-    "Analisando transcrição e documentos contextuais…",
-    "Estruturando seções e refinando pontos essenciais…",
-    "Formatando equações matemáticas (LaTeX) e códigos…",
-    "Extraindo itens de ação e deliberações-chave…",
-    "Finalizando formatação do resumo em Markdown…",
+    tr("Conectando ao modelo de inteligência artificial…"),
+    tr("Analisando transcrição e documentos contextuais…"),
+    tr("Estruturando seções e refinando pontos essenciais…"),
+    tr("Formatando equações matemáticas (LaTeX) e códigos…"),
+    tr("Extraindo itens de ação e deliberações-chave…"),
+    tr("Finalizando formatação do resumo em Markdown…"),
   ];
 
   useEffect(() => {
@@ -731,12 +835,12 @@ function SummaryGeneratingLoader({ style, recordingId }: { style?: string; recor
       </div>
 
       <div className="max-w-md space-y-2">
-        <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1 text-xs font-semibold text-accent">
+        <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1 text-xs font-semibold text-accent-ink">
           <Wand2 className="h-3.5 w-3.5 animate-spin" />
-          Gerando Resumo: {styleMeta.title}
+          {tr("Gerando Resumo:")}{" "}{styleMeta.title}
         </div>
         <h3 className="text-lg sm:text-xl font-bold text-ink">
-          Processando Conteúdo com IA
+          {tr("Processando Conteúdo com IA")}
         </h3>
         <p className="text-xs sm:text-sm text-ink-soft min-h-[22px] transition-all duration-300">
           {steps[stepIndex]}
@@ -754,7 +858,7 @@ function SummaryGeneratingLoader({ style, recordingId }: { style?: string; recor
       </div>
 
       <p className="text-[11px] text-ink-faint">
-        O modelo de IA está sintetizando a transcrição e os anexos.
+        {tr("O modelo de IA está sintetizando a transcrição e os anexos.")}
       </p>
     </div>
   );

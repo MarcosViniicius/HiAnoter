@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { runCase, openImport } = require('./fixture.cjs');
+const { runCase, openImport, openRecordingStudio } = require('./fixture.cjs');
 const { artifacts } = require('./runtime.cjs');
 const path = require('node:path');
 
@@ -72,7 +72,7 @@ const path = require('node:path');
   });
 
   for (const draft of [false, true]) await runCase({ failures: { text: 1, ...(draft ? {} : { process: 1 }) } }, async ({ page, calls, records }) => {
-    await page.getByTitle('Iniciar Gravação', { exact: true }).click();
+    await openRecordingStudio(page);
     const studio = page.getByRole('dialog', { name: 'Estúdio de Gravação ao Vivo', exact: true });
     await studio.getByRole('button', { name: 'Iniciar Gravação Agora', exact: true }).click();
     const activeStudio = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Gravando Áudio ao Vivo', exact: true }) });

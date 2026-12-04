@@ -1,3 +1,4 @@
+import type { AudioAiProvider, SummaryAiProvider } from "@/lib/engine-choices";
 import type { TranscriptionProvider } from "@/lib/transcription";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -104,6 +105,7 @@ export function useUploadRecording() {
       deferred,
       summaryStyle,
       transcriptionProvider,
+      llmProvider,
       whisperModel,
       language,
       audioPreprocessing,
@@ -114,6 +116,7 @@ export function useUploadRecording() {
       deferred?: boolean;
       summaryStyle?: string;
       transcriptionProvider?: TranscriptionProvider;
+      llmProvider?: AudioAiProvider;
       whisperModel?: string;
       language?: string;
       audioPreprocessing?: boolean;
@@ -124,6 +127,7 @@ export function useUploadRecording() {
         deferred,
         summaryStyle,
         transcriptionProvider,
+      llmProvider,
         whisperModel,
         language,
         audioPreprocessing,
@@ -163,7 +167,8 @@ export function useUploadRecording() {
         active_summary_id: null,
         transcription_versions: [],
         summary_versions: [],
-        transcription_provider: null,
+        transcription_provider: data.transcription_provider ?? null,
+        llm_provider: data.llm_provider,
         whisper_model: null,
         language: null,
       };
@@ -200,14 +205,52 @@ export function useCreateMaterialsSession() {
 export function useProcessRecording() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, summaryStyle, language, audioPreprocessing }: { id: string; summaryStyle?: string; language?: string; audioPreprocessing?: boolean }) =>
-      api.process(id, { summary_style: summaryStyle, language, audio_preprocessing: audioPreprocessing }),
+    mutationFn: ({
+      id,
+      summaryStyle,
+      transcriptionProvider,
+      whisperModel,
+      llmProvider,
+      language,
+      audioPreprocessing,
+    }: {
+      id: string;
+      summaryStyle?: string;
+      transcriptionProvider?: TranscriptionProvider;
+      whisperModel?: string;
+      llmProvider?: string;
+      language?: string;
+      audioPreprocessing?: boolean;
+    }) =>
+      api.process(id, {
+        summary_style: summaryStyle,
+        transcription_provider: transcriptionProvider,
+        whisper_model: whisperModel,
+        llm_provider: llmProvider,
+        language,
+        audio_preprocessing: audioPreprocessing,
+      }),
     onSuccess: (data) => {
       queryClient.setQueryData(["recording", data.id], data);
       updateListCache(queryClient, data);
       queryClient.invalidateQueries({ queryKey: ["recordings"] });
       queryClient.invalidateQueries({ queryKey: ["recording_history", data.id] });
       queryClient.invalidateQueries({ queryKey: ["recording_documents", data.id] });
+    },
+  });
+}
+
+export function useCancelTranscription() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.cancelTranscription,
+    onSuccess: (data) => {
+      queryClient.setQueryData(["recording", data.id], data);
+      updateListCache(queryClient, data);
+      void queryClient.invalidateQueries({ queryKey: ["recordings"] });
+    },
+    onError: (_error, id) => {
+      void queryClient.invalidateQueries({ queryKey: ["recording", id] });
     },
   });
 }
@@ -255,7 +298,7 @@ export function useSummarizeRecording() {
 export function useGenerateMindmap() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.generateMindmap(id),
+    mutationFn: ({ id, provider }: { id: string; provider: SummaryAiProvider }) => api.generateMindmap(id, provider),
     onSuccess: (data) => {
       queryClient.setQueryData(["recording", data.id], data);
       updateListCache(queryClient, data);
@@ -284,16 +327,18 @@ export function useTranscribeRecording() {
     mutationFn: ({
       id,
       provider,
+      llmProvider,
       whisperModel,
       language,
       audioPreprocessing,
     }: {
       id: string;
       provider?: TranscriptionProvider;
+      llmProvider?: AudioAiProvider;
       whisperModel?: string;
       language?: string;
       audioPreprocessing?: boolean;
-    }) => api.transcribe(id, { provider, whisper_model: whisperModel, language, audio_preprocessing: audioPreprocessing }),
+    }) => api.transcribe(id, { provider, llm_provider: llmProvider, whisper_model: whisperModel, language, audio_preprocessing: audioPreprocessing }),
     onSuccess: (data) => {
       queryClient.setQueryData(["recording", data.id], data);
       updateListCache(queryClient, data);

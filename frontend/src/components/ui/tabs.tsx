@@ -41,7 +41,7 @@ export function Tabs({
       aria-label="Seções da gravação"
       onKeyDown={handleKeyDown}
       className={cn(
-        "flex items-center gap-1 sm:gap-1.5 rounded-2xl border border-line bg-surface/90 p-1 sm:p-1.5 shadow-soft backdrop-blur-md overflow-x-auto no-scrollbar touch-pan-x",
+        "liquid-tabbar grid grid-cols-3 gap-1 rounded-2xl border border-line bg-surface p-1 md:flex md:flex-wrap md:items-center",
         className,
       )}
     >
@@ -54,17 +54,19 @@ export function Tabs({
               refs.current[i] = el;
             }}
             role="tab"
+            id={`recording-tab-${tab.id}`}
+            aria-controls="recording-tab-panel"
             aria-selected={active}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(tab.id)}
             className={cn(
-              "relative flex shrink-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-3 sm:px-3.5 py-2 sm:py-2.5 min-h-[40px] sm:min-h-[44px] text-xs sm:text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 touch-tap whitespace-nowrap active:scale-[0.98]",
+              "liquid-control relative flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 text-xs font-medium focus-visible:ring-inset md:gap-2 md:px-3 md:text-[13px]",
               active
-                ? "bg-accent text-white shadow-soft"
+                ? "bg-accent-soft font-semibold text-accent-ink"
                 : "text-ink-soft hover:bg-subtle/80 hover:text-ink",
             )}
           >
-            <span className={cn("transition-colors shrink-0", active ? "text-white" : "text-ink-faint")}>
+            <span aria-hidden="true" className={cn("hidden shrink-0 xs:inline-flex", active ? "text-accent-ink" : "text-ink-faint")}>
               {tab.icon}
             </span>
             <span>{tab.label}</span>

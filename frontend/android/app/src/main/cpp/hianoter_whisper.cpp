@@ -10,6 +10,7 @@
 
 #include <android/log.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -115,8 +116,12 @@ WavInfo parse_wav(const std::string &path) {
 
 // The Java worker reads this per-job buffer without a callback from whisper.cpp.
 int32_t *progress_address(JNIEnv *env, jobject buffer) {
-    if (!buffer || env->GetDirectBufferCapacity(buffer) != sizeof(int32_t)) return nullptr;
+    if (!buffer || env->GetDirectBufferCapacity(buffer) != 2 * sizeof(int32_t)) return nullptr;
     return static_cast<int32_t *>(env->GetDirectBufferAddress(buffer));
+}
+
+bool is_cancelled(const int32_t *progress) {
+    return progress && __atomic_load_n(progress + 1, __ATOMIC_RELAXED) != 0;
 }
 
 bool read_java_string(JNIEnv *env, jstring input, std::string &value) {
@@ -135,6 +140,12 @@ Java_com_hianoter_app_HianoterNative_nativeProgress(JNIEnv *env, jclass, jobject
     return progress ? __atomic_load_n(progress, __ATOMIC_RELAXED) : 0;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_hianoter_app_HianoterNative_nativeCancel(JNIEnv *env, jclass, jobject buffer) {
+    auto *progress = progress_address(env, buffer);
+    if (progress) __atomic_store_n(progress + 1, 1, __ATOMIC_RELAXED);
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_hianoter_app_HianoterNative_nativeTranscribe(
         JNIEnv *env, jclass /*cls*/, jstring jWavPath, jstring jModelPath,
@@ -151,6 +162,10 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
     std::ifstream audio;
 
     do {
+        if (is_cancelled(progress)) {
+            result = "{\"error\":\"transcrição cancelada\"}";
+            break;
+        }
         WavInfo info = parse_wav(wavPath);
         if (!info.ok) {
             LOGE("WAV inválido (esperado PCM 16-bit mono 16 kHz): %s", wavPath.c_str());
@@ -190,7 +205,10 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
             audio.seekg(info.dataOffset + processed * 2, std::ios::beg);
             audio.read(reinterpret_cast<char *>(raw.data()), chunk * 2);
             const long got = static_cast<long>(audio.gcount()) / 2;
-            if (got <= 0) break;
+            if (got != chunk) {
+                result = "{\"error\":\"áudio incompleto durante a leitura\"}";
+                break;
+            }
             if (got < 100) {  // janela curta demais para o decoder
                 processed += got;
                 continue;
@@ -208,14 +226,35 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
             wparams.translate = false;
             wparams.single_segment = false;
             wparams.suppress_blank = true;
+            wparams.suppress_nst = true;          // evita tokens de não-fala ([música], etc.)
+            wparams.no_speech_thold = 0.6f;       // descarta janelas predominantemente silenciosas
+            wparams.entropy_thold = 2.4f;         // corta alucinações de baixa compressão
             wparams.no_context = true;
             wparams.n_threads = jThreads > 0 ? jThreads : 4;
             wparams.language = language.empty() ? "auto" : language.c_str();
+            struct AbortState {
+                std::chrono::steady_clock::time_point deadline;
+                const int32_t *progress;
+            } abortState{std::chrono::steady_clock::now() + std::chrono::minutes(5), progress};
+            wparams.abort_callback_user_data = &abortState;
+            wparams.abort_callback = [](void *data) {
+                const auto *state = static_cast<AbortState *>(data);
+                return is_cancelled(state->progress) || std::chrono::steady_clock::now() >= state->deadline;
+            };
 
-            if (whisper_full(ctx, wparams, window.data(), static_cast<int>(got)) != 0) {
+            const int code = whisper_full(ctx, wparams, window.data(), static_cast<int>(got));
+            if (is_cancelled(progress)) {
+                result = "{\"error\":\"transcrição cancelada\"}";
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= abortState.deadline) {
+                result = "{\"error\":\"o motor local excedeu o tempo de espera\"}";
+                break;
+            }
+            if (code != 0) {
                 LOGE("whisper_full falhou na janela em %ld", processed);
-                processed += got;
-                continue;
+                result = "{\"error\":\"o motor local falhou ao transcrever um trecho\"}";
+                break;
             }
 
             const double windowOffsetSec = static_cast<double>(processed) / kSampleRate;
@@ -225,6 +264,8 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
                 if (text == nullptr) continue;
                 std::string piece = trim(text);
                 if (piece.empty()) continue;
+                // Whisper frequentemente inventa cumprimentos em silêncio/ruído fraco.
+                if (whisper_full_get_segment_no_speech_prob(ctx, i) > 0.6f) continue;
                 const double t0 = windowOffsetSec + whisper_full_get_segment_t0(ctx, i) / 100.0;
                 const double t1 = windowOffsetSec + whisper_full_get_segment_t1(ctx, i) / 100.0;
 
@@ -243,9 +284,11 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
             if (progress) __atomic_store_n(progress, 2 + static_cast<int>(pct * 0.97), __ATOMIC_RELAXED);
         }
 
-        result = "{\"text\":\"" + json_escape(fullText) + "\","
-                 "\"duration\":" + std::to_string(duration) + ","
-                 "\"segments\":[" + segmentsJson + "]}";
+        if (result.empty()) {
+            result = "{\"text\":\"" + json_escape(fullText) + "\","
+                     "\"duration\":" + std::to_string(duration) + ","
+                     "\"segments\":[" + segmentsJson + "]}";
+        }
     } while (false);
 
     if (ctx != nullptr) whisper_free(ctx);

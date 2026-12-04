@@ -1,0 +1,174 @@
+.hianoter-startup {
+  --startup-emblem-size: clamp(7rem, 35vmin, 12rem);
+  --startup-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  display: grid;
+  place-items: center;
+  text-align: center;
+  color: #f5f2ed;
+  background:
+    radial-gradient(ellipse min(88vw, 35rem) min(65vh, 27rem) at 50% 46%, #133c32, transparent 79%),
+    radial-gradient(ellipse at 50% 70%, #152620, transparent 64%),
+    #14120e;
+}
+
+.hianoter-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 11000;
+  pointer-events: none;
+}
+
+.hianoter-boot-stage {
+  min-height: 100dvh;
+  padding: max(1.25rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right))
+    max(1.25rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+}
+
+.startup-content {
+  display: grid;
+  justify-items: center;
+  gap: 1.15rem;
+  width: min(91vw, 42rem);
+  max-width: 100%;
+}
+
+.startup-brand {
+  display: grid;
+  justify-items: center;
+  gap: clamp(0.8rem, 3vmin, 1.5rem);
+  width: min(91vw, 42rem);
+}
+
+.startup-visual {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--startup-emblem-size);
+}
+
+.startup-content .startup-brand {
+  width: 100%;
+}
+
+.startup-visual::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: min(100%, 35rem);
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #549683 48%, #549683 52%, transparent);
+  opacity: 0.24;
+}
+
+.startup-emblem {
+  position: relative;
+  width: var(--startup-emblem-size);
+  aspect-ratio: 1;
+  filter: drop-shadow(0 1rem 1.2rem rgb(2 15 12 / 0.65));
+}
+
+.startup-reflection {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mask: url("./assets/hianoter-mark.png") center / contain no-repeat;
+  pointer-events: none;
+}
+
+.startup-reflection > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(110deg, transparent 30%, rgb(213 255 235 / 0.45) 51%, transparent 66%);
+  transform: translateX(-100%);
+}
+
+.startup-wave {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: calc((100% - var(--startup-emblem-size) * 0.88) / 2);
+  height: min(6.25rem, 100%);
+  translate: 0 -50%;
+}
+
+.startup-wave-left {
+  left: 0;
+  flex-direction: row-reverse;
+  mask-image: linear-gradient(90deg, transparent, black 58%);
+}
+
+.startup-wave-right {
+  right: 0;
+  mask-image: linear-gradient(270deg, transparent, black 58%);
+}
+
+.startup-wave > span {
+  flex: 0 0 clamp(2px, 0.55vw, 4px);
+  border-radius: 999px;
+  background: linear-gradient(#beffe0, #31947b);
+  transform: scaleY(0.28);
+  opacity: 0.56;
+}
+
+.startup-title {
+  font-size: clamp(2.15rem, 9vmin, 3.5rem);
+  line-height: 1;
+}
+
+.startup-status {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  color: #b9d7c9;
+  font-size: 0.8125rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hianoter-launch { animation: startup-exit linear both; }
+  .startup-emblem { animation: startup-emblem-in 600ms var(--startup-ease) both; }
+  .startup-reflection > span { animation: startup-glint 610ms var(--startup-ease) 200ms both; }
+  .startup-wave > span { animation: startup-wave-out 560ms var(--startup-ease) both; }
+  .startup-title { animation: startup-title-in 470ms var(--startup-ease) 170ms both; }
+  .hianoter-boot-stage[data-state="checking"] .startup-wave { animation: startup-signal 2.6s ease-in-out 1.05s infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hianoter-launch { display: none; }
+}
+
+@keyframes startup-emblem-in {
+  from { opacity: 0.2; transform: translateY(10px) scale(0.77) rotate(-7deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes startup-glint {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes startup-wave-out {
+  from { opacity: 0; transform: scaleY(0.04); }
+  36% { opacity: 1; transform: scaleY(1); }
+  to { opacity: 0.56; transform: scaleY(0.28); }
+}
+
+@keyframes startup-title-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes startup-signal {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.68; transform: scaleY(1.22); }
+}
+
+@keyframes startup-exit {
+  0%, 79% { opacity: 1; }
+  100% { opacity: 0; }
+}

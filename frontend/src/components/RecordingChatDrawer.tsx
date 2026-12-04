@@ -1,3 +1,5 @@
+import { EngineConfigurationDialog, GenerationEngineField, useProcessingEngines } from "./ProcessingEngineFields";
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,6 +40,8 @@ export function RecordingChatDrawer({
   open: boolean;
   onClose: () => void;
 }) {
+  useUiLanguage();
+  const engines = useProcessingEngines({ generation: recording.llm_provider }, false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState("");
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
@@ -48,7 +52,7 @@ export function RecordingChatDrawer({
   const loadedRef = useRef(false);
   const confirm = useConfirm();
   const panelRef = useRef<HTMLDivElement | null>(null);
-  useFocusTrap(open, panelRef, onClose);
+  useFocusTrap(open && !engines.configuration, panelRef, onClose);
 
   // Carrega o histórico persistido ao abrir (uma vez por abertura)
   const historyQuery = useQuery({
@@ -117,7 +121,8 @@ export function RecordingChatDrawer({
 
   const handleSendMessage = async (textToSend?: string) => {
     const content = (textToSend || inputValue).trim();
-    if (!content || isSending) return;
+    const provider = engines.generation?.id;
+    if (!content || isSending || !provider || provider === "none") return;
 
     const userMsg: ChatMessage = { role: "user", content };
     const updatedMessages = [...messages, userMsg];
@@ -130,7 +135,7 @@ export function RecordingChatDrawer({
     const timer = setTimeout(() => controller.abort(), 45000);
 
     try {
-      const data = await api.chat(recording.id, updatedMessages, controller.signal);
+      const data = await api.chat(recording.id, updatedMessages, controller.signal, provider);
       clearTimeout(timer);
       const replyText = data?.reply?.trim();
       if (replyText) {
@@ -172,7 +177,7 @@ export function RecordingChatDrawer({
       title: "Limpar a conversa?",
       description: "O histórico salvo será apagado permanentemente.",
       tone: "danger",
-      confirmLabel: "Limpar",
+      confirmLabel: tr("Limpar"),
     });
     if (!ok) return;
     clearMutation.mutate();
@@ -184,18 +189,18 @@ export function RecordingChatDrawer({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Assistente da gravação"
+      aria-label={tr("Assistente da gravação")}
       ref={panelRef}
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-[9999] app-modal-overlay flex items-center justify-center"
     >
       <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-md animate-fade-in"
+        className="fixed inset-0 bg-black/55"
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative flex flex-col h-[88vh] max-h-[820px] w-full max-w-2xl rounded-3xl border border-line bg-paper shadow-2xl overflow-hidden animate-scale-up z-10">
+      <div className="app-modal-frame relative z-10 flex h-[min(88dvh,820px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-paper shadow-depth">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-line bg-surface/80 shrink-0">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2.5 sm:px-5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent text-white shadow-soft font-bold text-lg">
               {recording.icon || <Bot className="h-5 w-5" />}
@@ -203,10 +208,10 @@ export function RecordingChatDrawer({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <h3 className="font-serif text-base sm:text-lg font-bold text-ink truncate">
-                  Assistente
+                  {tr("Assistente")}
                 </h3>
-                <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-accent">
-                  Contexto Ativo
+                <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-accent-ink">
+                  {tr("Contexto Ativo")}
                 </span>
               </div>
               <p className="text-xs text-ink-faint truncate">{recording.title}</p>
@@ -220,26 +225,26 @@ export function RecordingChatDrawer({
                   href={api.exportChatUrl(recording.id)}
                   download
                   className="flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs text-ink-soft hover:bg-subtle hover:text-ink transition-colors font-medium"
-                  title="Baixar conversa em Markdown"
+                  title={tr("Baixar conversa em Markdown")}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Exportar</span>
+                  <span className="hidden sm:inline">{tr("Exportar")}</span>
                 </a>
                 <button
                   type="button"
                   onClick={handleClearChat}
                   disabled={clearMutation.isPending}
                   className="rounded-xl px-2.5 py-1 text-xs text-ink-soft hover:bg-subtle hover:text-ink transition-colors font-medium disabled:opacity-50"
-                  title="Limpar conversa"
+                  title={tr("Limpar conversa")}
                 >
-                  {clearMutation.isPending ? "…" : "Limpar"}
+                  {clearMutation.isPending ? "…" : tr("Limpar")}
                 </button>
               </>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-1.5 text-ink-faint hover:bg-subtle hover:text-ink transition-colors touch-tap"
+              className="flex size-11 items-center justify-center rounded-xl text-ink-faint hover:bg-subtle hover:text-ink transition-colors touch-tap"
             >
               <X className="h-5 w-5" />
             </button>
@@ -247,23 +252,23 @@ export function RecordingChatDrawer({
         </div>
 
         {/* Message Feed */}
-        <div ref={feedContainerRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+        <div ref={feedContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
           {historyQuery.isLoading && messages.length === 0 && (
             <div className="flex items-center justify-center gap-2 py-10 text-xs text-ink-faint">
               <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-accent" />
-              Carregando conversa…
+              {tr("Carregando conversa…")}
             </div>
           )}
 
           {/* Welcome Screen & Suggested Prompts */}
           {messages.length === 0 && !historyQuery.isLoading && (
-            <div className="flex flex-col items-center justify-center min-h-[300px] text-center space-y-4 max-w-lg mx-auto py-6">
-              <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-accent/10 text-accent">
+            <div className="flex flex-col items-center justify-center min-h-48 text-center space-y-3 max-w-lg mx-auto py-6">
+              <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-accent/10 text-accent-ink">
                 <Sparkles className="h-7 w-7" />
               </div>
               <div className="space-y-1.5">
                 <h4 className="font-serif text-lg font-bold text-ink">
-                  Tire dúvidas e aprofunde o conteúdo
+                  {tr("Tire dúvidas e aprofunde o conteúdo")}
                 </h4>
                 <p className="text-xs sm:text-[13px] text-ink-soft leading-relaxed">
                   Eu li a transcrição completa, o resumo analítico e todos os documentos anexados. O que você gostaria de explorar?
@@ -273,7 +278,7 @@ export function RecordingChatDrawer({
               {/* Suggestions */}
               <div className="w-full space-y-2 pt-2 text-left">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint px-1">
-                  Perguntas Sugeridas:
+                  {tr("Perguntas Sugeridas:")}
                 </p>
                 <div className="flex flex-col gap-1.5">
                   {SUGGESTED_PROMPTS.map((prompt, idx) => (
@@ -301,7 +306,7 @@ export function RecordingChatDrawer({
               )}
             >
               {msg.role === "assistant" && (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent font-bold text-sm">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent-ink font-bold text-sm">
                   {recording.icon || "🤖"}
                 </div>
               )}
@@ -332,7 +337,7 @@ export function RecordingChatDrawer({
           {/* Typing Indicator */}
           {isSending && (
             <div className="flex items-start gap-3 animate-fade-in">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent font-bold text-sm">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent-ink font-bold text-sm">
                 {recording.icon || "🤖"}
               </div>
               <div className="flex items-center gap-1.5 rounded-2xl border border-line bg-surface px-4 py-3 text-xs text-ink-soft rounded-tl-xs shadow-soft">
@@ -340,13 +345,17 @@ export function RecordingChatDrawer({
                 <span className="h-2 w-2 rounded-full bg-accent animate-pulse [animation-delay:200ms]" />
                 <span className="h-2 w-2 rounded-full bg-accent animate-pulse [animation-delay:400ms]" />
                 <span className="ml-1 text-[11px] font-medium">
-                  Consultando resumo e transcrição {elapsedSeconds > 0 ? `(${elapsedSeconds}s)` : "…"}
+                  {tr("Consultando resumo e transcrição")}{" "}{elapsedSeconds > 0 ? `(${elapsedSeconds}s)` : "…"}
                 </span>
               </div>
             </div>
           )}
         </div>
 
+        <div className="border-t border-line px-4 py-2">
+          <GenerationEngineField engines={engines} label={tr("IA para conversar")} disabled={isSending} />
+        </div>
+        <EngineConfigurationDialog engines={engines} />
         {/* Input Form */}
         <div className="p-4 border-t border-line bg-surface/90 shrink-0">
           <div className="relative flex items-center rounded-2xl border border-line bg-paper shadow-soft focus-within:border-accent focus-within:ring-1 focus-within:ring-accent transition-all p-1.5">
@@ -356,7 +365,7 @@ export function RecordingChatDrawer({
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Faça uma pergunta sobre a aula, peça exemplos ou tire dúvidas…"
+              placeholder={tr("Pergunte sobre a gravação, peça um resumo específico ou tire dúvidas…")}
               className="w-full resize-none bg-transparent px-3 py-1.5 text-xs sm:text-[13px] text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed"
             />
             <div className="flex flex-col items-end justify-between self-end p-1">
@@ -364,9 +373,9 @@ export function RecordingChatDrawer({
                 variant="primary"
                 size="sm"
                 onClick={() => handleSendMessage()}
-                disabled={!inputValue.trim() || isSending}
+                disabled={!inputValue.trim() || isSending || !engines.generation}
                 className="h-8 w-8 p-0 rounded-xl shadow-soft"
-                title="Enviar mensagem (Enter)"
+                title={tr("Enviar mensagem (Enter)")}
               >
                 <Send className="h-3.5 w-3.5" />
               </Button>

@@ -1,3 +1,5 @@
+import { getUiLanguage } from "./ui-language";
+
 export function formatDuration(seconds: number): string {
   if (seconds == null || Number.isNaN(seconds) || seconds < 0) return "—";
   const total = Math.round(seconds);
@@ -32,7 +34,7 @@ export function formatDate(iso: string | Date | null | undefined): string {
     }
     const d = new Date(dateStr);
     if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleString("pt-BR", {
+    return d.toLocaleString(getUiLanguage(), {
       day: "2-digit",
       month: "2-digit",
       year: "numeric",
@@ -46,8 +48,8 @@ export function formatDate(iso: string | Date | null | undefined): string {
 
 export function formatCost(usd?: number | null): string | null {
   if (usd == null) return null;
-  if (usd === 0) return "US$ 0,00";
-  return usd.toLocaleString("pt-BR", {
+  if (usd === 0 && getUiLanguage() === "pt-BR") return "US$ 0,00";
+  return usd.toLocaleString(getUiLanguage(), {
     style: "currency",
     currency: "USD",
     maximumSignificantDigits: 3,
@@ -60,4 +62,32 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function formatTotalTime(totalSeconds: number): string {
+  if (!totalSeconds || !Number.isFinite(totalSeconds) || totalSeconds <= 0) return "0 min";
+  const mins = Math.round(totalSeconds / 60);
+  if (mins < 1) return "< 1 min";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+/** Strips Markdown syntax from summary_preview so home cards show clean editorial prose. */
+export function stripMarkdownPreview(raw?: string | null): string {
+  if (!raw) return "";
+  // Prefer the executive summary line after "> **Em resumo:**" if present
+  const summaryMatch = raw.match(/>\s*\*{0,2}\s*Em resumo:?\s*\*{0,2}\s*(.+)/i);
+  const source = summaryMatch?.[1] ? summaryMatch[1] : raw;
+
+  return source
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s*/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`~]/g, "")
+    .replace(/^\s*Em resumo:\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }

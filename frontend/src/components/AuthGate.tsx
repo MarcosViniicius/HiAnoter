@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Lock, LogIn } from "lucide-react";
@@ -11,6 +12,7 @@ import { useFocusTrap } from "@/hooks/useFocusTrap";
  * senão, cai no modo token de API (legado).
  */
 export function AuthGate() {
+  useUiLanguage();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"password" | "token">("token");
   const [value, setValue] = useState("");
@@ -45,7 +47,7 @@ export function AuthGate() {
 
   const submit = useCallback(async () => {
     if (!value.trim()) {
-      setError("Informe a senha ou o token.");
+      setError(tr("Informe a senha ou o token."));
       return;
     }
     setBusy(true);
@@ -74,14 +76,14 @@ export function AuthGate() {
   const isPassword = mode === "password";
 
   return (
-    <div className="fixed inset-0 z-[100000] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-night/60 backdrop-blur-sm" aria-hidden="true" />
+    <div className="app-modal-overlay fixed inset-0 z-[100000] flex items-center justify-center">
+      <div className="absolute inset-0 bg-night/60" aria-hidden="true" />
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="Acesso protegido"
+        aria-label={tr("Acesso protegido")}
         ref={panelRef}
-        className="relative w-full max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-depth animate-scale-in"
+        className="app-modal-frame relative w-full max-w-sm overflow-y-auto rounded-2xl border border-line bg-surface p-5 shadow-depth sm:p-6"
       >
         <div className="mb-4 flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-white">
@@ -89,18 +91,18 @@ export function AuthGate() {
           </span>
           <div>
             <h2 className="font-serif text-lg font-bold text-ink">
-              {isPassword ? "Senha de acesso" : "Token de acesso"}
+              {isPassword ? tr("Senha de acesso") : tr("Token de acesso")}
             </h2>
             <p className="text-[11px] text-ink-faint">
               {isPassword
-                ? "Este servidor está protegido por senha."
-                : "Este servidor exige um token de API."}
+                ? tr("Este servidor está protegido por senha.")
+                : tr("Este servidor exige um token de API.")}
             </p>
           </div>
         </div>
 
         <label htmlFor="auth-credential" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
-          {isPassword ? "Senha" : "Token"}
+          {isPassword ? tr("Senha") : "Token"}
         </label>
         <input
           id="auth-credential"
@@ -111,7 +113,7 @@ export function AuthGate() {
           onKeyDown={(e) => {
             if (e.key === "Enter") void submit();
           }}
-          placeholder={isPassword ? "Sua senha" : "Token de acesso"}
+          placeholder={isPassword ? tr("Sua senha") : tr("Token de acesso")}
           className="w-full rounded-xl border border-line bg-surface2 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
         />
 
@@ -129,7 +131,7 @@ export function AuthGate() {
           onClick={() => void submit()}
         >
           {!busy && <LogIn className="h-4 w-4 mr-1.5" />}
-          Entrar
+          {tr("Entrar")}
         </Button>
 
         <button
@@ -141,7 +143,7 @@ export function AuthGate() {
           }}
           className="mt-3 w-full text-center text-[11px] text-ink-faint hover:text-ink transition-colors"
         >
-          {isPassword ? "Usar token de API" : "Usar senha"}
+          {isPassword ? tr("Usar token de API") : tr("Usar senha")}
         </button>
       </section>
     </div>

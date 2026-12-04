@@ -4,6 +4,7 @@ import { api } from "@/lib/api";
 import { createReconnectingSse, type SseState } from "@/lib/reconnectingSse";
 import { applyRecordingEvent, resyncWorkspace } from "@/lib/recording-events";
 import { useToast } from "@/components/ui/toast";
+import { platformNotifications } from "@/lib/platform";
 
 /** Uma única conexão mantém a lista e os detalhes sincronizados. */
 export function useGlobalLiveEvents(onSelectRecording?: (id: string) => void) {
@@ -33,6 +34,10 @@ export function useGlobalLiveEvents(onSelectRecording?: (id: string) => void) {
         if (eventType === "error" && patch?.mindmap_error) {
           toastRef.current.error("Não foi possível gerar o mapa mental", { description: patch.mindmap_error });
         }
+        if (patch?.id && eventType === "error" && patch.status === "FAILED") {
+          platformNotifications.announceTranscription(patch.id, false);
+          toastRef.current.error("Não foi possível transcrever", { description: patch.error_message || "Abra a gravação para tentar novamente." });
+        }
         if (!patch?.id || eventType !== "done") return;
         if (patch.summary_updated) {
           toastRef.current.success("Resumo gerado com sucesso!");
@@ -40,6 +45,7 @@ export function useGlobalLiveEvents(onSelectRecording?: (id: string) => void) {
           toastRef.current.success("Mapa mental gerado com sucesso!");
         } else if (patch.status === "COMPLETED" && !patch.version_switched) {
           const id = patch.id;
+          platformNotifications.announceTranscription(id, true);
           toastRef.current.success(`Transcrição concluída: ${patch.title || "Gravação"}`, {
             action: onSelectRef.current ? {
               label: "Ver transcrição",

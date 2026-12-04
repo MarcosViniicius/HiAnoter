@@ -17,7 +17,7 @@ _started = False
 _lock = threading.Lock()
 
 
-def start(files_dir: str) -> None:
+def start(files_dir: str, sponsored_api_url: str = "", sponsored_api_key: str = "") -> None:
     """Inicia o servidor embarcado. Idempotente e à prova de re-chamadas."""
     global _started
     with _lock:
@@ -28,12 +28,16 @@ def start(files_dir: str) -> None:
     try:
         data_dir = os.path.join(files_dir, "hianoter-data")
         os.environ["HIANOTER_ANDROID"] = "1"
+        if sponsored_api_url:
+            os.environ["SPONSORED_API_URL"] = sponsored_api_url
+        if sponsored_api_key:
+            os.environ["HIANOTER_ANDROID_OPENROUTER_API_KEY"] = sponsored_api_key
         os.environ["DATA_DIR"] = data_dir
         os.environ["PYTHONUNBUFFERED"] = "1"
         # Sem GPU no Android: fixa CPU e deixa o device.py escolher o motor nativo.
         os.environ.setdefault("WHISPER_DEVICE", "cpu")
-        # Modelo padrão amigável para celular (pode ser trocado em Configurações).
-        os.environ.setdefault("WHISPER_MODEL", "small")
+        # Modelo padrão quantizado amigável para celular (~190 MB; pode ser trocado em Configurações).
+        os.environ.setdefault("WHISPER_MODEL", "small-q5_1")
         # Arquivos temporários sempre dentro do armazenamento do app.
         tmp_dir = os.path.join(data_dir, "tmp")
         os.environ.setdefault("TMPDIR", tmp_dir)

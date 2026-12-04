@@ -63,19 +63,22 @@ async def _ping_llm(base_url: str, api_key: str, model: str, timeout: float = 12
 
 
 async def _check_audio(_settings: Settings) -> tuple[bool, str]:
+    from .. import platform
+
     available = await asyncio.to_thread(ffmpeg_available)
-    if os.getenv("HIANOTER_ANDROID"):
-        return available, "MediaCodec disponível no aparelho." if available else "A ponte nativa de áudio não está disponível."
-    return available, "ffmpeg disponível." if available else "ffmpeg não encontrado no PATH. Instale-o para converter o áudio."
+    return platform.media_backend_diagnostic(available)
 
 
 async def _check_transcription(settings: Settings) -> tuple[bool, str]:
-    provider = settings.transcription_provider
+    try:
+        cfg = settings.get_effective_transcription_config()
+    except ValueError as exc:
+        return False, str(exc)
+    provider = cfg["provider"]
     if provider != "local":
-        cfg = settings.get_effective_transcription_config(provider)
         if not cfg["base_url"] or not cfg["model"]:
             return False, "Configure a URL base e o modelo da API de transcrição."
-        if provider != "custom" and not is_real_secret(cfg["api_key"]):
+        if provider not in ("custom", "hianoter") and not is_real_secret(cfg["api_key"]):
             return False, f"Configure uma chave válida para {provider}."
         return True, f"Configuração presente: {provider} · {cfg['model']}. Este teste não envia áudio."
     from .. import device as device_mod
@@ -84,8 +87,15 @@ async def _check_transcription(settings: Settings) -> tuple[bool, str]:
 
 
 async def _check_llm(settings: Settings) -> tuple[bool, str]:
-    cfg = settings.get_effective_llm_config()
-    if cfg["provider"] != "custom" and not is_real_secret(cfg["api_key"]):
+    try:
+        cfg = settings.get_effective_llm_config()
+    except ValueError as exc:
+        return False, str(exc)
+    if cfg["provider"] == "freellmapi" and cfg.get("mode") == "embedded":
+        from .freellmapi_router import router_service
+
+        return await router_service.probe(cfg["model"])
+    if cfg["provider"] not in ("custom", "hianoter") and not is_real_secret(cfg["api_key"]):
         return False, f"Configure a chave da IA de resumo/chat ({cfg['provider']})."
     return await _ping_llm(cfg["base_url"], cfg["api_key"], cfg["model"])
 
@@ -101,7 +111,7 @@ async def run_diagnostics(settings: Settings | None = None) -> dict:
         except Exception as exc:
             logger.warning("[diagnostics] falha na verificação %s (%s)", check_id, type(exc).__name__)
             ok, detail = False, "Não foi possível concluir esta verificação. Revise as configurações e tente novamente."
-        for key in (snapshot.llm_api_key, snapshot.openrouter_api_key, snapshot.openai_api_key, snapshot.groq_api_key, snapshot.gemini_api_key, snapshot.custom_transcription_api_key):
+        for key in (snapshot.llm_api_key, snapshot.openrouter_api_key, snapshot.openai_api_key, snapshot.groq_api_key, snapshot.gemini_api_key, snapshot.freellmapi_api_key, snapshot.custom_transcription_api_key, snapshot.custom_llm_api_key):
             if key:
                 detail = detail.replace(key, "[oculto]")
         return {"id": check_id, "label": label, "ok": ok, "detail": detail}

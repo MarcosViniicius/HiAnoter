@@ -1,3 +1,4 @@
+import type { AudioAiProvider, SummaryAiProvider } from "@/lib/engine-choices";
 import type { TranscriptionProvider } from "@/lib/transcription";
 import type {
   Health,
@@ -12,26 +13,61 @@ import type {
 import { resolveApiBase } from "@/lib/native";
 
 const TOKEN_KEY = "hinoter_token";
+const LOCK_ON_START_KEY = "hinoter_lock_on_start";
 
 /** Sentinela aceita pelo backend para REMOVER um segredo salvo. */
 export const CLEAR_SECRET = "__clear__";
 
+export function getLockOnStart(): boolean {
+  try {
+    return localStorage.getItem(LOCK_ON_START_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setLockOnStart(enabled: boolean): void {
+  const current = getAuthToken();
+  try {
+    localStorage.setItem(LOCK_ON_START_KEY, enabled ? "true" : "false");
+  } catch {
+    /* ignore */
+  }
+  if (current) {
+    setAuthToken(current);
+  }
+}
+
 export function getAuthToken(): string {
   try {
-    return localStorage.getItem(TOKEN_KEY) || "";
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
   } catch {
     return "";
   }
 }
 
-export function setAuthToken(token: string): void {
+export function setAuthToken(token: string, options?: { persist?: boolean }): void {
+  const persist = options?.persist ?? !getLockOnStart();
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    if (!token) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+    } else if (persist) {
+      localStorage.setItem(TOKEN_KEY, token);
+      sessionStorage.removeItem(TOKEN_KEY);
+    } else {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      localStorage.removeItem(TOKEN_KEY);
+    }
   } catch {
     /* ignore */
   }
   window.dispatchEvent(new CustomEvent("hinoter:auth-changed"));
+}
+
+export function lockSession(): void {
+  setAuthToken("");
+  window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
 }
 
 /** Acrescenta ?token= a URLs usadas por <audio>/<a>/EventSource (não aceitam header). */
@@ -124,6 +160,8 @@ export const api = {
   },
   recording: (id: string, signal?: AbortSignal) => http<Recording>(`/api/recordings/${id}`, { signal }),
   audioUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio`),
+  audioDownloadUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio/download`),
+  cancelTranscription: (id: string) => http<Recording>(`/api/recordings/${id}/transcription/cancel`, { method: "POST" }),
   streamUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/stream`),
   eventsStreamUrl: () => withToken(`${resolveApiBase()}/api/recordings/events/stream`),
   search: (id: string, q: string) =>
@@ -138,6 +176,7 @@ export const api = {
       deferred?: boolean;
       summaryStyle?: string;
       transcriptionProvider?: TranscriptionProvider;
+      llmProvider?: AudioAiProvider;
       whisperModel?: string;
       language?: string;
       audioPreprocessing?: boolean;
@@ -152,6 +191,7 @@ export const api = {
     if (options?.deferred) query.set("deferred", "true");
     if (options?.summaryStyle) query.set("summary_style", options.summaryStyle);
     if (options?.transcriptionProvider) query.set("transcription_provider", options.transcriptionProvider);
+    if (options?.llmProvider) query.set("llm_provider", options.llmProvider);
     if (options?.whisperModel) query.set("whisper_model", options.whisperModel);
     if (options?.language !== undefined) query.set("language", options.language);
     if (options?.audioPreprocessing) query.set("audio_preprocessing", "true");
@@ -203,7 +243,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  process: (id: string, payload?: { summary_style?: string; transcription_provider?: string; whisper_model?: string; language?: string; audio_preprocessing?: boolean }) =>
+  process: (id: string, payload?: { summary_style?: string; transcription_provider?: string; whisper_model?: string; llm_provider?: string; language?: string; audio_preprocessing?: boolean }) =>
     http<Recording>(`/api/recordings/${id}/process`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -264,19 +304,21 @@ export const api = {
     });
   },
 
-  generateMindmap: (id: string) =>
+  generateMindmap: (id: string, provider?: SummaryAiProvider) =>
     http<Recording>(`/api/recordings/${id}/mindmap`, {
       method: "POST",
+      headers: provider ? { "Content-Type": "application/json" } : undefined,
+      body: provider ? JSON.stringify({ llm_provider: provider }) : undefined,
     }),
 
   cancelSummary: (id: string) =>
     http<{ ok: boolean }>(`/api/recordings/${id}/summary/cancel`, { method: "POST" }),
 
-  chat: (id: string, messages: import("@/types").ChatMessage[], signal?: AbortSignal) =>
+  chat: (id: string, messages: import("@/types").ChatMessage[], signal?: AbortSignal, provider?: SummaryAiProvider) =>
     http<import("@/types").ChatResponse>(`/api/recordings/${id}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages }),
+      body: JSON.stringify({ messages, llm_provider: provider }),
       signal,
     }),
 
@@ -395,6 +437,29 @@ export const api = {
     if (options?.baseUrl) headers["X-LLM-Base-Url"] = options.baseUrl;
     return http<ModelsResponse>(`/api/settings/models${qs}`, { headers, signal: options?.signal });
   },
+
+  freellmapiStatus: (signal?: AbortSignal) =>
+    http<{
+      active: boolean;
+      mode: string;
+      local_endpoint: string;
+      healthy_routes: number;
+      total_routes: number;
+      providers: string[];
+      routes: Array<{
+        id: string;
+        provider: string;
+        provider_label: string;
+        display_name: string;
+        healthy: boolean;
+        cooldown_seconds: number;
+        successes: number;
+        failures: number;
+        avg_latency_ms: number | null;
+        last_error: string | null;
+        keyless: boolean;
+      }>;
+    }>("/api/freellmapi/status", { signal }),
 
   // ---------------------------------------------------------------- backup & restore
   exportSettingsUrl: (includeSecrets: boolean = false) =>

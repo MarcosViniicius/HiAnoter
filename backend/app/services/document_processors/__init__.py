@@ -30,25 +30,15 @@ def process_universal_document(
     manifest: DocumentManifest
 
     if ext == ".pdf":
-        if os.getenv("HIANOTER_ANDROID"):
-            # App Android: sem PyMuPDF — texto via pypdf + páginas via PdfRenderer.
-            from .android_pdf import process_pdf_document_android
+        from ... import platform
 
-            manifest = process_pdf_document_android(
-                doc_id=doc_id,
-                recording_id=recording_id,
-                filename=filename,
-                pdf_bytes=content,
-                output_dir=doc_dir,
-            )
-        else:
-            manifest = process_pdf_document(
-                doc_id=doc_id,
-                recording_id=recording_id,
-                filename=filename,
-                pdf_bytes=content,
-                output_dir=doc_dir,
-            )
+        manifest = platform.process_pdf_document_for_platform(
+            doc_id=doc_id,
+            recording_id=recording_id,
+            filename=filename,
+            pdf_bytes=content,
+            output_dir=doc_dir,
+        )
     elif ext == ".docx":
         manifest = process_docx_document(
             doc_id=doc_id,

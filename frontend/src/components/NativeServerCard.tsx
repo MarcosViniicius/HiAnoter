@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, HardDriveDownload, Loader2, Server, XCircle } from "lucide-react";
@@ -18,6 +19,7 @@ type TestState = { kind: "idle" | "testing" | "ok" | "error"; detail?: string };
  * permite (opcionalmente) apontar para um servidor HiAnoter na rede local.
  */
 export function NativeServerCard() {
+  useUiLanguage();
   const [override, setOverride] = useState(getServerUrlOverride());
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -29,7 +31,7 @@ export function NativeServerCard() {
   const testConnection = async (url: string) => {
     const base = normalizeServerUrl(url);
     if (!base) {
-      setTest({ kind: "error", detail: "Informe um endereço." });
+      setTest({ kind: "error", detail: tr("Informe um endereço.") });
       return;
     }
     setTest({ kind: "testing" });
@@ -37,12 +39,12 @@ export function NativeServerCard() {
     const timer = window.setTimeout(() => controller.abort(), 8000);
     try {
       await probeHianoterServer(base, controller.signal);
-      setTest({ kind: "ok", detail: `Servidor respondeu corretamente (${base}).` });
+      setTest({ kind: "ok", detail: tr("Servidor respondeu corretamente ({0}).", { 0: base }) });
     } catch (error) {
       setTest({
         kind: "error",
         detail: error instanceof Error && error.name === "Error" ? error.message :
-          "Não foi possível conectar. Verifique se o HiAnoter está rodando no PC e se você está na mesma rede Wi-Fi.",
+          tr("Não foi possível conectar. Verifique se o HiAnoter está rodando no PC e se você está na mesma rede Wi-Fi."),
       });
     } finally {
       window.clearTimeout(timer);
@@ -66,10 +68,9 @@ export function NativeServerCard() {
           <Server className="h-4 w-4" />
         </div>
         <div>
-          <h3 className="text-xs sm:text-sm font-bold text-ink">Conexão do aplicativo (Android)</h3>
+          <h3 className="text-xs sm:text-sm font-bold text-ink">{tr("Conexão do aplicativo (Android)")}</h3>
           <p className="text-[11px] text-ink-soft">
-            O motor local roda dentro do próprio aparelho. Opcionalmente, aponte para um HiAnoter
-            rodando no seu PC.
+            {tr("O motor local roda dentro do próprio aparelho. Opcionalmente, aponte para um HiAnoter rodando no seu PC.")}
           </p>
         </div>
       </div>
@@ -79,12 +80,12 @@ export function NativeServerCard() {
           {override ? (
             <p className="flex items-center gap-1.5 text-xs text-ink-soft">
               <Server className="h-3.5 w-3.5 shrink-0 text-accent" />
-              Usando servidor da rede: <code className="rounded bg-surface2 px-1 font-mono">{override}</code>
+              {tr("Usando servidor da rede:")}{" "}<code className="rounded bg-surface2 px-1 font-mono">{override}</code>
             </p>
           ) : (
             <p className="flex items-center gap-1.5 text-xs text-ink-soft">
               <HardDriveDownload className="h-3.5 w-3.5 shrink-0 text-success-fg" />
-              Motor local ativo — gravação, transcrição e dados rodam 100% neste aparelho.
+              {tr("Motor local ativo — gravação, transcrição e dados rodam 100% neste aparelho.")}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -93,14 +94,14 @@ export function NativeServerCard() {
               setTest({ kind: "idle" });
               setEditing(true);
             }}>
-              {override ? "Alterar servidor" : "Apontar para um servidor na rede (opcional)"}
+              {override ? tr("Alterar servidor") : tr("Apontar para um servidor na rede (opcional)")}
             </Button>
             {override && (
               <Button variant="ghost" size="sm" onClick={() => save("")}>
-                Voltar ao motor local do aparelho
+                {tr("Voltar ao motor local do aparelho")}
               </Button>
             )}
-            <span className="text-[11px] text-ink-faint">Motor local: {LOCAL_SERVER_URL}</span>
+            <span className="text-[11px] text-ink-faint">{tr("Motor local:")}{" "}{LOCAL_SERVER_URL}</span>
           </div>
         </div>
       )}
@@ -133,7 +134,7 @@ export function NativeServerCard() {
               disabled={test.kind === "testing"}
             >
               {test.kind === "testing" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
-              Testar
+              {tr("Testar")}
             </Button>
             <Button
               variant="primary"
@@ -141,10 +142,10 @@ export function NativeServerCard() {
               onClick={() => save(urlInput)}
               disabled={test.kind !== "ok"}
             >
-              Salvar conexão
+              {tr("Salvar conexão")}
             </Button>
             <Button variant="ghost" size="sm" disabled={test.kind === "testing"} onClick={() => setEditing(false)}>
-              Cancelar
+              {tr("Cancelar")}
             </Button>
           </div>
 

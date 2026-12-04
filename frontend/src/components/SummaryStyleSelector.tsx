@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useState } from "react";
 import {
   BookOpen,
@@ -79,8 +80,8 @@ export const SUMMARY_STYLES: StyleOption[] = [
     badge: "Revisão Sistemática",
     description:
       "Síntese detalhada cronológica e temática com carimbos de tempo, citações diretas e referência aos documentos anexos.",
-    useWhen: "Use para estudar: mantém timestamps e citações para você voltar ao áudio.",
-    domain: "Workshops, Aulas, Documentação",
+    useWhen: "Use para consultar detalhes: mantém timestamps e citações para você voltar ao áudio.",
+    domain: "Reuniões, Entrevistas, Palestras, Aulas",
     icon: FileCheck2,
     preview:
       "# Resumo Anotado\n## Anotações Cronológicas e Citações\n- [05:20] 'Citação relevante'\n## Vínculo com Documentos Anexos\n- Relacionado ao slide 4",
@@ -96,17 +97,19 @@ export function SummaryStyleSelector({
   onChange: (style: SummaryStyle) => void;
   className?: string;
 }) {
+  useUiLanguage();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const activeOption = SUMMARY_STYLES.find((s) => s.id === value) ?? SUMMARY_STYLES[0];
+  const hoveredOption = SUMMARY_STYLES.find((s) => s.id === hoveredId);
 
   return (
     <div className={cn("space-y-3", className)}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
         <label className="text-xs font-semibold uppercase tracking-wider text-ink-faint">
-          Formato e Estilo Científico do Resumo
+          {tr("Formato e Estilo Científico do Resumo")}
         </label>
         <span className="text-[11px] text-ink-faint">
-          {activeOption.badge} · {activeOption.domain}
+          {tr(activeOption.badge)} · {tr(activeOption.domain)}
         </span>
       </div>
 
@@ -141,7 +144,7 @@ export function SummaryStyleSelector({
                   >
                     <Icon className="h-4 w-4" />
                   </span>
-                  <span className="text-[13px] font-semibold text-ink">{style.title}</span>
+                  <span className="text-[13px] font-semibold text-ink">{tr(style.title)}</span>
                 </div>
                 {selected && (
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-accent animate-scale-in" />
@@ -149,31 +152,31 @@ export function SummaryStyleSelector({
               </div>
 
               <p className="mt-2 text-[11.5px] font-medium leading-snug text-accent-deep">
-                {style.useWhen}
+                {tr(style.useWhen)}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-ink-faint">
-                {style.description}
+                {tr(style.description)}
               </p>
 
               <div className="mt-3 flex w-full items-center justify-between pt-2 border-t border-line/60 text-[10px]">
                 <span className="font-mono font-medium text-accent-deep/90">
-                  {style.badge}
+                  {tr(style.badge)}
                 </span>
-                <span className="text-ink-faint truncate max-w-[120px] sm:max-w-none">{style.domain}</span>
+                <span className="text-ink-faint truncate max-w-[120px] sm:max-w-none">{tr(style.domain)}</span>
               </div>
             </button>
           );
         })}
       </div>
 
-      {hoveredId && (
+      {hoveredOption && (
         <div className="rounded-lg border border-line bg-surface2/90 p-3 text-[12px] animate-fade-in">
           <div className="flex items-center gap-1.5 font-medium text-ink-soft mb-1">
             <Info className="h-3.5 w-3.5 text-accent" />
-            Exemplo de estrutura ({SUMMARY_STYLES.find((s) => s.id === hoveredId)?.title}):
+            {tr("Exemplo de estrutura (")}{tr(hoveredOption.title)}):
           </div>
           <pre className="font-mono text-[11px] text-ink-faint whitespace-pre-wrap bg-surface p-2 rounded border border-line">
-            {SUMMARY_STYLES.find((s) => s.id === hoveredId)?.preview}
+            {tr(hoveredOption.preview)}
           </pre>
         </div>
       )}

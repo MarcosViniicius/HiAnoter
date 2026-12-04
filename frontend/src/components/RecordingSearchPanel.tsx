@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Loader2, Play, Search } from "lucide-react";
@@ -22,6 +23,7 @@ function parseTimestamp(label: string): number | null {
 
 /** Busca lexical (transcrição + documentos) com salto para o trecho do áudio. */
 export function RecordingSearchPanel({ recording }: { recording: Recording }) {
+  useUiLanguage();
   const [query, setQuery] = useState("");
   const debounced = useDebouncedValue(query, 300);
   const trimmed = debounced.trim();
@@ -56,7 +58,7 @@ export function RecordingSearchPanel({ recording }: { recording: Recording }) {
   };
 
   return (
-    <article className="max-w-3xl space-y-4">
+    <article className="min-w-0 space-y-4 rounded-2xl border border-line bg-surface p-3.5 sm:p-5">
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-faint" />
         {searchQuery.isFetching && (
@@ -67,27 +69,27 @@ export function RecordingSearchPanel({ recording }: { recording: Recording }) {
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Buscar na transcrição e nos documentos…"
+          placeholder={tr("Buscar na transcrição e nos documentos…")}
           className="w-full rounded-xl border border-line bg-surface pl-9 pr-9 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
         />
       </div>
 
       {trimmed.length < 2 && (
         <p className="text-center py-8 text-xs text-ink-faint">
-          Digite ao menos 2 caracteres. A busca cobre a transcrição inteira e os materiais anexados.
+          {tr("Digite ao menos 2 caracteres. A busca cobre a transcrição inteira e os materiais anexados.")}
         </p>
       )}
 
       {trimmed.length >= 2 && !searchQuery.isLoading && results.length === 0 && !searchQuery.isFetching && (
         <p className="text-center py-8 text-xs text-ink-faint italic">
-          Nada encontrado para “{trimmed}”.
+          {tr("Nada encontrado para “")}{trimmed}”.
         </p>
       )}
 
       {results.length > 0 && (
         <div className="space-y-1.5">
           <p className="text-[11px] text-ink-faint">
-            {searchQuery.data?.count ?? results.length} trecho(s) relevante(s)
+            {searchQuery.data?.count ?? results.length}{" "}{tr("trecho(s) relevante(s)")}
           </p>
           {results.map((r, i) => {
             const seconds = parseTimestamp(r.label);
@@ -113,7 +115,7 @@ export function RecordingSearchPanel({ recording }: { recording: Recording }) {
                       onClick={() => seek(r.label)}
                       className="rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent hover:text-white transition-colors"
                     >
-                      Ouvir trecho
+                      {tr("Ouvir trecho")}
                     </button>
                   )}
                 </div>

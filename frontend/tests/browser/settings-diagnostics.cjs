@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
-const { runCase } = require('./fixture.cjs');
+const { runCase, openAppSettings } = require('./fixture.cjs');
 const { artifacts } = require('./runtime.cjs');
 const path = require('node:path');
 
 const success = { ok: true, checks: [{ id: 'llm', label: 'IA de resumo e chat', ok: true, detail: 'Modelo testado com sucesso' }] };
 async function openSettings(page) {
-  await page.getByRole('button', { name: 'Configurações', exact: true }).first().click();
+  await openAppSettings(page);
   const dialog = page.getByRole('dialog', { name: 'Configurações', exact: true });
   await dialog.getByRole('button', { name: 'Testar', exact: true }).waitFor();
   return dialog;
@@ -14,15 +14,13 @@ async function openSettings(page) {
 (async () => {
   await runCase({ diagnostics: ({ res, json }) => json(res, success) }, async ({ page, calls }) => {
     const dialog = await openSettings(page);
-    await dialog.getByRole('button', { name: /OpenRouter \(Multi-Modelos\)/ }).click();
-    await page.getByRole('option', { name: /OpenAI Oficial/ }).click();
+    await dialog.getByLabel('Padrão de geração com IA').selectOption('openai');
     await dialog.locator('input[type="password"]').first().fill('test-unsaved-credential');
     await dialog.getByRole('button', { name: 'Testar', exact: true }).click();
     await dialog.getByText('Modelo testado com sucesso', { exact: true }).waitFor();
     const request = calls.find(call => call.path === '/api/settings/test');
     const body = request.body ? JSON.parse(request.body) : {};
-    assert.equal(body.values?.llm_provider, 'openai', 'test must check the current form provider');
-    assert.equal(body.values?.llm_model, 'gpt-4o-mini', 'test must check the current form model');
+    assert.equal(body.values?.default_llm_provider, 'openai', 'test must check the current form provider');
     assert.equal(body.values?.openai_api_key, 'test-unsaved-credential', 'test must check the unsaved key');
     assert.equal(calls.filter(call => call.method === 'PATCH').length, 0, 'testing must not save the draft');
     await page.screenshot({ path: path.join(artifacts, 'settings-test-desktop.png') });

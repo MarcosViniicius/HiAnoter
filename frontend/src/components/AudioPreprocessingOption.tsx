@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useHealth } from "@/hooks/queries";
 
 export function AudioPreprocessingOption({ checked, onChange, disabled = false, descriptionId }: {
@@ -6,8 +7,10 @@ export function AudioPreprocessingOption({ checked, onChange, disabled = false, 
   disabled?: boolean;
   descriptionId?: string;
 }) {
+  useUiLanguage();
   const { data } = useHealth();
   const unavailable = data?.audio_preprocessing_available === false;
+  const android = data?.device.engine === "whisper-android";
 
   return (
     <label className="flex min-h-11 items-start gap-2.5 py-2 text-xs text-ink">
@@ -20,8 +23,13 @@ export function AudioPreprocessingOption({ checked, onChange, disabled = false, 
         onChange={(event) => onChange(event.currentTarget.checked)}
       />
       <span>
-        <span className="font-medium">Melhorar compreensão do áudio (pré-processamento inteligente)</span>
-        {unavailable && <span className="mt-0.5 block text-ink-soft">A análise não está disponível neste servidor. A transcrição usa o áudio salvo.</span>}
+        <span className="font-medium">{tr("Melhorar compreensão do áudio (pré-processamento inteligente)")}</span>
+        {unavailable && <span className="mt-0.5 block text-ink-soft">{tr("A análise não está disponível neste servidor. A transcrição usa o áudio salvo.")}</span>}
+        {android && !unavailable && (
+          <span className="mt-0.5 block text-ink-soft">
+            {tr("O aparelho aumenta o volume de trechos muito baixos quando há boa separação do ruído.")}
+          </span>
+        )}
       </span>
     </label>
   );

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
@@ -18,7 +19,7 @@ os.environ["DATA_DIR"] = str(TEST_DIR)
 
 from fastapi.testclient import TestClient
 
-from backend.app.config import get_settings
+from backend.app.config import Settings, get_settings
 from backend.app.database import async_session, init_db
 from backend.app.main import app
 from backend.app.models import Recording, RecordingDocument, SummaryVersion, TranscriptionVersion
@@ -81,6 +82,33 @@ def test_settings_import_flow():
     assert s.theme == "dark"
     assert s.whisper_model == "medium"
     assert s.max_upload_mb == 450
+
+
+def test_settings_export_preserves_models_and_respects_secret_envelope():
+    settings = Settings(
+        _env_file=None,
+        transcription_provider="custom",
+        custom_transcription_base_url="http://localhost:9000/v1",
+        custom_transcription_model="custom-audio",
+        openai_transcription_model="openai-audio",
+        groq_transcription_model="groq-audio",
+        custom_transcription_api_key="test-api-key-custom",
+        groq_api_key="test-api-key-groq",
+        freellmapi_base_url="http://localhost:3001/v1",
+        freellmapi_model="auto:smart",
+        freellmapi_api_key="freellmapi-test-secret",
+    )
+    with patch("backend.app.services.backup_service.get_settings", return_value=settings):
+        exported = validate_settings_payload(export_settings())["flatPatch"]
+        private = validate_settings_payload(export_settings(include_secrets=True))["flatPatch"]
+
+    assert exported["custom_transcription_base_url"] == settings.custom_transcription_base_url
+    assert exported["freellmapi_base_url"] == settings.freellmapi_base_url
+    for key in ("custom_transcription_model", "openai_transcription_model", "groq_transcription_model", "freellmapi_model"):
+        assert exported[key] == getattr(settings, key)
+    for key in ("custom_transcription_api_key", "groq_api_key", "freellmapi_api_key"):
+        assert key not in exported
+        assert private[key] == getattr(settings, key)
 
 
 def test_zip_path_traversal_protection():
@@ -237,6 +265,8 @@ if __name__ == "__main__":
     print("  [PASS] test_settings_export_and_validate")
     test_settings_import_flow()
     print("  [PASS] test_settings_import_flow")
+    test_settings_export_preserves_models_and_respects_secret_envelope()
+    print("  [PASS] test_settings_export_preserves_models_and_respects_secret_envelope")
     test_zip_path_traversal_protection()
     print("  [PASS] test_zip_path_traversal_protection")
     asyncio.run(test_full_backup_export_and_restore())

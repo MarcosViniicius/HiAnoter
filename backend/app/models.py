@@ -117,6 +117,7 @@ class Recording(Base):
     active_transcription_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     active_summary_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     transcription_provider: Mapped[str | None] = mapped_column(String(50), default="local", nullable=True)
+    llm_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     whisper_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     language: Mapped[str | None] = mapped_column(String(20), nullable=True)
     audio_preprocessing: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")

@@ -73,7 +73,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
             role="alertdialog"
             aria-modal="true"
             aria-label={options.title}
-            className="relative w-full max-w-md rounded-3xl border border-line bg-surface p-5 sm:p-6 shadow-depth outline-none animate-scale-in"
+            className="liquid-sheet relative w-full max-w-md rounded-3xl border border-line bg-surface p-5 outline-none sm:p-6"
           >
             <div className="flex items-start gap-3">
               {isDanger && (

@@ -1,72 +1,85 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { AsyncView } from "@/components/ui/async-view";
-import { lazy, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpen,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  Clock,
   FileAudio,
-  HardDrive,
-  Home,
-  Laptop,
-  Loader2,
-  Mic,
-  Mic2,
-  Moon,
-  PanelLeft,
-  PanelLeftClose,
-  Search,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sun,
+  FileText,
+  HelpCircle,
+  Menu,
+  Pencil,
+  Plus,
   UploadCloud,
+  User,
 } from "lucide-react";
-import { Sidebar } from "@/components/Sidebar";
+import { WorkspaceMenu } from "@/components/WorkspaceMenu";
+import { RecordingLibrary } from "@/components/RecordingLibrary";
+import { LiquidLogomark, Logomark } from "@/components/Logo";
 import { GettingStarted } from "@/components/GettingStarted";
+import { AdPlacement } from "@/components/AdPlacement";
 import { GuidedTour } from "@/components/GuidedTour";
 import { AuthGate } from "@/components/AuthGate";
 import { LiveRecordingBar } from "@/components/LiveRecordingBar";
+import { NewSessionModal } from "@/components/NewSessionModal";
 import { StatusBadge } from "@/components/StatusBadge";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
-import { ToastProvider } from "@/components/ui/toast";
+import { ToastProvider, useToast } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/components/ui/confirm-dialog";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { QuickScrollWidget } from "@/components/QuickScrollWidget";
-import { useHealth, useRecordings, useRecordingSearch } from "@/hooks/queries";
+import { useHealth, useRecordings } from "@/hooks/queries";
 import { useGlobalLiveEvents } from "@/hooks/useRecordingLive";
-import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { LiveRecordingProvider, useLiveRecording } from "@/context/LiveRecordingContext";
-import { ThemeProvider, useTheme } from "@/context/ThemeContext";
-import { formatDate, formatDuration } from "@/lib/format";
-import { STATUS_META } from "@/lib/status";
-import { api } from "@/lib/api";
+import { ThemeProvider } from "@/context/ThemeContext";
+import { formatDate, formatTotalTime, stripMarkdownPreview } from "@/lib/format";
+import { STATUS_META, isActive } from "@/lib/status";
 import { isNativeApp } from "@/lib/native";
+import { useUserName } from "@/lib/user-profile";
+import {
+  getDayPeriod,
+  getGreetingLabel,
+  getSessionGreetingSeed,
+  pickGreetingPhrase,
+} from "@/lib/greetings";
 import { NativeBootGate } from "@/components/NativeBootGate";
-import type { Recording } from "@/types";
 
 const DetailView = lazy(() => import("@/components/DetailView").then((m) => ({ default: m.DetailView })));
 const SettingsPanel = lazy(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
+const MaterialsStudioModal = lazy(() => import("@/components/MaterialsStudioModal").then((m) => ({ default: m.MaterialsStudioModal })));
 const UploadFlowModal = lazy(() => import("@/components/UploadFlowModal").then((m) => ({ default: m.UploadFlowModal })));
 const OnboardingModal = lazy(() => import("@/components/OnboardingModal").then((m) => ({ default: m.OnboardingModal })));
 const LiveRecordingStudio = lazy(() => import("@/components/LiveRecordingStudio").then((m) => ({ default: m.LiveRecordingStudio })));
-const loadingView = <p role="status" className="p-4 text-sm text-ink-soft">Carregando…</p>;
+const loadingView = <p role="status" className="p-4 text-sm text-ink-soft">{tr("Carregando…")}</p>;
 
-function selectedFromHash(): string | null {
-  const hash = window.location.hash;
+const LIBRARY_HASH = "#/library";
+
+function recordingFromHash(hash: string): string | null {
   if (!hash) return null;
   const m = hash.match(/^#\/?recording\/([^/?#]+)/i);
   try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }
 }
 
-const ACCEPT = "audio/*,video/*,audio/mp4,audio/x-m4a,audio/m4a,application/mp4,.mp3,.m4a,.wav,.ogg,.webm,.mp4,.flac,.aac,.wma";
+const AUDIO_EXTENSIONS = ".mp3,.m4a,.wav,.ogg,.webm,.mp4,.flac,.aac,.wma";
+const ACCEPT = "audio/*,video/*,audio/mp4,audio/x-m4a,audio/m4a,application/mp4," + AUDIO_EXTENSIONS;
+
+function isAudioOrVideo(file: File) {
+  const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+  return /^(audio|video)\//.test(file.type) || AUDIO_EXTENSIONS.split(",").includes(extension);
+}
 
 export default function App() {
+  useUiLanguage();
   return (
     <ThemeProvider>
       <ToastProvider>
         <ConfirmProvider>
           <LiveRecordingProvider>
             <NativeBootGate>
-              <ErrorBoundary fallbackTitle="Falha na interface">
+              <ErrorBoundary fallbackTitle={tr("Falha na interface")}>
                 <AppContent />
               </ErrorBoundary>
               <AuthGate />
@@ -79,56 +92,79 @@ export default function App() {
 }
 
 function AppContent() {
-  const [selectedId, setSelectedId] = useState<string | null>(selectedFromHash);
+  useUiLanguage();
+  const [hash, setHash] = useState(() => window.location.hash);
+  const selectedId = recordingFromHash(hash);
+  const libraryOpen = hash === LIBRARY_HASH;
+  const recordingOrigin = useRef("");
+  const mainRef = useRef<HTMLElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(() => {
     return localStorage.getItem("hinoter_onboarding_completed") !== "true";
   });
-  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [windowDragging, setWindowDragging] = useState(false);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [materialsFiles, setMaterialsFiles] = useState<File[] | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const dragCounter = useRef(0);
-  const { openStudio, closeStudio, isStudioOpen } = useLiveRecording();
+  const { openStudio, closeStudio, isStudioOpen, status: liveRecordingStatus } = useLiveRecording();
+  const showAdPlacements = liveRecordingStatus === "idle" && !isStudioOpen && !settingsOpen && !uploadedFile && !materialsFiles && !onboardingOpen && !tourOpen && !menuOpen && !newSessionOpen;
   const [studioLoaded, setStudioLoaded] = useState(false);
   useEffect(() => { if (isStudioOpen) setStudioLoaded(true); }, [isStudioOpen]);
-  const { theme, toggleTheme } = useTheme();
-  const { data: currentRecording } = useQuery<Recording>({ queryKey: ["recording", selectedId], enabled: false });
+
+  const navigate = useCallback((nextHash: string) => {
+    setMenuOpen(false);
+    if (window.location.hash !== nextHash) window.location.hash = nextHash;
+    setHash(nextHash);
+  }, []);
 
   const select = (id: string) => {
-    setSelectedId(id);
-    window.location.hash = `/recording/${id}`;
-    setMobileSidebarOpen(false);
+    if (!selectedId) recordingOrigin.current = libraryOpen ? LIBRARY_HASH : "";
+    navigate("#/recording/" + encodeURIComponent(id));
   };
 
-  // Escuta global de eventos em tempo real para todo o workspace
   const liveState = useGlobalLiveEvents(select);
 
   useEffect(() => {
-    const onHash = () => setSelectedId(selectedFromHash());
+    const onHash = (event: HashChangeEvent) => {
+      const nextHash = window.location.hash;
+      const previousHash = new URL(event.oldURL).hash;
+      if (recordingFromHash(nextHash) && !recordingFromHash(previousHash)) {
+        recordingOrigin.current = previousHash === LIBRARY_HASH ? LIBRARY_HASH : "";
+      }
+      setHash(nextHash);
+      setMenuOpen(false);
+    };
+    const onServerChanged = () => {
+      recordingOrigin.current = "";
+      navigate("");
+    };
     window.addEventListener("hashchange", onHash);
-    const onServerChanged = () => { setSelectedId(null); window.location.hash = ""; };
     window.addEventListener("hinoter:server-changed", onServerChanged);
     return () => {
       window.removeEventListener("hashchange", onHash);
       window.removeEventListener("hinoter:server-changed", onServerChanged);
     };
-  }, []);
+  }, [navigate]);
+
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    main.scrollTop = 0;
+  }, [hash]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (mobileSidebarOpen) setMobileSidebarOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [mobileSidebarOpen]);
+    if (libraryOpen) document.getElementById("library-title")?.focus({ preventScroll: true });
+  }, [libraryOpen]);
 
   // Permite que qualquer erro/toast abra as Configurações diretamente
   useEffect(() => {
-    const openSettings = () => setSettingsOpen(true);
+    const openSettings = () => {
+      setMenuOpen(false);
+      setSettingsOpen(true);
+    };
     window.addEventListener("hinoter:open-settings", openSettings);
     return () => window.removeEventListener("hinoter:open-settings", openSettings);
   }, []);
@@ -159,12 +195,8 @@ function AppContent() {
               setSettingsOpen(false);
               return;
             }
-            if (mobileSidebarOpen) {
-              setMobileSidebarOpen(false);
-              return;
-            }
             if (window.location.hash && window.location.hash !== "#/") {
-              window.location.hash = "";
+              window.location.hash = recordingFromHash(window.location.hash) ? recordingOrigin.current : "";
               return;
             }
             await CapApp.minimizeApp();
@@ -180,7 +212,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, [settingsOpen, mobileSidebarOpen]);
+  }, [settingsOpen]);
 
   const closeTour = () => {
     setTourOpen(false);
@@ -203,6 +235,21 @@ function AppContent() {
       window.setTimeout(() => setTourOpen(true), 450);
     }
   };
+
+  const maxUploadMb = useHealth().data?.max_upload_mb ?? 300;
+  const toast = useToast();
+  const pickFiles = useCallback((files: File[]) => {
+    if (files.length === 0) return;
+    if (files.length === 1 && isAudioOrVideo(files[0])) {
+      if (files[0].size > maxUploadMb * 1024 * 1024) {
+        toast.error(tr("Arquivo acima do limite de {0} MB.", { 0: maxUploadMb }));
+        return;
+      }
+      setUploadedFile(files[0]);
+    } else {
+      setMaterialsFiles(files);
+    }
+  }, [maxUploadMb, toast]);
 
   // Global window drag and drop
   useEffect(() => {
@@ -233,10 +280,7 @@ function AppContent() {
       dragCounter.current = 0;
       setWindowDragging(false);
       if (handled) return;
-      const droppedFiles = e.dataTransfer?.files;
-      if (droppedFiles && droppedFiles.length > 0) {
-        setUploadedFile(droppedFiles[0]);
-      }
+      if (e.dataTransfer?.files) pickFiles(Array.from(e.dataTransfer.files));
     };
 
     window.addEventListener("dragenter", handleDragEnter);
@@ -250,39 +294,32 @@ function AppContent() {
       window.removeEventListener("dragover", handleDragOver);
       window.removeEventListener("drop", handleDrop);
     };
-  }, []);
+  }, [pickFiles]);
 
-  const handleDeleted = (ids: string[]) => {
-    if (selectedId && ids.includes(selectedId)) {
-      setSelectedId(null);
-      window.location.hash = "";
-    }
+  const onBackFromRecording = () => navigate(recordingOrigin.current);
+  const openNewSession = () => {
+    setMenuOpen(false);
+    setNewSessionOpen(true);
   };
 
-  const handleBackToWelcome = () => {
-    setSelectedId(null);
-    window.location.hash = "";
-  };
-
-  const handleCreateMaterialsSession = async () => {
-    try {
-      const rec = await api.createMaterialsSession({
-        title: `Sessão de Estudo (${new Date().toLocaleDateString("pt-BR")})`,
-        summary_style: "ABSTRACT",
-        materials: [],
-      });
-      select(rec.id);
-    } catch (err) {
-      console.error("Erro ao criar sessão de materiais:", err);
-    }
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const openImportPicker = (allFiles = false) => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.accept = allFiles ? "*/*" : ACCEPT;
+    input.multiple = allFiles;
+    input.value = "";
+    input.click();
   };
 
   return (
-    <div className="relative flex h-full min-h-[100dvh] w-full overflow-hidden bg-paper">
-      <div className="grain" aria-hidden="true" />
+    <div className="liquid-shell relative flex h-full min-h-[100dvh] w-full overflow-hidden bg-paper">
 
-      <a href="#conteudo" className="skip-link">
-        Pular para o conteúdo
+      <a href="#conteudo" className="skip-link" onClick={(event) => {
+        event.preventDefault();
+        mainRef.current?.focus();
+      }}>
+        {tr("Pular para o conteúdo")}
       </a>
 
       {/* Global Drag & Drop Overlay */}
@@ -292,9 +329,9 @@ function AppContent() {
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-accent text-white shadow-lg">
               <UploadCloud className="h-8 w-8 animate-pulse-soft motion-reduce:animate-none" />
             </div>
-            <h3 className="text-lg sm:text-xl font-bold text-ink">Solte o arquivo de áudio aqui</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-ink">{tr("Solte os arquivos aqui")}</h3>
             <p className="text-xs sm:text-sm text-ink-soft">
-              MP3, M4A, WAV, OGG, WEBM, MP4 · Processamento rápido com IA
+              {tr("Áudio, vídeo ou documentos")}
             </p>
           </div>
         </div>
@@ -315,6 +352,20 @@ function AppContent() {
         </AsyncView>
       )}
 
+      {materialsFiles && (
+        <AsyncView modal onDismiss={() => setMaterialsFiles(null)} fallback={loadingView}>
+          <MaterialsStudioModal
+            open
+            initialFiles={materialsFiles}
+            onClose={() => setMaterialsFiles(null)}
+            onCreated={(id) => {
+              setMaterialsFiles(null);
+              select(id);
+            }}
+          />
+        </AsyncView>
+      )}
+
       {/* Persistent Live Recording Bar (Sticky bottom) */}
       <LiveRecordingBar onFinalize={openStudio} />
 
@@ -327,161 +378,98 @@ function AppContent() {
       {/* Guided Tour (spotlight) */}
       <GuidedTour open={tourOpen} onClose={closeTour} />
 
-      {/* Mobile Slide-Over Sidebar Drawer (screens < lg) */}
-      {mobileSidebarOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity animate-fade-in"
-            onClick={() => setMobileSidebarOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="relative flex w-80 max-w-[85vw] flex-1 flex-col shadow-2xl animate-fade-in z-10">
-            <Sidebar
-              selectedId={selectedId}
-              onSelect={select}
-              onOpenSettings={() => {
-                setSettingsOpen(true);
-                setMobileSidebarOpen(false);
-              }}
-              onDeleted={handleDeleted}
-              onCloseMobile={() => setMobileSidebarOpen(false)}
-            />
-          </div>
-        </div>
-      )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        aria-label={tr("Selecionar arquivos")}
+        className="sr-only"
+        tabIndex={-1}
+        accept={ACCEPT}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          pickFiles(files);
+        }}
+      />
+      <NewSessionModal
+        open={newSessionOpen}
+        onClose={() => setNewSessionOpen(false)}
+        maxUploadMb={maxUploadMb}
+        onRecord={openStudio}
+        onImport={openImportPicker}
+        onCreateMaterials={() => setMaterialsFiles([])}
+      />
 
-      {/* Desktop Sidebar (Only visible on lg: screens and when not collapsed) */}
-      {desktopSidebarOpen && (
-        <Sidebar
-          selectedId={selectedId}
-          onSelect={select}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onDeleted={handleDeleted}
-          className="hidden lg:flex w-72 xl:w-80 shrink-0"
+      {menuOpen && (
+        <WorkspaceMenu
+          currentPage={libraryOpen ? "library" : selectedId ? undefined : "home"}
+          onClose={() => setMenuOpen(false)}
+          onHome={() => navigate("")}
+          onLibrary={() => navigate(LIBRARY_HASH)}
+          onNewSession={openNewSession}
+          onSettings={() => {
+            setMenuOpen(false);
+            setSettingsOpen(true);
+          }}
         />
       )}
 
-      {/* Main Content Area */}
-      <div className="flex flex-1 flex-col h-full min-w-0 overflow-hidden bg-paper">
-        {/* Unified Responsive App Header */}
-        <header className="flex items-center justify-between border-b border-line bg-paper px-3 py-2.5 sm:px-6 sm:py-3 shrink-0 pt-safe z-10">
-          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-            {/* Desktop Sidebar Toggle (Only visible on lg: screens) */}
-            <button
-              type="button"
-              onClick={() => setDesktopSidebarOpen((v) => !v)}
-              className="hidden lg:flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-soft hover:text-ink hover:bg-surface2 transition-colors shadow-soft"
-              title={desktopSidebarOpen ? "Recolher barra lateral" : "Expandir barra lateral"}
-            >
-              {desktopSidebarOpen ? (
-                <PanelLeftClose className="h-4 w-4" />
-              ) : (
-                <PanelLeft className="h-4 w-4 text-accent" />
-              )}
-            </button>
+      <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="app-header liquid-topbar z-10 flex shrink-0 items-center gap-3 border border-line bg-surface">
+          <button
+            type="button"
+            data-tour="menu"
+            aria-label={tr("Abrir menu")}
+            aria-expanded={menuOpen}
+            aria-haspopup="dialog"
+            aria-controls={menuOpen ? "app-menu" : undefined}
+            onClick={() => setMenuOpen(true)}
+            className="liquid-control flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface2 text-ink hover:bg-subtle"
+          >
+            <Menu className="size-5" aria-hidden="true" />
+          </button>
 
-            {/* Mobile Sidebar Button (Open Drawer on mobile) */}
-            <button
-              type="button"
-              onClick={() => setMobileSidebarOpen(true)}
-              className="flex lg:hidden items-center justify-center h-9 w-9 rounded-xl border border-line bg-surface text-ink-soft hover:text-ink hover:bg-surface2 shadow-soft active:scale-95 transition-transform touch-tap"
-              aria-label="Abrir menu de gravações"
-              title="Gravações salvas"
-            >
-              <PanelLeft className="h-4 w-4 text-accent" />
-            </button>
-
-            {/* Home Button (Always available to return to Home / Main Menu) */}
-            <button
-              type="button"
-              onClick={handleBackToWelcome}
-              className={`flex items-center gap-1.5 rounded-xl border border-line bg-surface px-2.5 sm:px-3 py-1.5 text-xs font-semibold shadow-soft active:scale-95 transition-all touch-tap ${
-                !selectedId ? "bg-accent/10 border-accent/40 text-accent" : "text-ink hover:bg-surface2"
-              }`}
-              title="Ir para a Tela Principal (Home)"
-            >
-              <Home className="h-3.5 w-3.5 text-accent" />
-              <span className="hidden xs:inline font-sans">Início</span>
-            </button>
-
-            {/* Recording Title Breadcrumb (When recording selected) */}
-            {selectedId && currentRecording && (
-              <div className="flex items-center gap-1.5 min-w-0 max-w-[140px] xs:max-w-[200px] sm:max-w-xs md:max-w-md">
-                <span className="text-ink-faint text-xs">/</span>
-                <span className="text-xs font-semibold text-ink truncate">
-                  {currentRecording.title}
-                </span>
-              </div>
-            )}
+          <div className="flex items-center gap-2.5">
+            <Logomark className="size-7" />
+            <span className="font-serif text-lg font-semibold tracking-tight text-ink">HiAnoter</span>
           </div>
 
-          {/* Right Action Shortcuts */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Theme Toggle Button (Light / Dark / System) */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-soft hover:text-ink hover:bg-surface2 shadow-soft active:scale-95 transition-transform touch-tap"
-              aria-label="Alternar tema claro/escuro"
-              title={`Tema: ${theme === "dark" ? "Escuro" : theme === "light" ? "Claro" : "Automático (Sistema)"}`}
-            >
-              {theme === "dark" ? (
-                <Moon className="h-4 w-4 text-accent" />
-              ) : theme === "light" ? (
-                <Sun className="h-4 w-4 text-amber-500" />
-              ) : (
-                <Laptop className="h-4 w-4 text-ink-soft" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={openStudio}
-              className="flex h-9 items-center gap-1.5 rounded-xl bg-accent px-2.5 sm:px-3.5 text-xs font-semibold text-white shadow-soft hover:bg-accent-deep active:scale-95 transition-all touch-tap"
-              title="Iniciar Gravação"
-            >
-              <Mic className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline">Gravar</span>
-            </button>
-
-            <button
-              type="button"
-              data-tour="settings"
-              onClick={() => setSettingsOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-soft hover:text-ink hover:bg-surface2 shadow-soft active:scale-95 transition-transform touch-tap"
-              aria-label="Configurações"
-              title="Configurações"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </button>
-          </div>
+          {selectedId && (
+            <Button variant="ghost" size="sm" onClick={onBackFromRecording} className="ml-auto min-h-11 gap-1.5 text-ink-soft">
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              {tr(recordingOrigin.current === LIBRARY_HASH ? "Biblioteca" : "Início")}
+            </Button>
+          )}
         </header>
 
         {/* Content Body */}
-        {liveState === "closed" && <p role="status" className="px-4 py-2 text-xs text-ink-soft">Reconectando ao servidor. Os dados serão atualizados automaticamente.</p>}
-        <main id="conteudo" className="flex-1 overflow-y-auto min-w-0">
+        {liveState === "closed" && <p role="status" className="px-4 py-2 text-xs text-ink-soft">{tr("Reconectando ao servidor. Os dados serão atualizados automaticamente.")}</p>}
+        <main id="conteudo" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto">
           {selectedId ? (
             <AsyncView fallback={loadingView}>
-            <DetailView
-              key={selectedId}
-              recordingId={selectedId}
-              onBack={handleBackToWelcome}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
+              <DetailView
+                key={selectedId}
+                recordingId={selectedId}
+                onBack={onBackFromRecording}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
             </AsyncView>
+          ) : libraryOpen ? (
+            <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-10">
+              <RecordingLibrary onSelect={select} showAdPlacement={showAdPlacements} />
+            </div>
           ) : (
             <Welcome
-              onOpenSettings={() => setSettingsOpen(true)}
-              onFilePick={(f) => setUploadedFile(f)}
-              onSelectRecording={(id) => select(id)}
-              onCreateMaterialsSession={handleCreateMaterialsSession}
+              onSelectRecording={select}
+              onOpenLibrary={() => navigate(LIBRARY_HASH)}
+              onNewSession={openNewSession}
+              showAdPlacement={showAdPlacements}
             />
           )}
         </main>
       </div>
 
-      {/* Floating Quick Scroll & Section Navigation Widget */}
-      <QuickScrollWidget />
+      {selectedId && <QuickScrollWidget />}
 
       {settingsOpen && <AsyncView modal onDismiss={() => setSettingsOpen(false)} fallback={loadingView}><SettingsPanel open onClose={() => setSettingsOpen(false)} /></AsyncView>}
 
@@ -496,348 +484,288 @@ function AppContent() {
 }
 
 function Welcome({
-  onOpenSettings,
-  onFilePick,
   onSelectRecording,
-  onCreateMaterialsSession,
+  onOpenLibrary,
+  onNewSession,
+  showAdPlacement,
 }: {
-  onOpenSettings: () => void;
-  onFilePick: (f: File) => void;
-  onSelectRecording?: (id: string) => void;
-  onCreateMaterialsSession?: () => void;
+  onSelectRecording: (id: string) => void;
+  onOpenLibrary: () => void;
+  onNewSession: () => void;
+  showAdPlacement: boolean;
 }) {
-  const health = useHealth();
+  useUiLanguage();
   const { data: recordings } = useRecordings();
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const openImportPicker = (allFiles = false) => {
-    const input = fileInputRef.current;
-    if (!input) return;
-    input.accept = allFiles ? "*/*" : ACCEPT;
-    input.value = "";
-    input.click();
-  };
-  const device = health.data?.device;
-  const { openStudio } = useLiveRecording();
-  const [search, setSearch] = useState("");
-  const debouncedSearch = useDebouncedValue(search, 300);
-  const searchResults = useRecordingSearch(debouncedSearch);
-  const isSearching = debouncedSearch.trim().length >= 2;
+  const [userName, saveUserName] = useUserName();
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
 
-  const filtered = useMemo(() => {
-    if (isSearching) {
-      return searchResults.data ?? [];
-    }
-    const list = recordings ?? [];
-    if (!search.trim()) return list;
-    const q = search.trim().toLowerCase();
-    return list.filter(
-      (r) =>
-        r.title.toLowerCase().includes(q) ||
-        r.original_filename.toLowerCase().includes(q) ||
-        (r.summary_preview && r.summary_preview.toLowerCase().includes(q)),
-    );
-  }, [recordings, search, isSearching, debouncedSearch, searchResults.data]);
+  const [nowHour, setNowHour] = useState(() => new Date().getHours());
+  const [greetingSeed] = useState(getSessionGreetingSeed);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNowHour(new Date().getHours());
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const period = getDayPeriod(nowHour);
+  const greetingLabel = tr(getGreetingLabel(period));
+  const motivationalPhrase = tr(pickGreetingPhrase(period, greetingSeed));
+  const needsName = !userName;
 
   const totalCount = recordings?.length ?? 0;
-  const totalDurationSeconds = (recordings ?? []).reduce((acc, r) => acc + (r.duration_seconds || 0), 0);
   const summarizedCount = (recordings ?? []).filter((r) => Boolean(r.summary_preview?.trim())).length;
+  const activeCount = (recordings ?? []).filter((r) => isActive(r.status)).length;
+  const totalDurationSeconds = useMemo(
+    () => (recordings ?? []).reduce((acc, r) => acc + (r.duration_seconds > 0 ? r.duration_seconds : 0), 0),
+    [recordings],
+  );
   const hasSummary = summarizedCount > 0;
+  const recentResults = (recordings ?? []).filter((recording) =>
+    recording.summary_preview?.trim() ||
+    (recording.execution_mode !== "MATERIALS" &&
+      (recording.status === "SUMMARIZING" || recording.status === "COMPLETED")),
+  ).slice(0, 5);
+
+  const handleSaveName = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = nameDraft.trim();
+    if (!clean) return;
+    saveUserName(clean);
+    setEditingName(false);
+    setNameDraft("");
+  };
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-3 py-4 sm:px-6 sm:py-8 lg:px-8 space-y-6 sm:space-y-8 animate-fade-up">
-      {/* Hero Welcome Card */}
-      <div className="rounded-2xl sm:rounded-3xl border border-line bg-surface p-4 sm:p-7 md:p-8 shadow-soft space-y-5">
-        <EmptyState
-          icon={<Mic2 className="h-6 w-6 sm:h-7 sm:w-7 text-accent" />}
-          title="Bem-vindo ao HiAnoter"
-          description="Grave sua aula ou reunião ao vivo pelo microfone, importe áudios ou crie estudos por documentos/PDFs. A IA sintetiza resumos estruturados e mapas mentais com suporte offline e em rede."
-        />
+    <div className="mx-auto w-full max-w-5xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-7 lg:px-8">
+      {showAdPlacement && <AdPlacement placement="home" />}
 
-        {/* Stats — uma linha discreta (a biblioteca completa vive na barra lateral) */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line/60 pt-2.5 text-[11px] text-ink-faint">
-          <span>
-            <span className="font-mono text-[12px] font-semibold text-ink">{totalCount}</span> gravações
-          </span>
-          <span>
-            <span className="font-mono text-[12px] font-semibold text-ink">
-              {totalDurationSeconds > 0 ? formatDuration(totalDurationSeconds) : "00:00"}
-            </span>{" "}
-            processados
-          </span>
-          <span>
-            <span className="font-mono text-[12px] font-semibold text-ink">{summarizedCount}</span> resumos
-          </span>
-          <span className="ml-auto font-mono">
-            {device?.device !== "cpu" ? (device?.gpu_name ?? "GPU") : "CPU"}
-          </span>
-        </div>
+      <section
+        className="liquid-hero relative isolate overflow-hidden rounded-3xl"
+        aria-labelledby="welcome-title"
+      >
+        <LiquidLogomark />
 
-        {/* Ações — três tarefas (tema/menu/config ficam no cabeçalho) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-          {/* Option 1: Live Record */}
-          <button
-            type="button"
-            data-tour="record"
-            onClick={openStudio}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border-2 border-accent bg-accent-soft p-4 text-left transition-all hover:bg-accent-soft/80 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-white shadow-sm transition-transform group-hover:scale-105">
-              <Mic className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-accent-deep block">
-                Gravar Áudio ao Vivo
-              </span>
-              <p className="text-[11.5px] text-ink-soft leading-snug mt-0.5">
-                Microfone em segundo plano com notas e anexos
-              </p>
-            </div>
-          </button>
-
-          {/* Option 2: File Upload */}
-          <div className="flex min-w-0 flex-col gap-1.5">
-          <button
-            type="button"
-            data-tour="upload"
-            onClick={() => openImportPicker()}
-            className="group flex w-full flex-1 flex-col items-start gap-2.5 rounded-2xl border-2 border-dashed border-line bg-surface2/60 p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface2 text-ink-soft transition-transform group-hover:scale-105 group-hover:text-accent">
-              <UploadCloud className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-ink block">
-                Importar Áudio / Vídeo
-              </span>
-              <p className="text-[11.5px] text-ink-faint leading-snug mt-0.5">
-                MP3 · M4A · WAV · máx {health.data?.max_upload_mb ?? 300} MB
-              </p>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => openImportPicker(true)}
-            className="min-h-11 rounded-lg px-2 py-1.5 text-xs font-medium text-accent underline underline-offset-4 hover:text-accent-deep touch-tap sm:min-h-8"
-          >
-            Procurar em todos os arquivos
-          </button>
-          </div>
-
-          {/* Option 3: Document / PDF Study Session */}
-          <button
-            type="button"
-            data-tour="materials"
-            onClick={onCreateMaterialsSession}
-            className="group flex flex-col items-start gap-2.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/60 hover:bg-surface2 hover:shadow-soft active:scale-[0.99] touch-tap min-h-[120px] justify-between"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 transition-transform group-hover:scale-105">
-              <BookOpen className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-sm font-bold text-ink block">
-                Estudo por Documentos
-              </span>
-              <p className="text-[11.5px] text-ink-soft leading-snug mt-0.5">
-                Análise multimodal de PDFs, slides e notas
-              </p>
-            </div>
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            aria-label="Selecionar arquivo de áudio ou vídeo"
-            className="sr-only"
-            accept={ACCEPT}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.currentTarget.value = "";
-              if (f) onFilePick(f);
-            }}
-          />
-        </div>
-      </div>
-
-      <GettingStarted
-        hasRecordings={totalCount > 0}
-        hasSummary={hasSummary}
-        onRecord={openStudio}
-        onImport={() => openImportPicker()}
-        onOpenSettings={onOpenSettings}
-      />
-
-      {/* Primary Recordings Feed: apenas no mobile (no desktop a barra lateral já lista tudo) */}
-      {totalCount > 0 && (
-        <section className="space-y-4 lg:hidden">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div>
-              <h2 className="font-serif text-lg font-bold tracking-tight text-ink flex items-center gap-2">
-                <span>Suas Gravações & Resumos</span>
-                <span className="rounded-full bg-accent/15 px-2 py-0.5 font-mono text-xs font-bold text-accent">
-                  {totalCount}
-                </span>
-              </h2>
-              <p className="text-xs text-ink-faint">
-                {totalCount === 1 ? "1 item salvo" : `${totalCount} itens salvos`} no dispositivo
-              </p>
-            </div>
-
-            {/* Quick Search */}
-            <div className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs w-full sm:w-72 shadow-soft">
-              <Search className="h-3.5 w-3.5 text-ink-faint shrink-0" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar em títulos e transcrições…"
-                className="w-full bg-transparent text-xs text-ink placeholder:text-ink-faint focus:outline-none"
-              />
-              {isSearching && searchResults.isFetching && (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-faint" />
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {filtered.map((rec) => (
-              <button
-                key={rec.id}
-                type="button"
-                onClick={() => onSelectRecording?.(rec.id)}
-                className="group flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 text-left shadow-soft transition-all hover:border-accent/40 hover:bg-surface2 hover:shadow-raise active:scale-[0.99] touch-tap"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent group-hover:bg-accent group-hover:text-white transition-colors">
-                        {rec.execution_mode === "MATERIALS" ? (
-                          <BookOpen className="h-4 w-4" />
-                        ) : (
-                          <FileAudio className="h-4 w-4" />
-                        )}
-                      </span>
-                      <p className="truncate text-sm font-semibold text-ink group-hover:text-accent transition-colors">
-                        {rec.title}
-                      </p>
-                    </div>
-                    <StatusBadge status={rec.status} className="shrink-0" />
-                  </div>
-
-                  <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-ink-soft">
-                    {rec.summary_preview || "Resumo ainda não gerado ou em processamento."}
-                  </p>
-                </div>
-
-                <div className="mt-4 flex items-center justify-between border-t border-line/60 pt-2.5 text-[11px] text-ink-faint font-mono">
-                  <span>{formatDate(rec.created_at)}</span>
-                  <span>{rec.duration_seconds > 0 ? formatDuration(rec.duration_seconds) : rec.execution_mode === "MATERIALS" ? "Documentos" : "00:00"}</span>
-                </div>
-              </button>
-            ))}
-
-            {filtered.length === 0 && (
-              <div className="col-span-full py-8 text-center rounded-2xl border border-dashed border-line bg-surface2/40">
-                <p className="text-xs text-ink-faint">
-                  Nenhuma gravação encontrada com "{search}".
-                </p>
+        <div className="liquid-hero-body relative">
+          <div className="flex flex-col gap-4 sm:gap-6">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <h1
+                  id="welcome-title"
+                  className="liquid-hero-title min-w-0 break-words font-serif font-semibold tracking-tight"
+                >
+                  {userName ? `${greetingLabel}, ${userName}` : greetingLabel}
+                </h1>
+                {userName && !editingName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNameDraft(userName);
+                      setEditingName(true);
+                    }}
+                    title={tr("Alterar nome")}
+                    aria-label={tr("Alterar nome")}
+                    className="liquid-hero-edit liquid-control inline-flex size-11 shrink-0 items-center justify-center rounded-full sm:size-9"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
-            )}
+
+              <p className="liquid-hero-caption max-w-xl text-sm leading-relaxed sm:text-base">
+                {motivationalPhrase}
+              </p>
+            </div>
+
+            {/* Single Unified Primary Action Button */}
+            <div className="shrink-0">
+              <button
+                type="button"
+                data-tour="record"
+                onClick={onNewSession}
+                className="liquid-hero-action liquid-control group flex min-h-14 w-full items-center justify-between gap-3 rounded-full px-3 py-2.5 text-left touch-tap sm:w-auto sm:px-4"
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <span className="liquid-hero-plus flex size-9 shrink-0 items-center justify-center rounded-full">
+                    <Plus className="h-4.5 w-4.5 stroke-[2.5]" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm sm:text-[15px] font-semibold leading-tight">
+                      {tr("Nova sessão")}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] leading-tight">
+                      {tr("Gravar, importar ou documentos")}
+                    </span>
+                  </span>
+                </span>
+                <ArrowUpRight
+                  className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
-        </section>
+
+          {/* Clean inline name registration prompt when user has no name yet (or editing) */}
+          {(needsName || editingName) && (
+            <form
+              onSubmit={handleSaveName}
+              className="mt-4 flex max-w-md flex-col items-stretch gap-2 rounded-2xl border border-line bg-surface2 p-2.5 xs:flex-row xs:items-center sm:p-3"
+            >
+              <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface border border-line/80 px-3 py-1.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25">
+                <User className="h-3.5 w-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  aria-label={tr("Como podemos te chamar?")}
+                  placeholder={tr("Como podemos te chamar?")}
+                  className="min-h-8 w-full bg-transparent text-xs sm:text-sm text-ink placeholder:text-ink-faint focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={!nameDraft.trim()}
+                  className="flex-1 xs:flex-initial justify-center min-h-9 px-3.5 text-xs"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {tr("Salvar")}
+                </Button>
+                {editingName && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setEditingName(false);
+                      setNameDraft("");
+                    }}
+                    className="min-h-9 px-2.5 text-xs"
+                  >
+                    {tr("Cancelar")}
+                  </Button>
+                )}
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+
+      {totalCount > 0 && (
+        <div className="liquid-surface liquid-metrics flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-line bg-surface px-4 py-3 text-xs text-ink-soft sm:px-6">
+          <span className="inline-flex items-center gap-1.5">
+            <FileAudio className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+            <strong className="font-semibold text-ink tabular-nums">{totalCount}</strong>{" "}
+            {totalCount === 1 ? tr("sessão") : tr("sessões")}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <FileText className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+            <strong className="font-semibold text-ink tabular-nums">{summarizedCount}</strong>{" "}
+            {summarizedCount === 1 ? tr("resumo pronto") : tr("resumos prontos")}
+          </span>
+          {totalDurationSeconds > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+              <strong className="font-semibold text-ink tabular-nums">
+                {formatTotalTime(totalDurationSeconds)}
+              </strong>{" "}
+              {tr("em áudio")}
+            </span>
+          )}
+          {activeCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-ink">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+              {activeCount} {tr("em andamento")}
+            </span>
+          )}
+        </div>
       )}
 
-      {/* System info & steps */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-line bg-surface p-5 shadow-soft space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-faint">
-              Como funciona o HiAnoter
-            </h3>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event("hinoter:start-tour"))}
-              className="text-[11px] font-semibold text-accent hover:text-accent-deep transition-colors"
-            >
-              Ver tour
-            </button>
-          </div>
-          <ol className="space-y-2.5">
-            <li className="flex items-start gap-2.5 text-xs text-ink-soft">
-              <StepBadge n="01" />
-              <span>Grave ao vivo com notas ou importe arquivos (áudio, vídeo, PDF, imagem)</span>
-            </li>
-            <li className="flex items-start gap-2.5 text-xs text-ink-soft">
-              <StepBadge n="02" />
-              <span>Transcrição automática — no seu PC (offline) ou na nuvem</span>
-            </li>
-            <li className="flex items-start gap-2.5 text-xs text-ink-soft">
-              <StepBadge n="03" />
-              <span>Resumo inteligente em 5 estilos + mapa mental</span>
-            </li>
-            <li className="flex items-start gap-2.5 text-xs text-ink-soft">
-              <StepBadge n="04" />
-              <span>Exporte para Notion, PDF, Markdown, Obsidian ou Anki</span>
-            </li>
-          </ol>
-
-          <details className="group pt-1 border-t border-line/60">
-            <summary className="cursor-pointer list-none pt-2 text-[11px] font-semibold text-accent hover:text-accent-deep">
-              O que significam os estados?
-            </summary>
-            <ul className="mt-2 space-y-1.5">
-              {(["DRAFT", "QUEUED", "TRANSCRIBING", "SUMMARIZING", "COMPLETED", "FAILED"] as const).map((s) => (
-                <li key={s} className="flex items-center gap-2 text-[11px]">
-                  <StatusBadge status={s} className="shrink-0" />
-                  <span className="text-ink-faint">{STATUS_META[s].description}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
+      <section aria-labelledby="recent-title" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h2 id="recent-title" className="font-serif text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+            {tr("Resultados recentes")}
+          </h2>
+          <Button data-tour="library" variant="surface" onClick={onOpenLibrary} className="min-h-11 gap-2">
+            {tr("Abrir biblioteca")}
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </Button>
         </div>
-
-        {device && (
-          <div className="rounded-2xl border border-line bg-surface p-5 shadow-soft space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-faint">
-              Motor Local de IA
-            </h3>
-            <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-ink-soft font-medium">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  Processamento
-                </span>
-                <span className="font-mono text-ink-faint">
-                  {device.device !== "cpu"
-                    ? `${device.gpu_name ?? device.device} · ${device.engine}`
-                    : `CPU · ${device.compute_type}`}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-ink-soft font-medium">
-                  <HardDrive className="h-3.5 w-3.5 text-accent" />
-                  Modelo Whisper
-                </span>
-                <span className="font-mono text-ink-faint">
-                  {health.data?.whisper_model ?? "—"}
-                </span>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-line/60 flex justify-end">
-              <Button variant="surface" size="sm" onClick={onOpenSettings}>
-                <SlidersHorizontal className="h-3.5 w-3.5 mr-1" />
-                Configurações
-              </Button>
-            </div>
-          </div>
+        {recentResults.length ? (
+          <ul className="liquid-surface divide-y divide-line rounded-2xl border border-line bg-surface p-1">
+            {recentResults.map((recording) => {
+              const summary = stripMarkdownPreview(recording.summary_preview);
+              const Icon = summary ? FileText : FileAudio;
+              return (
+                <li key={recording.id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRecording(recording.id)}
+                    className="liquid-control group flex min-h-[4.5rem] w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-surface2 sm:gap-4 sm:px-4"
+                  >
+                    <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+                      <Icon className="size-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-words text-sm font-semibold text-ink group-hover:text-accent-ink">{recording.title}</span>
+                      <span className="mt-0.5 block truncate text-xs text-ink-soft">
+                        {summary || tr("Transcrição")}
+                      </span>
+                      <span className="mt-1 block text-xs text-ink-soft sm:hidden">{formatDate(recording.created_at)}</span>
+                    </span>
+                    <span className="hidden shrink-0 text-xs tabular-nums text-ink-soft sm:block">{formatDate(recording.created_at)}</span>
+                    <ArrowRight className="size-4 shrink-0 text-ink-soft group-hover:text-accent-ink" aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="liquid-surface rounded-2xl border border-line bg-surface p-4 text-sm text-ink-soft">
+            {tr("As transcrições e os resumos prontos aparecem aqui.")}
+          </p>
         )}
-      </div>
-    </div>
-  );
-}
+      </section>
 
-function StepBadge({ n }: { n: string }) {
-  return (
-    <span className="mt-px flex h-6 w-9 shrink-0 items-center justify-center rounded-md bg-subtle font-mono text-[11px] font-semibold tabular-nums text-ink-soft">
-      {n}
-    </span>
+      <GettingStarted hasRecordings={totalCount > 0} hasSummary={hasSummary} />
+
+      <section
+        className="liquid-surface rounded-2xl border border-line/80 bg-surface/75 p-4"
+        aria-labelledby="workspace-help"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="workspace-help" className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-soft">
+            <HelpCircle className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+            {tr("Ajuda")}
+          </h2>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event("hinoter:start-tour"))}
+            className="text-xs font-semibold text-accent-ink hover:underline"
+          >
+            {tr("Ver tour")}
+          </button>
+        </div>
+        <details className="mt-1.5 text-xs">
+          <summary className="cursor-pointer py-1.5 text-ink-soft hover:text-ink transition-colors">
+            {tr("O que significam os estados?")}
+          </summary>
+          <ul className="mt-2 space-y-2 pb-1">
+            {(["DRAFT", "QUEUED", "TRANSCRIBING", "SUMMARIZING", "COMPLETED", "FAILED"] as const).map((s) => (
+              <li key={s} className="flex items-start gap-2">
+                <StatusBadge status={s} className="shrink-0" />
+                <span className="leading-relaxed text-ink-faint">{STATUS_META[s].description}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </section>
+    </div>
   );
 }

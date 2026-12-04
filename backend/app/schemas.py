@@ -41,11 +41,20 @@ class MaterialItemInput(BaseModel):
     url: str | None = None
 
 
+LlmProvider = Literal["hianoter", "openrouter", "openai", "gemini", "freellmapi", "custom"]
+AudioLlmProvider = Literal["hianoter", "openrouter", "openai", "gemini", "freellmapi", "custom", "none"]
+
+
+class GenerationRequest(BaseModel):
+    llm_provider: LlmProvider | None = None
+
+
 class CreateMaterialsSessionRequest(BaseModel):
     title: str | None = None
     summary_style: str = "ABSTRACT"
     materials: list[MaterialItemInput] = []
     auto_generate: bool = True
+    llm_provider: LlmProvider | None = None
 
 
 class SummarizeRequest(BaseModel):
@@ -53,10 +62,12 @@ class SummarizeRequest(BaseModel):
     transcription_version_id: str | None = None
     additional_instructions: str | None = None
     selected_document_ids: list[str] | None = None
+    llm_provider: str | None = None
 
 
 class TranscribeRequest(BaseModel):
-    provider: str | None = None  # "local" | "openrouter"
+    provider: str | None = None
+    llm_provider: AudioLlmProvider | None = None
     whisper_model: str | None = None
     language: str | None = None
     audio_preprocessing: bool = False
@@ -109,6 +120,7 @@ class ProcessRequest(BaseModel):
     summary_style: str = "ABSTRACT"
     transcription_provider: str | None = None
     whisper_model: str | None = None
+    llm_provider: AudioLlmProvider | None = None
     language: str | None = None
     audio_preprocessing: bool | None = None
 
@@ -125,6 +137,7 @@ class RecordingBase(UTCBaseModel):
     summary_style: str = "ABSTRACT"
     execution_mode: str = "IMMEDIATE"
     transcription_provider: str | None = "local"
+    llm_provider: AudioLlmProvider | None = None
     whisper_model: str | None = None
     language: str | None = None
     icon: str | None = None
@@ -168,6 +181,7 @@ class UploadResponse(BaseModel):
     summary_style: str = "ABSTRACT"
     execution_mode: str = "IMMEDIATE"
     transcription_provider: str | None = "local"
+    llm_provider: AudioLlmProvider | None = None
     audio_preprocessing: bool = False
 
 
@@ -198,7 +212,7 @@ class ChatMessage(BaseModel):
     content: str
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(GenerationRequest):
     messages: list[ChatMessage]
 
 

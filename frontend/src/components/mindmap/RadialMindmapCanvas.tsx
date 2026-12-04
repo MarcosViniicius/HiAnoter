@@ -1,5 +1,7 @@
-import React, { memo, useMemo, useState } from "react";
+import React, { memo, useMemo, useRef, useState } from "react";
 import {
+  ChevronsDownUp,
+  ChevronsUpDown,
   Download,
   Move,
   RotateCcw,
@@ -8,8 +10,17 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { useCanvasViewport } from "@/hooks/useCanvasViewport";
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import type { MindmapNode } from "@/types";
-import { layoutMindmap, mindmapBounds, MINDMAP_COLORS as DEFAULT_COLORS } from "@/lib/mindmap";
+import {
+  collectCollapsibleIds,
+  collectLineageIds,
+  layoutMindmap,
+  mindmapBounds,
+  resolveSvgThemeForExport,
+  wrapSvgText,
+} from "@/lib/mindmap";
+import { NodeInspectorCard } from "./NodeInspectorCard";
 
 export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   data,
@@ -22,49 +33,93 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   icon?: string;
   fullscreen?: boolean;
 }) {
+  useUiLanguage();
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number; nodeId: string | null } | null>(null);
 
-  const nodePositions = useMemo(() => layoutMindmap(data, true, collapsedNodes), [data, collapsedNodes]);
+  const collapsibleIds = useMemo(() => collectCollapsibleIds(data), [data]);
+  const allCollapsed = collapsibleIds.length > 0 && collapsibleIds.every((id) => collapsedNodes[id]);
+
+  const nodePositions = useMemo(
+    () => layoutMindmap(data, true, collapsedNodes),
+    [data, collapsedNodes],
+  );
   const bounds = useMemo(() => mindmapBounds(nodePositions), [nodePositions]);
   const CANVAS_WIDTH = bounds.width;
   const CANVAS_HEIGHT = bounds.height;
 
   const surfaceWidth = Math.max(640, CANVAS_WIDTH * 0.9);
   const surfaceHeight = Math.max(480, CANVAS_HEIGHT * 0.9);
-  const { containerRef, svgRef, zoomLabelRef, fitView, zoomBy } = useCanvasViewport(surfaceWidth, surfaceHeight, fullscreen);
+  const { containerRef, svgRef, zoomLabelRef, fitView, zoomBy } = useCanvasViewport(
+    surfaceWidth,
+    surfaceHeight,
+    fullscreen,
+  );
 
-  // Toggle Collapse
+  const selectedNode = useMemo(
+    () => nodePositions.find((n) => n.id === selectedId) ?? null,
+    [nodePositions, selectedId],
+  );
+  const activeLineage = useMemo(
+    () => collectLineageIds(nodePositions, selectedId),
+    [nodePositions, selectedId],
+  );
+  const hasSelection = activeLineage.size > 0;
+
   const toggleCollapse = (e: React.SyntheticEvent, nodeId: string) => {
     e.stopPropagation();
     setCollapsedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
   };
 
-  // Export as PNG (Ultra HD 3x)
+  const handleToggleAll = () => {
+    if (allCollapsed) {
+      setCollapsedNodes({});
+    } else {
+      setCollapsedNodes(Object.fromEntries(collapsibleIds.map((id) => [id, true])));
+    }
+  };
+
+  const handlePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") return;
+    const target = e.target as Element | null;
+    if (target?.closest("[data-collapse-btn]")) {
+      pointerDownRef.current = null;
+      return;
+    }
+    const nodeId = target?.closest("[data-node-id]")?.getAttribute("data-node-id") ?? null;
+    pointerDownRef.current = { x: e.clientX, y: e.clientY, nodeId };
+  };
+
+  const handlePointerUpCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) return;
+    setSelectedId((prev) => (start.nodeId ? (prev === start.nodeId ? null : start.nodeId) : null));
+  };
+
+  // Export as PNG (High-Res 2x with resolved light/dark theme colors)
   const handleExportPNG = async () => {
     if (!svgRef.current) return;
     try {
-      // Clona o SVG, força dimensões numéricas reais e reseta qualquer zoom/pan de tela
-      const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
-      clone.setAttribute("width", String(CANVAS_WIDTH));
-      clone.setAttribute("height", String(CANVAS_HEIGHT));
-      clone.style.transform = "none";
-      clone.removeAttribute("style");
-
-      const svgString = new XMLSerializer().serializeToString(clone);
+      const { svgString, bgHex } = resolveSvgThemeForExport(svgRef.current, CANVAS_WIDTH, CANVAS_HEIGHT);
       const svgBlob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
-      const URL = window.URL || window.webkitURL || window;
-      const blobURL = URL.createObjectURL(svgBlob);
+      const URLApi = window.URL || window.webkitURL || window;
+      const blobURL = URLApi.createObjectURL(svgBlob);
 
       const image = new Image();
       image.onload = () => {
         const canvas = document.createElement("canvas");
-        const scale = Math.min(2, 4096 / Math.max(CANVAS_WIDTH, CANVAS_HEIGHT)); // Exporta sem alocar centenas de MB; alta resolução 3x
+        const scale = Math.min(2, 4096 / Math.max(CANVAS_WIDTH, CANVAS_HEIGHT));
         canvas.width = CANVAS_WIDTH * scale;
         canvas.height = CANVAS_HEIGHT * scale;
         const ctx = canvas.getContext("2d");
-        if (!ctx) { URL.revokeObjectURL(blobURL); return; }
-
-        ctx.fillStyle = "#faf9f6";
+        if (!ctx) {
+          URLApi.revokeObjectURL(blobURL);
+          return;
+        }
+        ctx.fillStyle = bgHex;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
@@ -75,9 +130,9 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
         document.body.appendChild(downloadLink);
         downloadLink.click();
         document.body.removeChild(downloadLink);
-        URL.revokeObjectURL(blobURL);
+        URLApi.revokeObjectURL(blobURL);
       };
-      image.onerror = () => URL.revokeObjectURL(blobURL);
+      image.onerror = () => URLApi.revokeObjectURL(blobURL);
       image.src = blobURL;
     } catch (err) {
       console.error("Erro ao exportar PNG:", err);
@@ -87,13 +142,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   // Export as SVG
   const handleExportSVG = () => {
     if (!svgRef.current) return;
-    const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
-    clone.setAttribute("width", String(CANVAS_WIDTH));
-    clone.setAttribute("height", String(CANVAS_HEIGHT));
-    clone.style.transform = "none";
-    clone.removeAttribute("style");
-
-    const svgString = new XMLSerializer().serializeToString(clone);
+    const { svgString } = resolveSvgThemeForExport(svgRef.current, CANVAS_WIDTH, CANVAS_HEIGHT);
     const blob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -105,8 +154,14 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
     URL.revokeObjectURL(url);
   };
 
+  const posById = useMemo(() => new Map(nodePositions.map((n) => [n.id, n])), [nodePositions]);
+
   return (
-    <div className={`relative flex flex-col w-full rounded-2xl sm:rounded-3xl border border-line bg-paper overflow-hidden select-none shadow-soft ${fullscreen ? "h-full min-h-0" : "h-[460px] sm:h-[580px] min-h-[280px] max-h-[75dvh]"}`}>
+    <div
+      className={`hianoter-canvas-grid relative flex w-full select-none flex-col overflow-hidden rounded-2xl border border-line bg-paper ${
+        fullscreen ? "h-full min-h-0" : "h-[clamp(300px,52dvh,460px)] max-h-[75dvh] sm:h-[580px]"
+      }`}
+    >
       {/* Floating Canvas Toolbar */}
       <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
         <div className="flex items-center gap-0.5 sm:gap-1 font-mono text-xs text-ink-soft">
@@ -118,7 +173,13 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
           >
             <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
-          <output ref={zoomLabelRef} aria-label="Nível de zoom" className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs">100%</output>
+          <output
+            ref={zoomLabelRef}
+            aria-label="Nível de zoom"
+            className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs tabular-nums"
+          >
+            100%
+          </output>
           <button
             type="button"
             onClick={() => zoomBy(1.2)}
@@ -136,6 +197,27 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
             <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
         </div>
+
+        {collapsibleIds.length > 0 && (
+          <>
+            <div className="h-3.5 sm:h-4 w-px bg-line" />
+            <button
+              type="button"
+              onClick={handleToggleAll}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
+              title={allCollapsed ? tr("Expandir todos os ramos") : tr("Recolher sub-ramos")}
+            >
+              {allCollapsed ? (
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {allCollapsed ? tr("Expandir") : tr("Recolher")}
+              </span>
+            </button>
+          </>
+        )}
 
         <div className="h-3.5 sm:h-4 w-px bg-line" />
 
@@ -166,9 +248,18 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
       {/* Helpful Hint */}
       <div className="absolute bottom-2.5 left-2.5 sm:bottom-4 sm:left-4 z-20 flex items-center gap-1.5 rounded-lg sm:rounded-xl bg-surface/90 backdrop-blur-xs border border-line/60 px-2.5 py-1 text-[10px] sm:text-[11px] text-ink-faint shadow-xs pointer-events-none">
         <Move className="h-3 w-3 text-accent shrink-0" />
-        <span className="hidden sm:inline">Arraste para mover · Role para ampliar</span>
-        <span className="sm:hidden">{fullscreen ? "Arraste para mover · Pinça para ampliar" : "Use dois dedos para mover e ampliar"}</span>
+        <span className="hidden sm:inline">
+          {tr("Arraste para mover · Role para ampliar · Clique em um nó para detalhar")}
+        </span>
+        <span className="sm:hidden">
+          {fullscreen
+            ? tr("Arraste para mover · Pinça para ampliar")
+            : tr("Use dois dedos para mover e ampliar")}
+        </span>
       </div>
+
+      {/* Floating Inspector when a node is selected */}
+      <NodeInspectorCard selected={selectedNode} onClose={() => setSelectedId(null)} />
 
       {/* Interactive Pan/Zoom Canvas */}
       <div
@@ -176,6 +267,8 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
         role="region"
         aria-label="Mapa mental interativo"
         tabIndex={0}
+        onPointerDownCapture={handlePointerDownCapture}
+        onPointerUpCapture={handlePointerUpCapture}
         style={{ touchAction: fullscreen ? "none" : "auto" }}
         className="w-full h-full min-h-0 overflow-hidden select-none cursor-grab data-[interacting=true]:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
@@ -196,72 +289,60 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
           className="overflow-visible w-full h-full pointer-events-none"
         >
           <defs>
-            {DEFAULT_COLORS.map((col, idx) => (
-              <marker
-                key={idx}
-                id={`rad-arrow-${idx}`}
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill={col} />
-              </marker>
-            ))}
+            <linearGradient id="radialRootGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#0f766e" />
+              <stop offset="100%" stopColor="#115e59" />
+            </linearGradient>
+            <filter id="radialNodeShadow" x="-15%" y="-20%" width="130%" height="150%">
+              <feDropShadow dx="0" dy="4" stdDeviation="6" floodColor="#0f172a" floodOpacity="0.09" />
+            </filter>
+            <filter id="radialRootShadow" x="-20%" y="-25%" width="140%" height="160%">
+              <feDropShadow dx="0" dy="8" stdDeviation="12" floodColor="#0f766e" floodOpacity="0.28" />
+            </filter>
           </defs>
 
-          {/* Background Grid Texture */}
-          <pattern
-            id="dotPatternRadial"
-            x="0"
-            y="0"
-            width="36"
-            height="36"
-            patternUnits="userSpaceOnUse"
-          >
-            <circle cx="18" cy="18" r="1.2" fill="#cbd5e1" opacity="0.6" />
-          </pattern>
-          <rect
-            x={bounds.x}
-            y={bounds.y}
-            width={CANVAS_WIDTH}
-            height={CANVAS_HEIGHT}
-            fill="url(#dotPatternRadial)"
-            className="pointer-events-none"
-          />
-
-          {/* 1. Curved Bézier Connectors */}
+          {/* 1. Organic Curved Bézier Connectors */}
           <g className="mindmap-connectors pointer-events-none">
             {nodePositions
               .filter((p) => p.parentPos)
               .map((p) => {
-                const { x: x1, y: y1 } = p.parentPos!;
-                const { x: x2, y: y2, color, level } = p;
-
+                const parent = p.parentId ? posById.get(p.parentId) : undefined;
+                const x1 = parent ? parent.x : p.parentPos!.x;
+                const y1 = parent ? parent.y : p.parentPos!.y;
+                const x2 = p.x;
+                const y2 = p.y;
                 const dx = x2 - x1;
                 const dy = y2 - y1;
-                const cx1 = x1 + dx * 0.45;
-                const cy1 = y1 + dy * 0.15;
-                const cx2 = x1 + dx * 0.55;
-                const cy2 = y2 - dy * 0.15;
 
+                // Smooth organic S-curve radiating cleanly from parent toward child
+                const cx1 = x1 + dx * 0.42;
+                const cy1 = y1 + dy * 0.08;
+                const cx2 = x1 + dx * 0.58;
+                const cy2 = y2 - dy * 0.08;
                 const pathData = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
-                const strokeWidth = level === 1 ? 3.5 : 2;
-                const colorIndex = DEFAULT_COLORS.indexOf(color);
-                const markerId = colorIndex >= 0 ? `url(#rad-arrow-${colorIndex})` : undefined;
+
+                const inLineage = !hasSelection || (activeLineage.has(p.id) && (!p.parentId || activeLineage.has(p.parentId)));
+                const strokeWidth = p.level === 1 ? 3.2 : p.level === 2 ? 2.1 : 1.6;
 
                 return (
-                  <g key={`conn-${p.id}`}>
+                  <g key={`conn-${p.id}`} opacity={inLineage ? 1 : 0.22}>
+                    {p.level === 1 && (
+                      <path
+                        d={pathData}
+                        fill="none"
+                        stroke={p.color}
+                        strokeWidth={strokeWidth + 4}
+                        strokeLinecap="round"
+                        strokeOpacity={0.12}
+                      />
+                    )}
                     <path
                       d={pathData}
                       fill="none"
-                      stroke={color}
+                      stroke={p.color}
                       strokeWidth={strokeWidth}
                       strokeLinecap="round"
-                      strokeOpacity={level === 1 ? 0.85 : 0.65}
-                      markerEnd={markerId}
+                      strokeOpacity={p.level === 1 ? 0.85 : 0.6}
                     />
                   </g>
                 );
@@ -274,73 +355,90 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
               const isRoot = pos.level === 0;
               const isMain = pos.level === 1;
               const hasChildren = (pos.node.subbranches || []).length > 0;
-              const isCollapsed = !!collapsedNodes[pos.id];
+              const isCollapsed = Boolean(collapsedNodes[pos.id]);
+              const isSelected = selectedId === pos.id;
+              const dimmed = hasSelection && !activeLineage.has(pos.id);
+              const hw = pos.width / 2;
+              const hh = pos.height / 2;
 
               if (isRoot) {
+                const lines = wrapSvgText(pos.node.name, 26, 2);
+                const mainCount = (pos.node.subbranches || []).length;
                 return (
                   <g
                     key={pos.id}
                     data-node-id={pos.id}
                     aria-label={pos.node.name}
                     transform={`translate(${pos.x}, ${pos.y})`}
-                    className="cursor-grab active:cursor-grabbing select-none"
+                    className="cursor-pointer select-none"
                   >
-                    {/* Root Bubble */}
+                    <title>{pos.node.name}</title>
+                    {/* Subtle Ambient Outer Ring */}
                     <rect
-                      x="-145"
-                      y="-48"
-                      width="290"
-                      height="96"
-                      rx="30"
-                      fill="#0f766e"
-                      stroke="#14b8a6"
-                      strokeWidth="2.5"
-                    />
-                    <rect
-                      x="-140"
-                      y="-43"
-                      width="280"
-                      height="86"
-                      rx="25"
+                      x={-hw - 7}
+                      y={-hh - 7}
+                      width={pos.width + 14}
+                      height={pos.height + 14}
+                      rx="32"
                       fill="none"
-                      stroke="#ffffff"
+                      stroke="#14b8a6"
                       strokeWidth="1.5"
-                      strokeOpacity="0.3"
+                      strokeOpacity={isSelected ? "0.7" : "0.25"}
+                    />
+                    {/* Root Card */}
+                    <rect
+                      x={-hw}
+                      y={-hh}
+                      width={pos.width}
+                      height={pos.height}
+                      rx="26"
+                      fill="url(#radialRootGrad)"
+                      stroke="#2dd4bf"
+                      strokeWidth={isSelected ? "2.5" : "1.8"}
+                      filter="url(#radialRootShadow)"
                     />
                     <text
                       x="0"
-                      y="-14"
+                      y={-hh + 26}
                       textAnchor="middle"
-                      fill="#5eead4"
-                      fontSize="13"
-                      fontWeight="bold"
+                      fill="#99f6e4"
+                      fontSize="11"
+                      fontWeight="700"
+                      letterSpacing="1.2"
                       fontFamily="sans-serif"
                       className="pointer-events-none select-none"
                     >
-                      {icon} MAPA MENTAL
+                      {icon} {tr("MAPA MENTAL")} · {mainCount}
                     </text>
-                    <text
-                      x="0"
-                      y="16"
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="15"
-                      fontWeight="800"
-                      fontFamily="serif"
-                      className="tracking-tight pointer-events-none select-none"
-                    >
-                      {pos.node.name.length > 28
-                        ? pos.node.name.slice(0, 26) + "…"
-                        : pos.node.name}
-                    </text>
+                    {lines.map((line, idx) => (
+                      <text
+                        key={idx}
+                        x="0"
+                        y={lines.length === 1 ? 12 : idx === 0 ? 4 : 25}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize="15.5"
+                        fontWeight="800"
+                        fontFamily="serif"
+                        className="pointer-events-none select-none"
+                      >
+                        {line}
+                      </text>
+                    ))}
                   </g>
                 );
               }
 
               if (isMain) {
-                const nodeText = pos.node.name;
-                const nodeAnnotation = pos.node.annotation;
-                const badgeColor = pos.color;
+                const lines = wrapSvgText(pos.node.name, 24, 2);
+                const annLines = pos.node.annotation ? wrapSvgText(pos.node.annotation, 32, 1) : [];
+                const titleStartY = annLines.length
+                  ? lines.length === 1
+                    ? -6
+                    : -14
+                  : lines.length === 1
+                  ? 5
+                  : -4;
 
                 return (
                   <g
@@ -348,37 +446,44 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                     data-node-id={pos.id}
                     aria-label={pos.node.name}
                     transform={`translate(${pos.x}, ${pos.y})`}
-                    className="cursor-grab active:cursor-grabbing select-none group"
+                    opacity={dimmed ? 0.35 : 1}
+                    className="cursor-pointer select-none"
                   >
+                    <title>{pos.node.name}</title>
+                    {/* Elevated Card */}
                     <rect
-                      x="-125"
-                      y="-40"
-                      width="250"
-                      height={nodeAnnotation ? "80" : "58"}
-                      rx="20"
-                      fill="#ffffff"
-                      stroke={badgeColor}
-                      strokeWidth="2.5"
+                      x={-hw}
+                      y={-hh}
+                      width={pos.width}
+                      height={pos.height}
+                      rx="18"
+                      fill="var(--diagram-card)"
+                      stroke={pos.color}
+                      strokeOpacity={isSelected ? "1" : "0.65"}
+                      strokeWidth={isSelected ? "2.6" : "1.8"}
+                      filter="url(#radialNodeShadow)"
+                    />
+                    {/* Colored Accent Left Rail */}
+                    <rect
+                      x={-hw + 2}
+                      y={-hh + 10}
+                      width="5"
+                      height={pos.height - 20}
+                      rx="2.5"
+                      fill={pos.color}
                     />
 
-                    {/* Number Badge */}
+                    {/* Order Pill Badge */}
                     {pos.order !== undefined && (
-                      <g transform="translate(-125, -40)">
-                        <circle
-                          cx="0"
-                          cy="0"
-                          r="16"
-                          fill={badgeColor}
-                          stroke="#ffffff"
-                          strokeWidth="2"
-                        />
+                      <g transform={`translate(${-hw + 26}, ${-hh + 22})`}>
+                        <circle cx="0" cy="0" r="12" fill={pos.color} />
                         <text
                           x="0"
-                          y="5"
+                          y="4"
                           textAnchor="middle"
                           fill="#ffffff"
-                          fontSize="13"
-                          fontWeight="900"
+                          fontSize="11"
+                          fontWeight="800"
                           fontFamily="sans-serif"
                           className="pointer-events-none select-none"
                         >
@@ -387,39 +492,40 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                       </g>
                     )}
 
-                    {/* Title */}
-                    <text
-                      x="-96"
-                      y={nodeAnnotation ? "-10" : "4"}
-                      textAnchor="start"
-                      fill="#0f172a"
-                      fontSize="13.5"
-                      fontWeight="700"
-                      fontFamily="serif"
-                      className="pointer-events-none select-none"
-                    >
-                      {nodeText.length > 24 ? nodeText.slice(0, 22) + "…" : nodeText}
-                    </text>
-
-                    {/* Annotation */}
-                    {nodeAnnotation && (
+                    {/* Multi-line Serif Title */}
+                    {lines.map((line, idx) => (
                       <text
-                        x="-96"
-                        y="15"
+                        key={idx}
+                        x={-hw + 46}
+                        y={titleStartY + idx * 18}
                         textAnchor="start"
-                        fill="#64748b"
+                        fill="var(--diagram-ink)"
+                        fontSize="13.5"
+                        fontWeight="700"
+                        fontFamily="serif"
+                        className="pointer-events-none select-none"
+                      >
+                        {line}
+                      </text>
+                    ))}
+
+                    {/* Subtle Annotation */}
+                    {annLines.length > 0 && (
+                      <text
+                        x={-hw + 46}
+                        y={titleStartY + lines.length * 18 + 3}
+                        textAnchor="start"
+                        fill="var(--diagram-ink-soft)"
                         fontSize="11"
                         fontWeight="500"
                         fontFamily="sans-serif"
                         className="pointer-events-none select-none"
                       >
-                        {nodeAnnotation.length > 32
-                          ? nodeAnnotation.slice(0, 30) + "…"
-                          : nodeAnnotation}
+                        {annLines[0]}
                       </text>
                     )}
 
-                    {/* Collapse / Expand */}
+                    {/* Collapse / Expand Pill */}
                     {hasChildren && (
                       <g
                         data-collapse-btn="true"
@@ -427,7 +533,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                         tabIndex={0}
                         aria-label={`${isCollapsed ? "Expandir" : "Recolher"} ${pos.node.name}`}
                         aria-expanded={!isCollapsed}
-                        transform="translate(112, 0)"
+                        transform={`translate(${hw - 2}, 0)`}
                         onClick={(e) => toggleCollapse(e, pos.id)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -437,24 +543,27 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                         }}
                         className="cursor-pointer pointer-events-auto"
                       >
-                        <circle
-                          cx="0"
-                          cy="0"
-                          r="10"
-                          fill="#f8fafc"
-                          stroke="#cbd5e1"
+                        <rect
+                          x={isCollapsed ? -16 : -11}
+                          y="-11"
+                          width={isCollapsed ? 32 : 22}
+                          height="22"
+                          rx="11"
+                          fill={isCollapsed ? pos.color : "var(--diagram-pill-bg)"}
+                          stroke={isCollapsed ? "var(--diagram-card)" : pos.color}
                           strokeWidth="1.5"
                         />
                         <text
                           x="0"
-                          y="3.5"
+                          y="4"
                           textAnchor="middle"
-                          fontSize="11"
-                          fontWeight="bold"
-                          fill="#334155"
+                          fontSize="10.5"
+                          fontWeight="800"
+                          fontFamily="sans-serif"
+                          fill={isCollapsed ? "#ffffff" : "var(--diagram-ink)"}
                           className="pointer-events-none select-none"
                         >
-                          {isCollapsed ? "+" : "−"}
+                          {isCollapsed ? `+${pos.descendantCount}` : "−"}
                         </text>
                       </g>
                     )}
@@ -462,41 +571,113 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                 );
               }
 
-              // Level 2 Sub-branch
+              // Level 2+ Sub-branch Node
+              const lines = wrapSvgText(pos.node.name, 25, 2);
+              const annLines = pos.node.annotation ? wrapSvgText(pos.node.annotation, 28, 1) : [];
+              const textStartY = annLines.length
+                ? lines.length === 1
+                  ? -4
+                  : -11
+                : lines.length === 1
+                ? 4
+                : -4;
+
               return (
                 <g
                   key={pos.id}
                   data-node-id={pos.id}
-                    aria-label={pos.node.name}
+                  aria-label={pos.node.name}
                   transform={`translate(${pos.x}, ${pos.y})`}
-                  className="cursor-grab active:cursor-grabbing select-none"
+                  opacity={dimmed ? 0.32 : 1}
+                  className="cursor-pointer select-none"
                 >
+                  <title>{pos.node.name}</title>
                   <rect
-                    x="-90"
-                    y="-24"
-                    width="180"
-                    height="48"
+                    x={-hw}
+                    y={-hh}
+                    width={pos.width}
+                    height={pos.height}
                     rx="14"
-                    fill="#ffffff"
-                    stroke={pos.color}
-                    strokeWidth="1.8"
-                    strokeDasharray="4 2"
+                    fill="var(--diagram-card-sub)"
+                    stroke={isSelected ? pos.color : "var(--diagram-border)"}
+                    strokeWidth={isSelected ? "2.2" : "1.4"}
+                    filter="url(#radialNodeShadow)"
                   />
-                  <circle cx="-74" cy="0" r="4" fill={pos.color} />
-                  <text
-                    x="-62"
-                    y="4.5"
-                    textAnchor="start"
-                    fill="#1e293b"
-                    fontSize="12"
-                    fontWeight="600"
-                    fontFamily="sans-serif"
-                    className="pointer-events-none select-none"
-                  >
-                    {pos.node.name.length > 22
-                      ? pos.node.name.slice(0, 20) + "…"
-                      : pos.node.name}
-                  </text>
+                  {/* Subtle Colored Status Dot */}
+                  <circle cx={-hw + 14} cy="0" r="4" fill={pos.color} />
+
+                  {lines.map((line, idx) => (
+                    <text
+                      key={idx}
+                      x={-hw + 26}
+                      y={textStartY + idx * 15.5}
+                      textAnchor="start"
+                      fill="var(--diagram-ink)"
+                      fontSize="12"
+                      fontWeight="600"
+                      fontFamily="sans-serif"
+                      className="pointer-events-none select-none"
+                    >
+                      {line}
+                    </text>
+                  ))}
+
+                  {annLines.length > 0 && (
+                    <text
+                      x={-hw + 26}
+                      y={textStartY + lines.length * 15.5 + 2}
+                      textAnchor="start"
+                      fill="var(--diagram-ink-soft)"
+                      fontSize="10.2"
+                      fontWeight="400"
+                      fontFamily="sans-serif"
+                      className="pointer-events-none select-none"
+                    >
+                      {annLines[0]}
+                    </text>
+                  )}
+
+                  {hasChildren && (
+                    <g
+                      data-collapse-btn="true"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${isCollapsed ? "Expandir" : "Recolher"} ${pos.node.name}`}
+                      aria-expanded={!isCollapsed}
+                      transform={`translate(${hw - 2}, 0)`}
+                      onClick={(e) => toggleCollapse(e, pos.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          toggleCollapse(e, pos.id);
+                        }
+                      }}
+                      className="cursor-pointer pointer-events-auto"
+                    >
+                      <rect
+                        x={isCollapsed ? -14 : -9.5}
+                        y="-9.5"
+                        width={isCollapsed ? 28 : 19}
+                        height="19"
+                        rx="9.5"
+                        fill={isCollapsed ? pos.color : "var(--diagram-pill-bg)"}
+                        stroke={isCollapsed ? "var(--diagram-card)" : pos.color}
+                        strokeWidth="1.25"
+                      />
+                      <text
+                        x="0"
+                        y="3.5"
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight="800"
+                        fontFamily="sans-serif"
+                        fill={isCollapsed ? "#ffffff" : "var(--diagram-ink)"}
+                        className="pointer-events-none select-none"
+                      >
+                        {isCollapsed ? `+${pos.descendantCount}` : "−"}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}

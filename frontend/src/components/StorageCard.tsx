@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownWideNarrow, HardDrive, Layers, Music, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -31,6 +32,7 @@ export function StorageCard({
   values: Record<string, string>;
   onChange: (key: string, value: string) => void;
 }) {
+  useUiLanguage();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -77,9 +79,9 @@ export function StorageCard({
             <Music className="h-4 w-4" />
           </div>
           <div>
-            <h3 className="text-xs sm:text-sm font-bold text-ink">Formato do áudio armazenado</h3>
+            <h3 className="text-xs sm:text-sm font-bold text-ink">{tr("Formato do áudio armazenado")}</h3>
             <p className="text-[11px] text-ink-soft">
-              Vale para novas gravações. Use “Compactar” abaixo para converter o acervo existente.
+              {tr("Vale para novas gravações. Use “Compactar” abaixo para converter o acervo existente.")}
             </p>
           </div>
         </div>
@@ -108,15 +110,15 @@ export function StorageCard({
 
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-line/60">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-ink">Manter o áudio original após normalizar</p>
+            <p className="text-xs font-semibold text-ink">{tr("Manter o áudio original após normalizar")}</p>
             <p className="text-[10.5px] text-ink-faint">
-              Desligue para apagar o upload e economizar mais (o áudio passa a ser o arquivo normalizado).
+              {tr("Desligue para apagar o upload e economizar mais (o áudio passa a ser o arquivo normalizado).")}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {[
-              { v: "true", label: "Sim" },
-              { v: "false", label: "Não" },
+              { v: "true", label: tr("Sim") },
+              { v: "false", label: tr("Não") },
             ].map((o) => (
               <button
                 key={o.v}
@@ -144,7 +146,7 @@ export function StorageCard({
               <HardDrive className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-xs sm:text-sm font-bold text-ink">Uso de disco</h3>
+              <h3 className="text-xs sm:text-sm font-bold text-ink">{tr("Uso de disco")}</h3>
               <p className="text-[11px] text-ink-soft font-mono truncate max-w-[240px]" title={usageQuery.data?.data_dir}>
                 {usageQuery.data?.data_dir || "—"}
               </p>
@@ -159,7 +161,7 @@ export function StorageCard({
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-ink-soft">
                   {CATEGORY_LABEL[c.key] || c.key}
-                  {c.files > 0 && <span className="text-ink-faint"> · {c.files} arquivo(s)</span>}
+                  {c.files > 0 && <span className="text-ink-faint"> · {c.files}{" "}{tr("arquivo(s)")}</span>}
                 </span>
                 <span className="font-mono text-ink-faint">{formatBytes(c.bytes)}</span>
               </div>
@@ -183,7 +185,7 @@ export function StorageCard({
 
         <div className="flex flex-wrap items-center gap-3 py-2 border-t border-line/60">
           <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-            Remover modelos sem uso após
+            {tr("Remover modelos sem uso após")}
           </label>
           <div className="flex items-center gap-2">
             <input
@@ -194,7 +196,7 @@ export function StorageCard({
               onChange={(e) => onChange("model_retention_days", e.target.value)}
               className="w-20 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs font-mono text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
             />
-            <span className="text-[11px] text-ink-faint">dias (0 = nunca)</span>
+            <span className="text-[11px] text-ink-faint">{tr("dias (0 = nunca)")}</span>
           </div>
         </div>
 
@@ -207,11 +209,11 @@ export function StorageCard({
             className="justify-center"
           >
             {!compactMutation.isPending && <ArrowDownWideNarrow className="h-3.5 w-3.5 mr-1.5" />}
-            Compactar agora (→ {currentFormat.toUpperCase()})
+            {tr("Compactar agora (→")}{" "}{currentFormat.toUpperCase()})
           </Button>
           <span className="inline-flex items-center gap-1.5 text-[10.5px] text-ink-faint">
             <Layers className="h-3.5 w-3.5" />
-            Converte áudios, limpa órfãos e temporários
+            {tr("Converte áudios, limpa órfãos e temporários")}
           </span>
           {compactMutation.data && (
             <span className="inline-flex items-center gap-1.5 text-[10.5px] text-success-fg">

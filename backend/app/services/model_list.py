@@ -4,6 +4,7 @@ Suporta:
 - OpenRouter (https://openrouter.ai/api/v1/models)
 - OpenAI (https://api.openai.com/v1/models)
 - Google Gemini (https://generativelanguage.googleapis.com/v1beta/openai/models)
+- FreeLLMAPI (http://localhost:3001/v1/models?execution_status=ready)
 - Custom / Local / Ollama / LM Studio / Groq (<base_url>/models)
 """
 
@@ -117,7 +118,7 @@ async def fetch_models(
 ) -> dict[str, Any]:
     """Busca a lista de modelos de forma inteligente para o provedor selecionado."""
     s = get_settings()
-    llm_cfg = s.get_effective_llm_config()
+    llm_cfg = s.get_personal_llm_config()
 
     default_provider = (s.transcription_provider if s.transcription_provider != "local" else "openrouter") if purpose == "transcription" else llm_cfg["provider"]
     prov = (provider or default_provider or "openrouter").lower().strip()
@@ -125,6 +126,7 @@ async def fetch_models(
         "openrouter": (s.openrouter_api_key, s.openrouter_base_url or "https://openrouter.ai/api/v1"),
         "openai": (s.openai_api_key, "https://api.openai.com/v1"),
         "gemini": (s.gemini_api_key, "https://generativelanguage.googleapis.com/v1beta/openai"),
+        "freellmapi": (s.freellmapi_api_key, s.freellmapi_base_url or "http://localhost:3001/v1"),
         "custom": ("", "http://localhost:11434/v1"),
         "groq": (s.groq_api_key, "https://api.groq.com/openai/v1"),
     }
@@ -132,9 +134,26 @@ async def fetch_models(
     if purpose == "transcription" and prov in ("openrouter", "openai", "groq", "custom"):
         cfg = s.get_effective_transcription_config(prov)
         saved_key, saved_url = cfg["api_key"], cfg["base_url"]
-    elif prov == llm_cfg["provider"]:
-        saved_key = saved_key or llm_cfg["api_key"]
-        saved_url = llm_cfg["base_url"] or saved_url
+    elif purpose == "text" and prov in ("openrouter", "openai", "gemini", "freellmapi", "custom"):
+        cfg = s.get_personal_llm_config(prov)
+        saved_key, saved_url = cfg["api_key"], cfg["base_url"]
+        if prov == "freellmapi":
+            explicit_url = (base_url or "").strip()
+            use_embedded = (
+                explicit_url == "embedded://freellmapi/v1"
+                or (not explicit_url and cfg.get("mode") == "embedded")
+            )
+            if use_embedded:
+                from .freellmapi_router import router_service
+
+                return {
+                    "models": router_service.list_models(),
+                    "source": "live",
+                    "error": None,
+                    "cached_at": time.time(),
+                }
+            if saved_url == "embedded://freellmapi/v1":
+                saved_url = s.freellmapi_base_url or "http://localhost:3001/v1"
     key = (api_key or saved_key or "").strip()
     endpoint = (base_url or saved_url).strip().rstrip("/")
     if prov not in defaults:
@@ -172,6 +191,9 @@ async def fetch_models(
         headers = {"Authorization": f"Bearer {key}"}
     elif prov == "gemini":
         target_url = f"{endpoint or 'https://generativelanguage.googleapis.com/v1beta/openai'}/models"
+        headers = {"Authorization": f"Bearer {key}"}
+    elif prov == "freellmapi":
+        target_url = f"{endpoint or 'http://localhost:3001/v1'}/models?execution_status=ready"
         headers = {"Authorization": f"Bearer {key}"}
     else:  # custom / ollama / lm studio
         target_url = f"{endpoint or 'http://localhost:11434/v1'}/models"

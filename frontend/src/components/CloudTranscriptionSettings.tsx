@@ -53,7 +53,7 @@ export function CloudTranscriptionSettings({ values, onChange, settings }: {
     </div>}
     <div className="flex items-center justify-between gap-2">
       <label htmlFor="cloud-transcription-model" className="text-xs font-semibold text-ink">Modelo de transcrição · {choice.label}</label>
-      <Button variant="ghost" size="sm" onClick={() => setRefresh(value => value + 1)} disabled={loading} title="Atualizar modelos de áudio">
+      <Button type="button" variant="ghost" size="sm" onClick={() => setRefresh(value => value + 1)} disabled={loading} title="Atualizar modelos de áudio">
         <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Atualizar
       </Button>
     </div>

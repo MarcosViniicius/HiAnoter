@@ -167,3 +167,26 @@ test("unsupported MediaRecorder fails before requesting microphone permission", 
   globalThis.MediaRecorder = undefined;
   await assert.rejects(service.start(), /não suporta gravação/); assert.equal(requests, 0); assert.equal(service.getStatus(), "idle");
 });
+
+test("recording profiles pass matching audio constraints and bitrate to web capture", async t => {
+  const seen = [];
+  const { service, recorders } = environment(t, async constraints => { seen.push(constraints); return stream(); });
+  service.setProfile("classroom");
+  await service.start();
+  assert.equal(seen[0].audio.echoCancellation, false);
+  assert.equal(seen[0].audio.noiseSuppression, false);
+  assert.equal(seen[0].audio.autoGainControl, false);
+  service.cancel();
+
+  service.setProfile("noisy_room");
+  await service.start();
+  assert.equal(seen[1].audio.echoCancellation, false);
+  assert.equal(seen[1].audio.noiseSuppression, true);
+  assert.equal(seen[1].audio.autoGainControl, true);
+  service.cancel();
+
+  service.setProfile("studio");
+  await service.start();
+  assert.equal(seen[2].audio.autoGainControl, false);
+  assert.equal(recorders.length, 3);
+});

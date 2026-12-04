@@ -6,6 +6,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
@@ -13,6 +14,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
+import java.util.Arrays;
 
 /**
  * Decodificação/codificação de áudio 100% nativa (MediaExtractor + MediaCodec),
@@ -48,6 +50,21 @@ final class AudioTools {
 
     /** Decodifica qualquer container suportado para WAV 16 kHz mono 16-bit PCM. */
     static boolean decodeToWav16kMono(String input, String output) {
+        return decodeToWav16kMono(input, output, Long.MAX_VALUE);
+    }
+
+    static boolean decodeToWav16kMono(String input, String output, long maxFrames) {
+        return decodeToWav16kMono(input, output, maxFrames, 0, 0, null);
+    }
+
+    static boolean decodeToWav16kMono(String input, String output, java.util.function.BooleanSupplier cancelled) {
+        return decodeToWav16kMono(input, output, Long.MAX_VALUE, 0, 0, cancelled);
+    }
+
+    private static boolean decodeToWav16kMono(String input, String output, long maxFrames, int startMs, int durationMs,
+                                           java.util.function.BooleanSupplier cancelled) {
+        long startFrame = Math.max(0, startMs) * (TARGET_RATE / 1000L);
+        long endFrame = durationMs > 0 ? startFrame + durationMs * (TARGET_RATE / 1000L) : Long.MAX_VALUE;
         MediaExtractor extractor = null;
         MediaCodec codec = null;
         WavWriter wav = null;
@@ -73,7 +90,16 @@ final class AudioTools {
 
             boolean inputDone = false;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long frames = 0;
+            long written = 0;
+            long lastOutput = SystemClock.elapsedRealtime();
+            long deadline = maxFrames == Long.MAX_VALUE ? Long.MAX_VALUE : lastOutput + 90_000;
             while (true) {
+                if (cancelled != null && cancelled.getAsBoolean()) return false;
+                long now = SystemClock.elapsedRealtime();
+                if (now > deadline || now - lastOutput > 30_000) {
+                    throw new IllegalStateException("Limite de tempo da decodificação excedido");
+                }
                 if (!inputDone) {
                     int inIdx = codec.dequeueInputBuffer(10_000);
                     if (inIdx >= 0) {
@@ -91,6 +117,9 @@ final class AudioTools {
 
                 int outIdx = codec.dequeueOutputBuffer(info, 10_000);
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat outputFormat = codec.getOutputFormat();
+                    resampler = new Resampler(outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                            TARGET_RATE, outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
                     continue;
                 }
                 if (outIdx >= 0) {
@@ -102,14 +131,26 @@ final class AudioTools {
                             short[] pcm = new short[info.size / 2];
                             outBuf.order(ByteOrder.nativeOrder()).asShortBuffer().get(pcm);
                             short[] resampled = resampler.process(pcm);
-                            if (resampled.length > 0) wav.write(resampled);
+                            long firstFrame = frames;
+                            frames += resampled.length;
+                            if (frames > maxFrames) {
+                                throw new IllegalArgumentException("Limite de duração da decodificação excedido");
+                            }
+                            int first = (int) Math.min(resampled.length, Math.max(0L, startFrame - firstFrame));
+                            int end = (int) Math.min(resampled.length, endFrame - firstFrame);
+                            if (end > first) {
+                                wav.write(first == 0 && end == resampled.length
+                                        ? resampled : Arrays.copyOfRange(resampled, first, end));
+                                written += end - first;
+                            }
+                            lastOutput = SystemClock.elapsedRealtime();
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                    if (frames >= endFrame || (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
                 }
             }
-            return true;
+            return written > 0;
         } catch (Exception e) {
             Log.e(TAG, "decodeToWav16kMono falhou: " + e, e);
             return false;
@@ -128,18 +169,23 @@ final class AudioTools {
      * Retorna o caminho realmente gravado (com ".wav" se o encoder AAC falhar).
      */
     static String compressForApi(String input, String output, int startMs, int durationMs, int bitrateKbps) {
+        File m4a = new File(output);
         try {
-            File m4a = new File(output);
             boolean ok = encodeAac(input, m4a, startMs, durationMs, bitrateKbps);
             if (ok && m4a.exists() && m4a.length() > 0) return m4a.getAbsolutePath();
         } catch (Exception e) {
             Log.w(TAG, "encodeAac falhou (" + e.getMessage() + "); usando WAV");
         }
         // Fallback universal: WAV 16 kHz mono (aceito pelas APIs de transcrição).
+        if (m4a.exists() && !m4a.delete()) Log.w(TAG, "Não foi possível remover o M4A incompleto");
         File wav = new File(output.endsWith(".m4a")
                 ? output.substring(0, output.length() - 4) + ".wav"
                 : output + ".wav");
-        return decodeToWav16kMono(input, wav.getAbsolutePath()) ? wav.getAbsolutePath() : "";
+        if (decodeToWav16kMono(input, wav.getAbsolutePath(), Long.MAX_VALUE, startMs, durationMs, null)) {
+            return wav.getAbsolutePath();
+        }
+        if (wav.exists() && !wav.delete()) Log.w(TAG, "Não foi possível remover o WAV incompleto");
+        return "";
     }
 
     // ------------------------------------------------------------------ AAC/M4A
@@ -181,11 +227,14 @@ final class AudioTools {
             boolean inputDone = false;
             boolean decoderDone = false;
             boolean encoderEosSent = false;
-            int stallSpins = 0;
             long samplesWritten = 0;
+            long lastOutput = SystemClock.elapsedRealtime();
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
             while (true) {
+                if (SystemClock.elapsedRealtime() - lastOutput > 20_000) {
+                    throw new IllegalStateException("A conversão AAC parou de produzir áudio");
+                }
                 if (!inputDone) {
                     int inIdx = decoder.dequeueInputBuffer(10_000);
                     if (inIdx >= 0) {
@@ -258,12 +307,10 @@ final class AudioTools {
                     ByteBuffer encBuf = encoder.getOutputBuffer(encIdx);
                     if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
                         muxer.writeSampleData(trackIndex, encBuf, info);
+                        lastOutput = SystemClock.elapsedRealtime();
                     }
                     encoder.releaseOutputBuffer(encIdx, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
-                } else if (decoderDone && encoderEosSent) {
-                    // Encoder drenado sem EOS por muito tempo: encerra com o que tem.
-                    if (++stallSpins > 500) break;
                 }
             }
             return true;

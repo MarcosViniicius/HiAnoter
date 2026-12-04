@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { runCase: fixtureRunCase } = require('./fixture.cjs');
+const { runCase: fixtureRunCase, openRecordingStudio } = require('./fixture.cjs');
 const runCase = (options, test) => process.argv.includes('--recovery-only') && !options.allowReload ? Promise.resolve() : fixtureRunCase(options, test);
 const { artifacts } = require('./runtime.cjs');
 
@@ -41,9 +41,8 @@ const setup = (mode = 'normal') => async context => context.addInitScript(mode =
   };
 }, mode);
 
-async function openStudio(page, mobile) {
-  const button = page.getByTitle('Iniciar Gravação', { exact: true });
-  if (mobile) await button.tap(); else await button.click();
+async function openStudio(page) {
+  await openRecordingStudio(page);
   return page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Estúdio de Gravação ao Vivo', exact: true }) });
 }
 async function start(page, studio, mobile) {
@@ -62,8 +61,11 @@ async function verifyAudio(page) {
 }
 
 (async () => {
-  for (const mobile of [false, true]) await runCase({ mobile, configure: setup() }, async ({ page, calls, records }) => {
-    let studio = await openStudio(page, mobile); await start(page, studio, mobile);
+  for (const mobile of [false, true]) await runCase({ mobile, sponsoredAvailable: true, configure: setup() }, async ({ page, calls, records }) => {
+    let studio = await openStudio(page);
+    await studio.getByLabel('Motor de transcrição', { exact: true }).selectOption('local');
+    await studio.getByLabel('IA para resumos e mapas', { exact: true }).selectOption('hianoter');
+    await start(page, studio, mobile);
     await page.waitForFunction(() => window.capturedChunks.length > 0);
     await page.getByRole('button', { name: 'Pausar Gravação', exact: true }).click();
     await page.getByRole('heading', { name: 'Gravação Pausada', exact: true }).waitFor();
@@ -82,21 +84,23 @@ async function verifyAudio(page) {
     await controls.getByTitle('Expandir Estúdio Completo', { exact: true }).click();
     await page.getByRole('button', { name: 'Salvar como Rascunho', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[role="dialog"][aria-labelledby="studio-title"]') === null);
-    assert.equal(records.length, 1); assert.equal(records[0].status, 'DRAFT'); assert.equal(calls.filter(call => call.path.endsWith('/process')).length, 0);
+    assert.equal(records.length, 1); assert.equal(records[0].status, 'DRAFT');
+    assert.equal(records[0].transcription_provider, 'local');
+    assert.equal(records[0].llm_provider, 'hianoter'); assert.equal(calls.filter(call => call.path.endsWith('/process')).length, 0);
     assert.equal(await page.evaluate(() => window.microphoneRequests), 1); await verifyAudio(page);
-    studio = await openStudio(page, mobile); await start(page, studio, mobile);
+    studio = await openStudio(page); await start(page, studio, mobile);
     await page.waitForFunction(() => window.capturedRecorders.length === 2);
     await page.screenshot({ path: path.join(artifacts, 'recording-' + (mobile ? 'mobile' : 'desktop') + '.png'), animations: 'disabled' });
     console.log('PASS: real microphone capture, pause/resume, minimize, draft upload and new session on ' + (mobile ? 'mobile' : 'desktop'));
   });
 
   for (const mode of ['denied', 'timeout', 'pending']) await runCase({ mobile: true, configure: setup(mode) }, async ({ page }) => {
-    let studio = await openStudio(page, true);
+    let studio = await openStudio(page);
     await studio.getByRole('button', { name: 'Iniciar Gravação Agora', exact: true }).tap();
     if (mode === 'pending') {
       await page.getByRole('heading', { name: 'Inicializando Microfone…', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Cancelar', exact: true }).last().click();
-      studio = await openStudio(page, true);
+      studio = await openStudio(page);
     } else {
       if (mode === 'timeout') await page.evaluate(() => window.expireMicrophoneRequest());
       await studio.getByRole('alert').filter({ hasText: mode === 'denied' ? 'Acesso ao microfone negado' : 'demorou demais' }).waitFor();
@@ -111,7 +115,7 @@ async function verifyAudio(page) {
   });
 
   await runCase({ mobile: true, configure: setup() }, async ({ page, calls }) => {
-    const studio = await openStudio(page, true); await start(page, studio, true);
+    const studio = await openStudio(page); await start(page, studio, true);
     await page.waitForFunction(() => window.capturedChunks.length > 0);
     await page.evaluate(() => window.capturedRecorders[0].stop());
     await page.getByText('Áudio gravado', { exact: true }).waitFor();
@@ -124,7 +128,7 @@ async function verifyAudio(page) {
   });
 
   await runCase({ mobile: true, configure: setup(), notifications: true }, async ({ page, calls }) => {
-    const studio = await openStudio(page, true); await start(page, studio, true);
+    const studio = await openStudio(page); await start(page, studio, true);
     await pollPage(page, async () => {
       const registration = await navigator.serviceWorker.getRegistration();
       return registration && (await registration.getNotifications()).some(notification => notification.title.includes('Gravação no navegador'));
@@ -147,7 +151,7 @@ async function verifyAudio(page) {
 
   await runCase({ mobile: true, configure: setup(), allowReload: true }, async ({ page, calls }) => {
     page.on('console', message => { if (message.type() === 'warning' || message.type() === 'error') console.log('Recovery browser:', message.text()); });
-    const studio = await openStudio(page, true); await start(page, studio, true);
+    const studio = await openStudio(page); await start(page, studio, true);
     await pollPage(page, async () => {
       const db = await new Promise((resolve, reject) => { const request = indexedDB.open('hianoter-recording-backup', 1); request.onsuccess = () => resolve(request.result); request.onerror = reject; });
       try { return await new Promise(resolve => { const request = db.transaction('chunks').objectStore('chunks').count(); request.onsuccess = () => resolve(request.result >= 2); }); }
@@ -185,7 +189,7 @@ async function verifyAudio(page) {
   });
 
   await runCase({ mobile: true, configure: setup() }, async ({ page }) => {
-    const studio = await openStudio(page, true); await start(page, studio, true);
+    const studio = await openStudio(page); await start(page, studio, true);
     await page.evaluate(() => window.capturedRecorders[0].stream.getAudioTracks()[0].dispatchEvent(new Event('mute')));
     await page.getByRole('heading', { name: 'Gravação Pausada', exact: true }).waitFor();
     await page.getByRole('alert').filter({ hasText: 'O navegador suspendeu o microfone' }).waitFor();
@@ -198,7 +202,7 @@ async function verifyAudio(page) {
     await setup()(context);
     await context.addInitScript(() => { indexedDB.open = () => { throw new DOMException('Storage disabled', 'SecurityError'); }; });
   } }, async ({ page, calls }) => {
-    const studio = await openStudio(page, true); await start(page, studio, true);
+    const studio = await openStudio(page); await start(page, studio, true);
     await page.waitForFunction(() => window.capturedChunks.length > 0);
     await page.getByTitle('Minimizar para barra flutuante (gravação continua)', { exact: true }).click();
     await page.getByRole('complementary', { name: 'Controles de gravação contínua', exact: true }).getByRole('button', { name: 'Finalizar', exact: true }).click();
@@ -212,7 +216,7 @@ async function verifyAudio(page) {
   });
 
   await runCase({ mobile: true, configure: setup('empty-first') }, async ({ page, calls }) => {
-    let studio = await openStudio(page, true); await start(page, studio, true);
+    let studio = await openStudio(page); await start(page, studio, true);
     await page.getByRole('button', { name: 'Salvar como Rascunho', exact: true }).click();
     const captureError = page.locator('[aria-labelledby="studio-title"]').getByRole('alert').filter({ hasText: 'Nenhum áudio foi capturado' });
     await captureError.waitFor(); assert.equal(calls.filter(call => call.path === '/api/recordings/upload').length, 0);

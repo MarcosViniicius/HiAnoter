@@ -9,7 +9,20 @@ apply plugin: 'com.android.application'
 // -----------------------------------------------------------------------------
 def repoRoot = file("${rootProject.projectDir}/../..").canonicalFile
 def webProject = new File(repoRoot, "frontend")
+def versionFile = new File(repoRoot, "VERSION")
+def appVersion = versionFile.isFile() ? versionFile.getText("UTF-8").trim() : "3.0.0"
+def coreRequirementsFile = new File(repoRoot, "backend/requirements-core.txt")
 def isWindowsHost = System.getProperty("os.name").toLowerCase().contains("windows")
+def admobAppId = "ca-app-pub-8729769513660491~2151997837"
+def admobTestAppId = "ca-app-pub-3940256099942544~3347511713"
+def admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"
+def readAdMobBanner = { String name, String defaultId ->
+    def value = (System.getenv(name) ?: defaultId).trim()
+    if (value && !(value ==~ /ca-app-pub-\d{16}\/\d{10}/)) {
+        throw new GradleException("ID de banner inválido em ${name}.")
+    }
+    return groovy.json.JsonOutput.toJson(value)
+}
 
 def syncWebAssets = tasks.register("syncWebAssets", Exec) {
     description = "Compila o frontend compartilhado e copia os assets para o Capacitor."
@@ -36,16 +49,47 @@ def whisperCppDir = file("${projectDir}/build/third-party/whisper.cpp")
 // Assinatura de release (opcional): create keystore.properties a partir do .example
 def keystorePropsFile = rootProject.file("keystore.properties")
 
+def sponsoredProps = new Properties()
+def sponsoredPropsFile = rootProject.file("sponsored.properties")
+if (sponsoredPropsFile.isFile()) {
+    sponsoredPropsFile.withInputStream { sponsoredProps.load(it) }
+}
+def sponsoredApiKey = (System.getenv("HIANOTER_ANDROID_OPENROUTER_API_KEY")
+    ?: sponsoredProps.getProperty("openrouterApiKey", "")).trim()
+def packagedSponsoredKey = ""
+if (sponsoredApiKey) {
+    def random = new java.security.SecureRandom()
+    byte[] key = new byte[16]
+    byte[] iv = new byte[12]
+    random.nextBytes(key)
+    random.nextBytes(iv)
+    def cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"),
+        new javax.crypto.spec.GCMParameterSpec(128, iv))
+    byte[] encrypted = cipher.doFinal(sponsoredApiKey.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+    byte[] payload = java.nio.ByteBuffer.allocate(key.length + iv.length + encrypted.length)
+        .put(key).put(iv).put(encrypted).array()
+    packagedSponsoredKey = java.util.Base64.getEncoder().encodeToString(payload)
+}
+
 android {
     namespace = "com.hianoter.app"
     compileSdk = rootProject.ext.compileSdkVersion
     ndkVersion = "27.2.12479018"
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId "com.hianoter.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 12
+        versionName appVersion
+        manifestPlaceholders = [admobAppId: admobAppId]
+        buildConfigField "String", "SPONSORED_API_URL",
+            groovy.json.JsonOutput.toJson(System.getenv("SPONSORED_API_URL") ?: "")
+        buildConfigField "String", "SPONSORED_OPENROUTER_KEY",
+            groovy.json.JsonOutput.toJson(packagedSponsoredKey)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // Python embarcado (Chaquopy) e whisper.cpp: 64-bit apenas.
@@ -81,9 +125,18 @@ android {
         }
     }
     buildTypes {
+        debug {
+            manifestPlaceholders = [admobAppId: admobTestAppId]
+            buildConfigField "String", "ADMOB_HOME_BANNER_ID", groovy.json.JsonOutput.toJson(admobTestBannerId)
+            buildConfigField "String", "ADMOB_LIBRARY_BANNER_ID", groovy.json.JsonOutput.toJson(admobTestBannerId)
+        }
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            buildConfigField "String", "ADMOB_HOME_BANNER_ID",
+                readAdMobBanner("HIANOTER_ADMOB_HOME_BANNER_ID", "ca-app-pub-8729769513660491/5695783339")
+            buildConfigField "String", "ADMOB_LIBRARY_BANNER_ID",
+                readAdMobBanner("HIANOTER_ADMOB_LIBRARY_BANNER_ID", "ca-app-pub-8729769513660491/6225607231")
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
             }
@@ -102,6 +155,9 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "com.google.android.gms:play-services-ads:25.5.0"
+    implementation "com.google.android.ump:user-messaging-platform:4.0.0"
+    implementation "com.google.android.play:app-update:2.1.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
@@ -143,10 +199,14 @@ if (System.getenv("HIANOTER_BUILD_PYTHON")) {
 def stagedBackendDir = file("${projectDir}/build/staged-python-backend")
 
 tasks.register("stagePythonBackend", Sync) {
-    description = "Copia o backend Python (backend/app) para dentro do APK."
+    description = "Copia o backend Python (backend/app) e VERSION para dentro do APK."
     from("${repoRoot}/backend") {
         include "app/**"
         exclude "**/__pycache__/**", "**/*.pyc", "**/*.pyo"
+    }
+    from(repoRoot) {
+        include "VERSION"
+        into "app"
     }
     into(stagedBackendDir)
 }
@@ -156,36 +216,22 @@ chaquopy {
         version = "3.13"
         buildPython(*buildPythonArgs)
         pip {
-            // wheel nativo compilado para Android (scripts/build-android-wheels.ps1)
-            // O pydantic-core é resolvido por este diretório (não há wheel no PyPI).
-            options("--find-links", "${projectDir}/python-wheels")
+            // Wheel nativo compilado para Android (scripts/android/build-android-wheels.ps1)
+            // + restricoes ABI-verificadas em android-constraints.txt.
+            options("--find-links", "${projectDir}/python-wheels", "-c", "${projectDir}/android-constraints.txt")
 
-            // Web framework + servidor ASGI
-            install("fastapi==0.115.12")
-            install("uvicorn==0.34.3")
-            install("click==8.1.8")
-            install("h11==0.14.0")
-            install("python-multipart==0.0.20")
-
-            // Validação/configuração
-            install("pydantic==2.11.9")
-            install("pydantic-core==2.33.2")
-            install("pydantic-settings==2.9.1")
-
-            // Banco de dados
-            install("sqlalchemy==2.0.41")
-            // greenlet vem do repositório do Chaquopy (já alinhado a 16 KB)
-            install("greenlet==3.1.1")
-            install("aiosqlite==0.21.0")
-
-            // Rede/HTTP
-            install("httpx==0.28.1")
-            install("certifi==2025.4.26")
-            install("notion-client>=2.2,<3.0")
-
-            // Processamento de documentos (sem pymupdf/OCR: usam recursos nativos)
-            install("pypdf")
-            install("youtube-transcript-api")
+            // Fonte unica compartilhada com o desktop: backend/requirements-core.txt
+            if (!coreRequirementsFile.isFile()) {
+                throw new GradleException("Arquivo obrigatorio nao encontrado: ${coreRequirementsFile}")
+            }
+            coreRequirementsFile.readLines("UTF-8").each { rawLine ->
+                def spec = rawLine.trim()
+                if (spec && !spec.startsWith("#") && !spec.startsWith("-")) {
+                    install(spec)
+                }
+            }
+            // Garante resolucao explicita do wheel local do pydantic-core (sem wheel no PyPI)
+            install("pydantic-core")
         }
     }
     sourceSets {

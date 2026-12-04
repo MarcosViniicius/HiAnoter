@@ -12,29 +12,19 @@ interface TourStep {
 /** Passos do tour guiado (spotlight). Alvos ausentes são pulados automaticamente. */
 export const TOUR_STEPS: TourStep[] = [
   {
-    target: '[data-tour="upload"]',
-    title: "Importe um áudio ou vídeo",
-    description: "Comece por aqui: MP3, M4A, WAV, MP4… O arquivo é transcrito automaticamente.",
-  },
-  {
     target: '[data-tour="record"]',
-    title: "Ou grave ao vivo",
-    description: "Grave pelo microfone — inclusive do celular, pela rede local — com notas durante a gravação.",
+    title: "Crie uma sessão",
+    description: "Grave ao vivo, importe um áudio ou reúna documentos para estudar.",
   },
   {
-    target: '[data-tour="materials"]',
-    title: "Estude por documentos",
-    description: "Crie uma sessão sem áudio a partir de PDFs, slides, imagens e notas.",
-  },
-  {
-    target: '[data-tour="sidebar"]',
+    target: '[data-tour="library"]',
     title: "Sua biblioteca",
-    description: "Todas as gravações ficam nesta barra, com busca por título, transcrição e resumo.",
+    description: "Abra a biblioteca para buscar todas as suas sessões por título, transcrição ou resumo.",
   },
   {
-    target: '[data-tour="settings"]',
-    title: "Configurações",
-    description: "Aqui você ajusta IA, transcrição, segurança e armazenamento. Use “Testar configuração” para validar tudo.",
+    target: '[data-tour="menu"]',
+    title: "Menu principal",
+    description: "Crie uma sessão, abra a biblioteca ou alterne o tema neste menu.",
   },
 ];
 
@@ -135,7 +125,7 @@ export function GuidedTour({ open, onClose }: { open: boolean; onClose: () => vo
         role="dialog"
         aria-modal="false"
         aria-label={`Tour: ${step.title}`}
-        className="fixed w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-surface p-4 shadow-depth outline-none animate-scale-in"
+        className="liquid-popover fixed w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-surface p-4 outline-none"
         style={{ top: cardTop, left: cardLeft, width: CARD_W }}
       >
         <div className="mb-2 flex items-start justify-between gap-2">

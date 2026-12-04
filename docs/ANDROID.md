@@ -1,166 +1,173 @@
-# 📱 HiAnoter para Android
+# 📱 HiAnoter para Android — Build, Arquitetura Nativa e Testes
 
-O HiAnoter usa a mesma interface React e o mesmo backend FastAPI na web e no Android.
-O Capacitor empacota a interface em uma WebView. O aparelho pode executar o backend,
-o banco SQLite e a transcrição local, ou conectar-se a um HiAnoter na rede.
+O HiAnoter usa a mesma interface React (`frontend/src`) e o mesmo backend FastAPI (`backend/app`) na web e no Android. O Capacitor 8 empacota a interface em uma WebView, enquanto o aparelho executa o backend Python, o SQLite e o `whisper.cpp` nativo — ou se conecta a um servidor HiAnoter na rede.
 
-```
+```text
 ┌────────────────────────────────────────────────────────────────┐
-│  APLICATIVO ANDROID (um único pacote)                          │
+│  APLICATIVO ANDROID (com.hianoter.app — pacote único)          │
 │                                                                │
-│  WebView (React)  ──HTTP──▶  Backend Python embarcado (Chaquopy)│
-│  https://localhost           http://127.0.0.1:8765              │
-│                                       │                        │
-│                                       ├─ whisper.cpp (JNI, nativo)
-│                                       ├─ MediaCodec (áudio)
-│                                       ├─ PdfRenderer (PDF)
-│                                       └─ SQLite + arquivos (armazenamento interno)
+│  WebView React (Capacitor 8) ──HTTP/SSE──▶ FastAPI (Chaquopy)  │
+│  https://localhost                         http://127.0.0.1:8765│
+│                                                  │             │
+│                                    ├─ whisper.cpp v1.9.5 (JNI) │
+│                                    ├─ MediaCodec (AudioTools)  │
+│                                    ├─ PdfRenderer (PDFs)       │
+│                                    ├─ Foreground Services      │
+│                                    └─ SQLite + arquivos locais │
 └────────────────────────────────────────────────────────────────┘
 ```
 
-- **Frontend**: o mesmo React/Vite da versão web (Capacitor 8 só o empacota).
-- **Backend**: o mesmo `backend/app` (FastAPI/SQLAlchemy/pipeline), executado no
-  aparelho com [Chaquopy](https://chaquo.com/chaquopy/) (CPython 3.13 embarcado).
-- **Whisper local**: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) fixado
-  (v1.9.5) e compilado por NDK/CMake durante o build.
-- **Resumos/chat**: continuam usando a API configurada (OpenRouter/OpenAI/Gemini)
-  via internet — requer a chave do usuário. Transcrição na nuvem também é opção.
+---
 
-## Requisitos de build (máquina de desenvolvimento)
+## 1. Requisitos da Máquina de Build
 
-| Componente | Versão | Observação |
+| Componente | Versão exigida | Observação |
 |---|---|---|
-| Node.js | 22+ | build do frontend e CLI do Capacitor 8 |
-| JDK | **21–24** (recomendado 21) | o app compila para Java 21 e o Gradle 8.14 não roda no JDK 25 |
-| Android SDK | API 36 | compileSdk/targetSdk 36 |
-| Python | **3.13** | exigido pelo Chaquopy para o pip do app |
-| Docker (opcional) | recente | só para gerar os wheels nativos (passo já feito e versionado) |
+| **Node.js** | **22+** | Build do frontend e CLI do Capacitor 8 |
+| **JDK** | **21–24** (recomendado **21**) | O app compila para Java 21; o Gradle 8.14 **não roda no JDK 25** |
+| **Android SDK** | **API 36** | `compileSdk` / `targetSdk` 36 |
+| **Android NDK / CMake** | `27.2.12479018` / `3.22.1` | Compilação da ponte JNI e do `whisper.cpp` (alinhado a 16 KB) |
+| **Python** | **3.13** | Exigido pelo Chaquopy 17 para o `pip` embarcado |
+| **Docker** *(opcional)* | Recente | Somente se precisar recompilar wheels nativos (`pydantic-core`) |
 
-> ✅ O wheel Android do `pydantic-core` **já está versionado** em
-> `frontend/android/app/python-wheels/` (o `greenlet` vem pronto do repositório
-> do Chaquopy). Só recompile-o se mudar as versões do pydantic
-> (ver `scripts/build-android-wheels.ps1`).
+> ✅ O wheel Android do `pydantic-core` **já está versionado** em `frontend/android/app/python-wheels/` (o `greenlet` vem do repositório do Chaquopy). Só recompile se atualizar a versão do Pydantic (Seção 7).
 
-## Build & execução (Windows/PowerShell)
+---
 
-```powershell
-# APK de debug (compila o frontend, sincroniza e roda o Gradle)
-.\scripts\android-debug.ps1
+## 2. Compilar e Instalar (Windows)
 
-# Compilar e instalar no aparelho conectado (USB, depuração habilitada)
-.\scripts\android-debug.ps1 -Install
+Na raiz do repositório, use o atalho [`android.cmd`](../android.cmd) (funciona no CMD e no PowerShell):
 
-# AAB assinado de release (Play Store) — requer keystore (ver docs/PLAYSTORE.md)
-.\scripts\android-release.ps1
+```cmd
+.\android.cmd debug         :: Compila APK de debug
+.\android.cmd install       :: Compila e instala via ADB em aparelho/emulador
+.\android.cmd keystore      :: Gera keystore de release (apenas 1 vez)
+.\android.cmd release       :: Gera AAB assinado em dist-android/ (versionCode atual)
+.\android.cmd release-next  :: Incrementa versionCode (+1) e gera AAB assinado
 ```
 
-Na primeira compilação o Gradle baixa NDK + CMake + whisper.cpp (~1,5 GB) e o
-Chaquopy instala as dependências Python — leva alguns minutos. Depois é incremental.
-As alterações em `frontend/src` e `backend/app` entram no próximo APK automaticamente.
-O Gradle recompila a interface quando as entradas mudam e reutiliza os arquivos web
-sincronizados quando continuam atualizados. O Capacitor usa a saída limpa
-`frontend/dist-android/web`, enquanto o build do navegador mantém seu próprio `dist`.
-Um APK já instalado recebe as mudanças
-quando você instala a nova compilação ou publica uma atualização.
+### Scripts PowerShell Equivalentes (`scripts/android/`)
 
-### Usando o Android Studio
-
-1. Na pasta `frontend`, rode `npm ci` e `npm run android:plugins` na primeira vez.
-   Repita essa preparação quando mudar as dependências dos plugins do Capacitor.
-2. Abra a pasta `frontend/android` no Android Studio.
-3. **Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK:
-   selecione um JDK 21** (o JBR 25 padrão não é compatível com o Gradle atual).
-4. Use **Run** para compilar e instalar. O Gradle gera os mesmos assets da versão web.
-
-## Como funciona (detalhes técnicos)
-
-- **Bootstrap**: `MainActivity` chama `android_boot.py` (thread dedicada) que sobe
-  o uvicorn em `127.0.0.1:8765` com `HIANOTER_ANDROID=1` e `DATA_DIR=<files>/hianoter-data`.
-- **Primeira abertura**: a interface mostra "Iniciando o motor local…" até o
-  `/api/health` responder (o frontend faz polling no `NativeBootGate`).
-- **Servidor indisponível**: na tela de conexão, **Usar neste aparelho** volta ao
-  backend embarcado. O botão **Voltar** do Android fecha primeiro a janela em foco.
-- **Transcrição local**: áudio → MediaCodec (PCM 16 kHz) → whisper.cpp em janelas
-  de 30s (memória limitada mesmo em aulas longas) → segmentos JSON → pipeline.
-- **Modelos Whisper**: baixados sob demanda do HF (`ggml-*.bin`) na primeira
-  transcrição (tiny 75MB · base 142MB · **small 466MB padrão** · medium 1.5GB ·
-  large-v3-turbo 1.6GB · large-v3 3.1GB). O download mostra progresso no job.
-- **PDF**: texto via pypdf + páginas renderizadas pelo `PdfRenderer` (sem
-  PyMuPDF/tesseract no Android) — páginas escaneadas viram imagens para o LLM multimodal.
-- **ffmpeg não existe no app**: conversão de áudio usa MediaCodec/AAC (M4A) para
-  envio às APIs de transcrição em nuvem.
-- **Gravação em segundo plano**: Foreground Service (`microphone`) + notificação
-  persistente — a gravação continua com a tela apagada.
-- **Downloads/exportações**: folha de compartilhamento do sistema (salvar em
-  Downloads, enviar, etc.) em vez de `<a download>`.
-- **Modo servidor (opcional)**: em Configurações → Avançado é possível apontar o
-  app para um HiAnoter rodando no seu PC na rede local (usa o processamento do PC).
-  Recursos que dependem de bibliotecas do servidor, como **Melhorar compreensão do áudio**,
-  ficam disponíveis quando o backend conectado os oferece.
-
-## Testando no emulador (opcional)
+Os scripts em `scripts/android/` resolvem automaticamente `JAVA_HOME` (JDK 21–24), `ANDROID_HOME` e `local.properties`:
 
 ```powershell
-# 1) Instale um system image e crie um AVD (uma vez só)
+# APK de debug (com opção -SkipWebBuild para reusar o último bundle web)
+.\scripts\android\android-debug.ps1
+.\scripts\android\android-debug.ps1 -Install
+.\scripts\android\android-debug.ps1 -SkipWebBuild -Install
+
+# AAB assinado de release (requer frontend/android/keystore.properties)
+.\scripts\android\android-release.ps1
+.\scripts\android\android-release.ps1 -BumpVersionCode
+```
+
+- **Saída de debug**: `frontend/android/app/build/outputs/apk/debug/app-debug.apk`
+- **Saída de release**: `dist-android/hianoter-<AAAAMMDD-HHMM>.aab`
+- Na **primeira compilação**, o Gradle baixa NDK, CMake, `whisper.cpp` (~1,5 GB) e instala pacotes Python do Chaquopy. Depois os builds são incrementais.
+- Toda alteração em `frontend/src` ou `backend/app` entra automaticamente no próximo APK/AAB. O build Android usa saída isolada em `frontend/dist-android/web`, sem interferir no `frontend/dist` da versão desktop.
+
+---
+
+## 3. Usando o Android Studio
+
+1. Na pasta `frontend`, execute uma vez (e sempre que alterar plugins do Capacitor):
+   ```bash
+   npm ci
+   npm run android:plugins
+   ```
+2. Abra `frontend/android` no Android Studio.
+3. Em **Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK**, selecione um **JDK 21** (evite o JBR 25 padrão).
+4. Clique em **Run** — o Gradle executará `:app:syncWebAssets` e o espelhamento de `backend/app` automaticamente.
+
+---
+
+## 4. Como Funciona no Aparelho (Detalhes Técnicos)
+
+- **Bootstrap**: `MainActivity.java` inicia `android_boot.py` em thread dedicada, subindo o Uvicorn em `127.0.0.1:8765` com `HIANOTER_ANDROID=1` e `DATA_DIR=<files>/hianoter-data`. A tela `NativeBootGate` aguarda `/api/health`.
+- **Transcrição local (`whisper.cpp`)**: `AudioTools.java` (MediaCodec) decodifica o áudio para PCM 16 kHz → `HianoterNative.java` chama JNI (`hianoter_whisper.cpp`) em janelas de 30 s (uso controlado de RAM mesmo em aulas longas) → retorna segmentos JSON ao pipeline.
+- **Modelos Whisper sob demanda**: baixados do Hugging Face (`ggml-*.bin`) na primeira transcrição com barra de progresso: `tiny` (75 MB), `base` (142 MB), **`small` (466 MB — padrão)**, `medium` (1,5 GB), `large-v3-turbo` (1,6 GB), `large-v3` (3,1 GB).
+- **Melhoria de compreensão do áudio (offline)**: desmarcada por padrão. `backend/app/services/android_audio_preprocessing.py` analisa blocos de 10 s no PCM e aplica ganho suave (até 18 dB) apenas quando há fala baixa sustentada e separação suficiente do ruído de fundo. Preserva o arquivo original, a duração e os timestamps; em falha ou áudio > 1 h, faz fallback automático para o áudio de referência.
+- **Gravação em segundo plano**: Foreground Service (`FOREGROUND_SERVICE_MICROPHONE`) com notificação persistente — a captura continua com a tela bloqueada.
+- **Transcrição em segundo plano**: `TranscriptionService.java` mantém um Foreground Service ativo enquanto a fila processa (`mediaProcessing` no Android 15+; `dataSync` nas versões anteriores) e envia notificações de andamento, conclusão e falha (permissão solicitada no Android 13+).
+- **PDFs e anexos**: texto extraído via `pypdf`; páginas escaneadas são renderizadas pelo `PdfRenderer` nativo e enviadas como imagens ao LLM multimodal.
+- **Sem FFmpeg no app**: envios para transcrição em nuvem usam M4A/AAC codificado via MediaCodec.
+- **Downloads e idioma nativos**: `AudioDownloadPlugin.java` salva gravações diretamente no aparelho; exportações usam a folha de compartilhamento do Android; `InterfaceLanguagePlugin.java` sincroniza o idioma da interface (`pt-BR` / `en`).
+- **Atualizações no app (Google Play In-App Updates)**: `AppUpdateController.java` + `AppUpdatePolicy.java` consultam a Google Play ao abrir o app. Quando há uma versão nova, oferecem atualização opcional (*Flexible*) uma vez por `versionCode`; após **7 dias** de atraso (online), exigem atualização obrigatória (*Immediate*), com diálogo em `pt-BR`/`en` para tentar novamente ou sair caso cancelada. Offline, o app continua abrindo normalmente.
+- **Modo servidor remoto (opcional)**: em **Configurações → Avançado**, aponte o app para um servidor HiAnoter no PC/VPS. Na tela de erro de conexão, **Usar neste aparelho** retorna ao motor embarcado.
+
+---
+
+## 5. Onde Atualizar Cada Parte
+
+| Alteração | Arquivos-fonte e verificação |
+|---|---|
+| Interface, telas e responsividade | `frontend/src` → rode `npm test` e `npm run build` em `frontend/` e teste em APK novo. |
+| API, banco, fila e regras de negócio | `backend/app` → teste compatibilidade com banco existente; ao adicionar dependências compartilhadas, edite apenas `backend/requirements-core.txt` (lido automaticamente pelo `build.gradle` com pins nativos em `frontend/android/app/android-constraints.txt`). |
+| Ponte nativa, JNI, MediaCodec e FGS | `backend/app/services/android_native.py`, `frontend/android/app/src/main/java/com/hianoter/app/*` e `cpp/` → mantenha assinaturas Java/Python idênticas. |
+| Melhoria de áudio | `backend/app/services/audio_preprocessing.py` (desktop) e `android_audio_preprocessing.py` (Android) → verifique fallback e alinhamento temporal nos dois motores. |
+| Versão, permissões, AdMob e loja | Altere `VERSION` na raiz (atualiza backend, frontend e `versionName` do Android juntos). Mudanças de permissões passam por `AndroidManifest.xml`, `frontend/public/privacy.html` (sincronizar com `docs/privacy-policy.html`) e [`docs/PLAYSTORE.md`](PLAYSTORE.md). |
+
+---
+
+## 6. Emulador e Checklist de Verificação Local
+
+### Subindo um Emulador Android (API 36)
+
+```powershell
+# 1) Instalar imagem de sistema e criar AVD (uma vez)
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
 & "$sdk\cmdline-tools\latest\bin\sdkmanager.bat" "system-images;android-36;google_apis;x86_64"
-"no" | & "$sdk\cmdline-tools\latest\bin\avdmanager.bat" create avd -n hianoter_test -k "system-images;android-36;google_apis;x86_64" -d pixel_7
+"no" | & "$sdk\cmdline-tools\latest\avdmanager.bat" create avd -n hianoter_test -k "system-images;android-36;google_apis;x86_64" -d pixel_7
 
-# 2) Suba o emulador (headless) e instale o APK
+# 2) Subir emulador e instalar APK
 & "$sdk\emulator\emulator.exe" -avd hianoter_test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
 & "$sdk\platform-tools\adb.exe" install -r frontend\android\app\build\outputs\apk\debug\app-debug.apk
 & "$sdk\platform-tools\adb.exe" shell am start -n com.hianoter.app/.MainActivity
 
-# 3) Conferir o backend embarcado de fora do app
+# 3) Testar o backend embarcado pelo host
 & "$sdk\platform-tools\adb.exe" forward tcp:8765 tcp:8765
 Invoke-RestMethod http://127.0.0.1:8765/api/health
 ```
 
-> ⚠️ Em emulador a transcrição Whisper é **muito** mais lenta (CPU virtualizada,
-> sem aceleradores NEON/AVX completos). Use áudios curtos para smoke tests; a
-> velocidade real depende do aparelho. Em celulares modernos, modelos
-> tiny/base/small rodam próximos de tempo real.
+> Use áudios curtos e o modelo `tiny` no emulador. Avalie desempenho real com um build de release em aparelho físico `arm64-v8a`.
 
-## Estrutura dos arquivos Android
+### Verificação Funcional Obrigatória Antes de Release
 
-```
-frontend/
-├─ capacitor.config.ts              # appId, allowMixedContent, scheme https
-└─ android/
-   ├─ app/
-   │  ├─ build.gradle               # Chaquopy (pip), CMake, assinatura, versões
-   │  ├─ python-wheels/             # wheels Android do pydantic-core/greenlet
-   │  ├─ src/main/
-   │  │  ├─ python/android_boot.py  # bootstrap do backend embarcado
-   │  │  ├─ java/com/hianoter/app/
-   │  │  │  ├─ MainActivity.java        # sobe o Python no onCreate
-   │  │  │  ├─ HianoterNative.java      # ponte chamada pelo Python (Chaquopy)
-   │  │  │  └─ AudioTools.java          # MediaCodec: decode/encode + WAV
-   │  │  ├─ cpp/                        # JNI + CMake (whisper.cpp)
-   │  │  ├─ AndroidManifest.xml         # permissões + foreground service
-   │  │  └─ res/                        # ícones, splash, cores
-   │  └─ ...
-   └─ play-assets/                  # ícone 512px + feature graphic (Play Store)
-```
+1. **Transcrição offline**: selecione **Usar neste aparelho** → **Usar minhas chaves** → provedor **Local** (`tiny`), baixe o modelo uma vez e ative o **modo avião**.
+2. **Pré-processamento móvel**: importe um M4A com voz baixa marcando **Melhorar compreensão do áudio** (resumo automático desligado) e valide estágios, texto, timestamps e reprodução do áudio original. Repita com áudio limpo (log deve registrar `decision=preserve` ou `mobile_gain_db`).
+3. **Segundo plano com tela bloqueada**: teste gravação ao vivo e transcrição com a tela bloqueada; confirme a notificação de andamento, conclusão e recuperação em caso de áudio inválido.
+4. **Cancelamento, download e idioma**: teste cancelar uma transcrição em andamento, baixar o áudio para o aparelho e alternar a interface entre Português e Inglês.
 
-## Solução de problemas
+---
 
-| Sintoma | Causa provável / solução |
-|---|---|
-| "Unsupported class file major version 69" | Gradle rodando com JDK 25. Use `.\scripts\android-debug.ps1` ou configure JDK 21 no Android Studio. |
-| "No module named 'app'" / pip falha no build | `stagePythonBackend` não rodou — rode via script (ele cuida da ordem) ou limpe `frontend/android/app/build`. |
-| App abre mas fica em "Iniciando o motor local…" | Veja o Logcat com o filtro `python` ou `HiAnoter`. Confira as dependências do backend embarcado no `build.gradle`. |
-| Transcrição falha com "modelo inválido" | Apague o modelo em Configurações → Armazenamento e tente de novo (download corrompido). |
-| Microfone negado | Permissões do app → Microfone. O Capacitor pede a permissão na primeira gravação. |
-| Gravação para ao bloquear a tela | Verifique se a notificação "HiAnoter — gravando" está ativa (FOREGROUND SERVICE); não force o encerramento do app. |
-| Play Console acusa 16 KB page size | Confirme `ndkVersion 27.2.12479018` e rebuild — as libs já são linkadas com `-Wl,-z,max-page-size=16384`. |
+## 7. Recompilar Wheels Nativos e Gerar Ícones
 
-## Recompilando os wheels nativos (só quando mudar versões)
+### Wheels Python Android (`pydantic-core`)
+
+Requer **Docker** em execução. Os wheels resultantes (`cp313`, `arm64_v8a` + `x86_64`, alinhados a 16 KB) são gravados em `frontend/android/app/python-wheels/`:
 
 ```powershell
-.\scripts\build-android-wheels.ps1                                  # pydantic-core (padrão)
-.\scripts\build-android-wheels.ps1 -Specs "pydantic-core==2.34.0"   # versão específica
+.\scripts\android\build-android-wheels.ps1
+.\scripts\android\build-android-wheels.ps1 -Specs "pydantic-core==2.34.0"
 ```
 
-Requer Docker em execução. Os wheels saem em `frontend/android/app/python-wheels/`
-e são consumidos automaticamente pelo bloco `pip` do Chaquopy.
+### Ícones Adaptativos e Assets da Play Store
+
+Gera todos os mipmaps (`mdpi`–`xxxhdpi`), `icon-512.png` e `feature-graphic-1024x500.png` com Pillow:
+
+```bash
+python scripts/android/generate_android_icons.py
+```
+
+---
+
+## 8. Solução de Problemas
+
+| Sintoma | Causa provável e solução |
+|---|---|
+| `Unsupported class file major version 69` | Gradle rodando com JDK 25. Use `.\android.cmd debug` (auto-seleciona JDK 21–24) ou troque o Gradle JDK no Android Studio. |
+| `No module named 'app'` / falha no `pip` | O staging Python não rodou ou o cache está corrompido. Limpe `frontend/android/app/build` e rode `.\android.cmd debug`. |
+| App preso em "Iniciando o motor local…" | Inspecione o Logcat filtrando por `python` ou `HiAnoter`; confira se todas as novas dependências de `backend/app` constam em `chaquopy.pip` no `build.gradle`. |
+| Transcrição falha com "modelo inválido" | Download corrompido. Exclua o modelo em **Configurações → Armazenamento** e baixe novamente. |
+| Gravação para ao bloquear a tela | Confirme a notificação persistente do Foreground Service e desative restrições agressivas de bateria para o app. |
+| Play Console acusa alinhamento de 16 KB | Verifique `ndkVersion "27.2.12479018"` e `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` em `build.gradle` e recompile os wheels se alterou pacotes nativos. |

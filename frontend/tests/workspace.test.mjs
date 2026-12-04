@@ -5,10 +5,10 @@ import { build } from "esbuild";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 const result = await build({
-  stdin: { contents: 'export * from "./src/lib/recording-events"; export * from "./src/lib/reconnectingSse"; export * from "./src/lib/mindmap"; export * from "./src/lib/asset-errors";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+  stdin: { contents: 'export * from "./src/lib/recording-events"; export * from "./src/lib/reconnectingSse"; export * from "./src/lib/mindmap"; export * from "./src/lib/asset-errors"; export * from "./src/lib/greetings"; export * from "./src/lib/format"; export * from "./src/lib/engine-choices";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, write: false, format: "esm",
 });
-const { applyRecordingEvent, resyncWorkspace, createReconnectingSse, normalizeMindmap, layoutMindmap, mindmapBounds, mindmapMermaid, isAssetLoadError } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+const { applyRecordingEvent, resyncWorkspace, createReconnectingSse, normalizeMindmap, layoutMindmap, mindmapBounds, mindmapMermaid, mindmapFlowchartMermaid, mindmapMarkdownOutline, wrapSvgText, collectCollapsibleIds, collectLineageIds, isAssetLoadError, GREETING_PHRASES, getDayPeriod, getGreetingLabel, pickGreetingPhrase, stripMarkdownPreview, formatTotalTime, getSummaryAiChoices } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 
 test("recognizes asset loading failures in supported browsers",()=>{
   for(const message of ['Failed to fetch dynamically imported module: /assets/SettingsPanel-old.js','Importing a module script failed.','error loading dynamically imported module','Unable to preload CSS for /assets/old.css'])assert.ok(isAssetLoadError(new Error(message)));
@@ -95,6 +95,82 @@ test("mindmaps tolerate malformed children and preserve every level in both layo
     assert.ok(nodes.every(node=>Number.isFinite(node.x)&&Number.isFinite(node.y)&&node.x>=bounds.x&&node.x<bounds.x+bounds.width));
   }
   assert.ok(mindmapMermaid(tree).includes("Quarto nível"));
+  assert.ok(mindmapFlowchartMermaid(tree).startsWith("flowchart LR"));
+  assert.ok(mindmapFlowchartMermaid(tree).includes("Quarto nível"));
+  assert.ok(mindmapMarkdownOutline(tree).includes("## Principal"));
+  assert.deepEqual(wrapSvgText("Um título bem longo para quebrar em duas linhas", 20, 2).length, 2);
+  assert.ok(collectCollapsibleIds(tree).includes("branch-0"));
+  assert.ok(collectLineageIds(layoutMindmap(tree, true), "branch-0-0-0").has("root"));
   assert.equal(layoutMindmap(tree,true,{"branch-0":true}).length,3);
   assert.equal(normalizeMindmap('{bad'),null);
+});
+
+test("greetings provide >= 10 unique short motivational phrases per time period", () => {
+  assert.equal(getDayPeriod(7), "morning");
+  assert.equal(getDayPeriod(14), "afternoon");
+  assert.equal(getDayPeriod(20), "evening");
+  assert.equal(getDayPeriod(2), "late_night");
+  assert.equal(getGreetingLabel("evening"), "Boa noite");
+  for (const period of ["morning", "afternoon", "evening", "late_night"]) {
+    const phrases = GREETING_PHRASES[period];
+    assert.ok(phrases.length >= 10, `${period} must have at least 10 variations`);
+    assert.equal(new Set(phrases).size, phrases.length, `${period} phrases must be unique`);
+    assert.ok(pickGreetingPhrase(period, 42).length > 5);
+  }
+});
+
+test("summary AI choices include FreeLLMAPI ready without key in embedded mode and key-checked in external mode", () => {
+  const embedded = getSummaryAiChoices({
+    settings: [],
+    file: "",
+    configured_providers: {},
+    keys_status: {},
+    sponsored_available: false,
+  });
+  const freeDefault = embedded.choices.find((choice) => choice.id === "freellmapi");
+  assert.ok(freeDefault);
+  assert.equal(freeDefault.label, "FreeLLMAPI");
+  assert.equal(freeDefault.model, "auto");
+  assert.equal(freeDefault.configured, true);
+  assert.match(freeDefault.subtitle, /Grátis sem chave/);
+
+  const externalWithoutKey = getSummaryAiChoices({
+    settings: [
+      { key: "freellmapi_mode", group: "IA", label: "Modo", type: "enum", options: ["embedded", "external"], secret: false, requires_restart: false, help: "", value: "external", set: true },
+    ],
+    file: "",
+    configured_providers: {},
+    keys_status: {},
+    sponsored_available: false,
+  });
+  assert.equal(externalWithoutKey.choices.find((choice) => choice.id === "freellmapi")?.configured, false);
+
+  const configured = getSummaryAiChoices({
+    settings: [
+      { key: "default_llm_provider", group: "IA", label: "Padrão", type: "enum", options: null, secret: false, requires_restart: false, help: "", value: "freellmapi", set: true },
+      { key: "freellmapi_mode", group: "IA", label: "Modo", type: "enum", options: ["embedded", "external"], secret: false, requires_restart: false, help: "", value: "external", set: true },
+      { key: "freellmapi_model", group: "IA", label: "Modelo", type: "str", options: null, secret: false, requires_restart: false, help: "", value: "auto:smart", set: true },
+    ],
+    file: "",
+    configured_providers: { freellmapi: true },
+    keys_status: { freellmapi_api_key: { configured: true } },
+    sponsored_available: false,
+  });
+  const freeReady = configured.choices.find((choice) => choice.id === "freellmapi");
+  assert.equal(configured.defaultId, "freellmapi");
+  assert.equal(freeReady?.model, "auto:smart");
+  assert.equal(freeReady?.configured, true);
+});
+
+test("stripMarkdownPreview removes raw markdown markers and formatTotalTime formats cleanly", () => {
+  assert.equal(
+    stripMarkdownPreview("# Equação da reta\n> **Em resumo:** A aula retoma a distinção entre reta e segmento."),
+    "A aula retoma a distinção entre reta e segmento.",
+  );
+  assert.equal(
+    stripMarkdownPreview("## 1. **Espaços Vetoriais** — Definições e `exemplos`."),
+    "1. Espaços Vetoriais — Definições e exemplos.",
+  );
+  assert.equal(formatTotalTime(5580), "1h 33m");
+  assert.equal(formatTotalTime(125), "2 min");
 });

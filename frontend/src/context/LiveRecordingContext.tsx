@@ -5,6 +5,7 @@ import {
 } from "@/services/liveRecordingService";
 import type { SummaryStyle } from "@/types";
 import type { RecordingNotificationPermission } from "@/lib/recording-notifications";
+import type { RecordingProfileId } from "@/lib/recording-profiles";
 
 export interface LiveNote {
   id: string;
@@ -25,12 +26,15 @@ interface LiveRecordingContextValue {
   attachedDocuments: LiveAttachedDocument[];
   sessionNotes: LiveNote[];
   selectedStyle: SummaryStyle;
+  recordingProfile: RecordingProfileId;
+  isNativeRecorder: boolean;
   isStudioOpen: boolean;
   errorMessage: string | null;
   notificationPermission: RecordingNotificationPermission;
   enableNotifications: () => Promise<RecordingNotificationPermission>;
 
-  startRecording: (deviceId?: string) => Promise<void>;
+  startRecording: (deviceId?: string, profile?: RecordingProfileId) => Promise<void>;
+  setRecordingProfile: (profile: RecordingProfileId) => void;
   pauseRecording: () => void;
   resumeRecording: () => void;
   stopAndFinalize: () => Promise<{
@@ -60,6 +64,8 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   const [attachedDocuments, setAttachedDocuments] = useState<LiveAttachedDocument[]>([]);
   const [sessionNotes, setSessionNotes] = useState<LiveNote[]>([]);
   const [selectedStyle, setSelectedStyle] = useState<SummaryStyle>("ABSTRACT");
+  const [recordingProfile, setRecordingProfileState] = useState<RecordingProfileId>(liveRecordingService.getProfile());
+  const isNativeRecorder = liveRecordingService.isUsingNativeRecorder();
   const [isStudioOpen, setIsStudioOpen] = useState(liveRecordingService.getStatus() === "ready");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notificationPermission, setNotificationPermission] = useState(liveRecordingService.getNotificationPermission());
@@ -82,10 +88,12 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       setErrorMessage(err);
     });
     const unsubNotification = liveRecordingService.on("notificationChange", setNotificationPermission);
+    const unsubProfile = liveRecordingService.on("profileChange", setRecordingProfileState);
     const unsubOpen = liveRecordingService.on("openStudio", () => setIsStudioOpen(true));
 
     setStatus(liveRecordingService.getStatus());
     setDurationSeconds(liveRecordingService.getDuration());
+    setRecordingProfileState(liveRecordingService.getProfile());
     if (liveRecordingService.getStatus() === "ready") setIsStudioOpen(true);
 
     return () => {
@@ -93,19 +101,24 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       unsubDuration();
       unsubError();
       unsubNotification();
+      unsubProfile();
       unsubOpen();
     };
   }, []);
 
-  const startRecording = async (deviceId?: string) => {
+  const startRecording = async (deviceId?: string, profile?: RecordingProfileId) => {
     try {
       setErrorMessage(null);
       setIsStudioOpen(true);
-      await liveRecordingService.start(deviceId);
+      await liveRecordingService.start(deviceId, profile ?? recordingProfile);
     } catch (err: any) {
       setErrorMessage(err.message || "Erro ao iniciar gravação.");
       throw err;
     }
+  };
+
+  const setRecordingProfile = (profile: RecordingProfileId) => {
+    liveRecordingService.setProfile(profile);
   };
 
   const pauseRecording = () => {
@@ -200,11 +213,14 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         attachedDocuments,
         sessionNotes,
         selectedStyle,
+        recordingProfile,
+        isNativeRecorder,
         isStudioOpen,
         errorMessage,
         notificationPermission,
         enableNotifications: () => liveRecordingService.enableNotifications(),
         startRecording,
+        setRecordingProfile,
         pauseRecording,
         resumeRecording,
         stopAndFinalize,

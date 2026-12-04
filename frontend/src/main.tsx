@@ -7,7 +7,10 @@ import "@fontsource-variable/jetbrains-mono";
 import "katex/dist/katex.min.css";
 import App from "./App";
 import "./index.css";
+import "./liquid.css";
+import "./startup.css";
 import { installNativeLinkHandler } from "@/lib/native-files";
+import { LaunchAnimation } from "@/components/LaunchAnimation";
 
 // No app Android, intercepta downloads/links para usar os recursos nativos
 // (folha de compartilhamento e navegador do sistema). Na web não faz nada.
@@ -29,6 +32,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <App />
+      <LaunchAnimation />
     </QueryClientProvider>
   </React.StrictMode>,
 );

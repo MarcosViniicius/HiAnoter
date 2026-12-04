@@ -31,9 +31,9 @@ _analysis_lock = threading.Lock()
 
 
 def available() -> bool:
-    return not os.getenv("HIANOTER_ANDROID") and bool(shutil.which("ffmpeg")) and all(
-        importlib.util.find_spec(module) is not None for module in ("faster_whisper", "numpy", "onnxruntime")
-    )
+    from .. import platform
+
+    return platform.audio_preprocessing_available()
 
 
 def _cache_entry(root: Path, recording_id: str) -> Path:
@@ -89,9 +89,12 @@ def _fingerprint(source: Path, filters: frozenset[str]) -> dict:
         model_stamp = Path(model).stat().st_mtime_ns if model else None
     except OSError:
         model_stamp = None
+    from .. import platform
+
     return {
         "path": str(source.resolve()), "size": stat.st_size, "mtime": stat.st_mtime_ns,
         "version": ALGORITHM_VERSION, "filters": sorted(filters), "dnsmos": [model, model_stamp],
+        "engine": platform.audio_preprocessing_engine(),
     }
 
 
@@ -286,7 +289,16 @@ async def select_audio(
             work = Path(scratch)
             target = work / "enhanced.wav"
             async with asyncio.timeout(DEADLINE_SECONDS):
-                changed = await _prepare(source, target, recording_id, stage, filters)
+                from .. import platform
+
+                changed = await platform.run_audio_preprocessing(
+                    source,
+                    target,
+                    stage,
+                    recording_id,
+                    filters,
+                    lambda: _prepare(source, target, recording_id, stage, filters),
+                )
                 await stage("validating", 24)
             if key != _fingerprint(source, filters):
                 raise ValueError("O áudio de referência mudou durante a análise")

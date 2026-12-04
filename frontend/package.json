@@ -1,7 +1,7 @@
 {
   "name": "hianoter-lite-frontend",
   "private": true,
-  "version": "3.0.0",
+  "version": "1.2.9",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",

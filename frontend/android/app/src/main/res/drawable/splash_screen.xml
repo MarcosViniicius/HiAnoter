@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash de abertura: fundo escuro + logotipo centralizado (sem PNGs). -->
+<!-- Splash de abertura com a marca Liquid centralizada. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/hianoter_splash_background" />
     <item

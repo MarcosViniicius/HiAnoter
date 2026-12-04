@@ -7,7 +7,7 @@ const source = await readFile(new URL("../public/recording-sw.js", import.meta.u
 function worker(client = {}) {
   const events = {}, shown = [], closed = [], opened = [], commands = [];
   const page = { async focus() { commands.push("focus"); }, postMessage(command, ports) { commands.push(command); if (ports) queueMicrotask(() => ports[0].peer.onmessage?.({ data: { accepted: client.accepted !== false } })); }, ...client };
-  const self = { addEventListener(name, handler) { events[name] = handler; }, skipWaiting: async () => {}, clients: { claim: async () => {}, get: async () => client.missing ? undefined : page, openWindow: async url => opened.push(url) }, registration: { getNotifications: async ({ tag }) => [{ close: () => closed.push(tag) }], showNotification: async (title, options) => shown.push({ title, options }) } };
+  const self = { addEventListener(name, handler) { events[name] = handler; }, skipWaiting: async () => {}, clients: { claim: async () => {}, get: async () => client.missing ? undefined : page, matchAll: async () => [], openWindow: async url => opened.push(url) }, registration: { getNotifications: async ({ tag }) => [{ close: () => closed.push(tag) }], showNotification: async (title, options) => shown.push({ title, options }) } };
   class MessageChannel { constructor() { this.port1 = { close() {} }; this.port2 = { peer: this.port1 }; } }
   vm.runInNewContext(source, { self, MessageChannel, setTimeout: client.instantTimeout ? fn => { queueMicrotask(fn); return 1; } : setTimeout, clearTimeout, encodeURIComponent });
   const dispatch = async (name, event) => { let completion; events[name]({ ...event, waitUntil(promise) { completion = promise; } }); await completion; };
@@ -46,4 +46,18 @@ test("unsupported or malformed worker messages cannot create notifications", asy
   const { dispatch, shown } = worker();
   for (const data of [null, {}, { type: "hianoter-recording-state", sessionId: "a", status: "unexpected" }]) await dispatch("message", { data, source: { id: "tab-a" } });
   assert.equal(shown.length, 0);
+});
+
+test("transcription result notifications open the recording and report failure", async () => {
+  const { dispatch, opened, shown } = worker();
+  for (const success of [true, false]) {
+    await dispatch("message", { source: { id: "tab-a" }, data: {
+      type: "hianoter-transcription-result", recordingId: "aula 1", success,
+    } });
+  }
+  assert.match(shown[0].title, /concluída/);
+  assert.match(shown[1].options.body, /áudio está salvo/);
+  assert.equal(shown[1].options.tag, shown[0].options.tag);
+  await dispatch("notificationclick", { notification: { data: shown[1].options.data, close() {} } });
+  assert.deepEqual(opened, ["/#/recording/aula%201"]);
 });

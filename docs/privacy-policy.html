@@ -21,21 +21,25 @@
 <body>
   <main>
     <h1>Política de Privacidade do HiAnoter</h1>
-    <p>Atualizada em <time datetime="2026-11-30">30 de novembro de 2026</time>.</p>
+    <p>Atualizada em <time datetime="2026-12-02">2 de dezembro de 2026</time>.</p>
     <p>Esta política descreve como o HiAnoter trata dados no aplicativo Android. Para dúvidas ou pedidos sobre privacidade, escreva para <a href="mailto:marcosvinicius.lucena27@gmail.com">marcosvinicius.lucena27@gmail.com</a>.</p>
 
     <h2>Dados utilizados</h2>
     <p>O HiAnoter usa os áudios e vídeos que você grava ou importa, as fotos e os documentos que você anexa, as anotações e as mensagens que você escreve. A biblioteca também guarda resultados como transcrições, resumos e conversas. Chaves de API e endereços de integração são usados para conectar aos serviços que você configura.</p>
-    <p>No modo embarcado, a biblioteca usa o armazenamento do aplicativo no Android. Se você trocar para um servidor HiAnoter próprio, ele recebe os arquivos e guarda os resultados desse modo. O HiAnoter pode ser usado sem criar uma conta com o desenvolvedor. O app não usa publicidade nem ferramentas de análise de uso.</p>
+    <p>No modo embarcado, a biblioteca usa o armazenamento do aplicativo no Android. Se você trocar para um servidor HiAnoter próprio, ele recebe os arquivos e guarda os resultados desse modo. O HiAnoter pode ser usado sem criar uma conta com o desenvolvedor.</p>
 
     <h2>Envio a serviços externos</h2>
     <ul>
       <li>Na transcrição na nuvem, o provedor selecionado recebe o áudio e os parâmetros necessários para transcrevê-lo.</li>
+      <li>No modo patrocinado, os trechos de áudio e os textos necessários ao processamento são enviados por HTTPS ao OpenRouter, que encaminha as solicitações aos provedores dos modelos. Quando o envio passa pelo serviço intermediário do HiAnoter, esse serviço registra o endereço IP e a contagem de chamadas para aplicar as cotas diárias.</li>
       <li>Nos resumos, mapas e chats, a API de IA configurada pode receber transcrições, mensagens, anotações, texto extraído e imagens de anexos. Se o resumo automático estiver habilitado, esse envio pode ocorrer ao concluir a transcrição.</li>
       <li>Ao usar integrações opcionais, o Notion recebe o conteúdo que você exporta, o webhook configurado recebe informações do evento e o destino de compartilhamento recebe os arquivos ou textos que você seleciona. Ao importar um link, seu conteúdo é consultado na origem.</li>
       <li>Para baixar modelos usados na transcrição local, o app se conecta ao repositório do modelo. A gravação usada na transcrição local não é enviada para esse download.</li>
     </ul>
     <p>Os provedores externos tratam os dados conforme seus próprios termos. As APIs oficiais usam HTTPS. Ao configurar endereços próprios, use HTTPS para proteger o tráfego. Um endereço HTTP pode transmitir informações sem criptografia fora do aparelho.</p>
+
+    <h2>Publicidade</h2>
+    <p>O app Android exibe banners do Google AdMob. O SDK de anúncios do Google pode tratar o endereço IP, interações com o app e anúncios, dados de diagnóstico e identificadores como o ID de publicidade para exibir e medir anúncios e prevenir fraudes. O HiAnoter não envia gravações, transcrições ou documentos ao SDK de anúncios. Quando houver opções de consentimento a gerenciar, elas ficam em Configurações → Principais → Opções de publicidade. Você também pode gerenciar o ID de publicidade nas configurações do Android. Saiba mais sobre o <a href="https://policies.google.com/technologies/partner-sites?hl=pt-BR">uso de dados pelo Google</a>.</p>
 
     <h2>Permissões</h2>
     <p>O microfone é usado quando você inicia uma gravação. O Android usa um serviço de primeiro plano com notificação durante a gravação em segundo plano. A câmera é usada quando você escolhe fotografar um material. A conexão à internet permite baixar modelos e usar servidores e integrações configurados.</p>

@@ -347,7 +347,9 @@ def select_engine(settings: Settings, gpus: list[Gpu], mode: str) -> DeviceInfo:
 
 def resolve_device(settings: Settings) -> DeviceInfo:
     # App Android: o Python roda dentro do aparelho com Whisper nativo (whisper.cpp/NEON).
-    if os.getenv("HIANOTER_ANDROID"):
+    from . import platform
+
+    if platform.is_android():
         info = DeviceInfo(
             engine="whisper-android",
             device="cpu",

@@ -156,7 +156,7 @@ export function CameraCaptureModal({
       ref={panelRef}
       className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
     >
-      <div className="relative flex flex-col w-full max-w-xl rounded-3xl border border-line bg-paper shadow-2xl overflow-hidden">
+      <div className="liquid-sheet relative flex w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-line bg-paper">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-line bg-surface/80">
           <div className="flex items-center gap-2">

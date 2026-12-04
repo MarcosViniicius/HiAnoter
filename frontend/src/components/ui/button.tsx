@@ -3,14 +3,14 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
+  "liquid-control inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
-        primary: "bg-accent text-white shadow-soft hover:bg-accent-deep",
+        primary: "bg-accent text-white hover:bg-accent-deep",
         night: "bg-ink text-paper shadow-soft hover:bg-ink/85",
         surface:
-          "border border-line bg-surface text-ink shadow-soft hover:border-ink/25 hover:bg-surface2",
+          "border border-line bg-surface text-ink hover:border-ink/25 hover:bg-surface2",
         ghost: "text-ink-soft hover:bg-ink/5 hover:text-ink",
         danger: "bg-danger-fg text-white shadow-soft hover:opacity-90",
         "danger-ghost": "text-danger-fg hover:bg-danger-bg",

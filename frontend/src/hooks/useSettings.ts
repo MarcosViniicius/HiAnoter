@@ -55,7 +55,6 @@ export const UNCHANGED = "__unchanged__";
 
 export function buildPatch(items: SettingItem[], values: Record<string, string>, touched: Set<string>) {
   const patch: Record<string, unknown> = {};
-  if (touched.has("llm_provider") && !values.llm_api_key) patch.llm_api_key = CLEAR_SECRET;
   const itemsMap = new Map(items.map((it) => [it.key, it]));
   const allKeys = touched;
 

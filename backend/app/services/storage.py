@@ -137,7 +137,9 @@ async def compact(
                 src = Path(rec.file_path)
                 if not src.is_file():
                     continue
-                if src.suffix.lower() != ext and not os.getenv("HIANOTER_ANDROID"):
+                from .. import platform
+
+                if src.suffix.lower() != ext and platform.supports_storage_transcoding():
                     dst = s.audio_path / f"{rec.id}{ext}"
                     try:
                         old_size = src.stat().st_size

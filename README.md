@@ -1,320 +1,178 @@
-# 🎙️ HiAnoter-Lite
+# 🎙️ HiAnoter
 
-> **Plataforma Open-Source Self-Hosted para Gravação de Áudio ao Vivo, Transcrição Local/Nuvem (Whisper), Resumos Científicos Multimodais, Mapas Mentais Radiais Interativos e Chat com IA Contextual.**
+> **Plataforma Open-Source Unificada (Desktop/Web + Android) para gravação de áudio, transcrição local/nuvem (Whisper), resumos científicos multimodais, mapas mentais interativos e chat contextual com IA.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
-[![React 18](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-61dafb.svg)](https://reactjs.org/)
-[![Whisper](https://img.shields.io/badge/Whisper-Faster--Whisper%20%7C%20OpenRouter-orange.svg)](https://github.com/SYSTRAN/faster-whisper)
-[![Theme: Dark & Light](https://img.shields.io/badge/Theme-Dark%20%26%20Light-purple.svg)](#-modo-escuro-e-aparência)
+[![React 18 + Vite](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-61dafb.svg)](https://react.dev/)
+[![Android API 36](https://img.shields.io/badge/Android-Capacitor%208%20%2B%20Chaquopy-3DDC84.svg)](docs/ANDROID.md)
 
-O **HiAnoter** é uma ferramenta pessoal, 100% gratuita e de código aberto voltada para estudantes, pesquisadores e profissionais que precisam transformar aulas, reuniões, conferências e anotações de áudio/documentos em conhecimento estruturado, mapas conceituais e anotações acionáveis.
-
----
-
-## ⚡ Como Iniciar a Aplicação
-
-Você pode iniciar o **HiAnoter** de duas formas: através dos **comandos rápidos / executáveis** (que instalam e configuram tudo automaticamente) ou através dos **comandos manuais de Python e Node.js**.
+O **HiAnoter** transforma aulas, reuniões, entrevistas e materiais de estudo em transcrições pesquisáveis, resumos estruturados, mapas mentais e anotações acionáveis. A mesma base de código (`frontend/src` + `backend/app`) roda como **servidor web/desktop self-hosted** e como **aplicativo Android autossuficiente** (com Python e `whisper.cpp` embarcados).
 
 ---
 
-### Método 1: Comandos Rápidos & Executáveis (Recomendado)
+## ⚡ Início Rápido
 
-O projeto possui scripts inteligentes que verificam e instalam dependências faltantes, preparam o ambiente virtual Python (`.venv`), compilam o frontend e abrem a aplicação pronta para uso em `http://localhost:8000` (e acessível na sua rede local em `http://<IP-DO-PC>:8000`).
+### 💻 Desktop / Web (Windows, Linux e macOS)
 
-#### 🪟 No Windows:
+Pré-requisitos: **Python 3.11+**, **Node.js 18+** (22+ se também for compilar Android) e **FFmpeg**.
 
-- **Opção A (Duplo clique ou CMD)**:
-  Basta dar um duplo clique no arquivo **`run.bat`** (ou abrir o Prompt de Comando e digitar):
-  ```cmd
-  run.bat
-  ```
-- **Opção B (PowerShell)**:
-  ```powershell
-  .\run.ps1
-  ```
-- **Modo Desenvolvimento (com Hot-Reload no frontend e backend)**:
-  ```powershell
-  .\run.ps1 -Dev
-  ```
-- **Modo Aceleração GPU Adicional (Vulkan/whisper.cpp)**:
-  ```powershell
-  .\run.ps1 -Gpu
-  ```
+#### Windows (1 clique ou terminal)
 
-#### 🍎 No macOS / 🐧 No Linux:
+```cmd
+:: Inicia a aplicacao (instala dependencias e compila o frontend automaticamente)
+.\run.bat
 
-Dê permissão de execução e inicie:
+:: Modo desenvolvimento (Backend :8000 + Vite Hot Reload :5173)
+.\scripts\desktop\run.ps1 -Dev
+
+:: Compilar suporte a GPU Vulkan (AMD/Intel) na 1a execucao
+.\scripts\desktop\run.ps1 -Gpu
+```
+
+#### Linux / macOS
+
 ```bash
-chmod +x run.sh setup.sh
-./run.sh
-```
-- **Modo Desenvolvimento**:
-  ```bash
-  ./run.sh dev
-  ```
-- **Modo GPU (Vulkan)**:
-  ```bash
-  ./run.sh gpu
-  ```
-
-> 💡 **Setup Inicial Explícito:** Caso queira apenas preparar as dependências sem subir o servidor, execute `setup.bat` (Windows) ou `./setup.sh` (macOS/Linux).
-
----
-
-### Método 2: Comandos Manuais (Node.js & Python)
-
-Se você prefere controlar os processos manualmente pelo terminal:
-
-#### 1️⃣ Pré-requisitos
-- **Python 3.11+** (instalado e marcado no `PATH`)
-- **Node.js 18+** e **npm**
-- **ffmpeg** (utilizado para conversão e normalização de áudio)
-  - Windows: `winget install Gyan.FFmpeg` ou `choco install ffmpeg`
-  - macOS: `brew install ffmpeg`
-  - Linux: `sudo apt install ffmpeg`
-
----
-
-#### 2️⃣ Configurando e Rodando o Backend (Python / FastAPI)
-
-1. **Crie e ative o ambiente virtual:**
-   ```bash
-   # Criar o ambiente virtual
-   python -m venv .venv
-
-   # Ativar no Windows (PowerShell):
-   .venv\Scripts\Activate.ps1
-   # Ativar no Windows (CMD):
-   .venv\Scripts\activate.bat
-   # Ativar no macOS / Linux:
-   source .venv/bin/activate
-   ```
-
-2. **Instale as dependências do backend:**
-   ```bash
-   pip install --upgrade pip
-   pip install -r backend/requirements.txt
-   ```
-
-3. **Crie o arquivo de configuração (opcional se for configurar pela interface):**
-   ```bash
-   cp backend/.env.example backend/.env   # No Windows: copy backend\.env.example backend\.env
-   ```
-
-4. **Inicie o servidor FastAPI:**
-   ```bash
-   uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
-   ```
-   *O backend estará rodando em `http://localhost:8000`.*
-
----
-
-#### 3️⃣ Configurando e Rodando o Frontend (Node.js / Vite / React)
-
-Em uma nova janela de terminal:
-
-1. **Acesse a pasta do frontend e instale as dependências:**
-   ```bash
-   cd frontend
-   npm install
-   ```
-
-2. **Para Desenvolvimento com Hot Reload (Vite Dev Server):**
-   ```bash
-   npm run dev
-   ```
-   *O frontend estará disponível em `http://localhost:5173` (com proxy automático para a API em `:8000`).*
-
-3. **Para Compilar para Produção (servido diretamente pelo FastAPI em `:8000`):**
-   ```bash
-   npm run build
-   ```
-   *Após o build, ao acessar `http://localhost:8000`, o próprio FastAPI servirá a SPA compilada de forma ultrarrápida e unificada.*
-
----
-
-## 📱 Acesso em Rede Local (Outros Computadores, Celulares e Tablets)
-
-O HiAnoter escuta em **`0.0.0.0`**, permitindo acessar a interface de outros dispositivos na mesma rede Wi-Fi. Para usar o microfone pelo navegador do celular, o endereço precisa ter **HTTPS com certificado confiável**; HTTP pelo IP da rede permite consultar e importar arquivos, mas o navegador bloqueia a captura do microfone.
-
-1. Inicie o HiAnoter no seu computador principal (`run.bat`, `.\run.ps1` ou `npm run dev`).
-2. O terminal exibirá os endereços de rede detectados, por exemplo:
-   ```text
-   ➜ Local:   http://localhost:8000
-   ➜ Rede:    http://192.168.1.105:8000
-   ```
-3. Abra o navegador no seu smartphone ou tablet e acerte a URL `http://192.168.1.105:8000`.
-4. Você terá acesso à interface mobile, importação de arquivos e mapas mentais. Para gravar pelo navegador, publique esse endereço por HTTPS; no PC, `localhost` também permite usar o microfone. [Requisito dos navegadores](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia#privacy_and_security).
-
-No estúdio web, **Ativar notificações** habilita controles de pausar, retomar e finalizar nos navegadores compatíveis. A captura continua ao minimizar o estúdio ou trocar de aplicativo quando o navegador permite. Bloqueio de tela, economia de bateria e suspensão de abas podem interromper o microfone; uma notificação web não evita essas restrições. O áudio é salvo em blocos no armazenamento deste navegador, quando disponível, para recuperação após interrupção ou recarregamento. Nenhum áudio é enviado ao servidor até você escolher salvar ou processar.
-
----
-
-## 📲 Aplicativo Android (Play Store)
-
-O HiAnoter agora também roda como **app Android unificado** — sem precisar de PC
-ou servidor: o próprio aparelho executa o backend Python, o Whisper local
-(whisper.cpp nativo) e usa o armazenamento interno do app. A interface React e o
-backend Python vêm das mesmas pastas usadas na web. Cada build Android sincroniza
-essas duas partes automaticamente.
-
-- 📖 **Como compilar e rodar:** [`docs/ANDROID.md`](docs/ANDROID.md)
-- 🚀 **Como publicar na Play Store:** [`docs/PLAYSTORE.md`](docs/PLAYSTORE.md)
-- 🔐 **Política de privacidade:** [página pública](https://marcosviniicius.github.io/HiAnoter/privacy-policy.html)
-
-```powershell
-# Windows: build do APK de debug (e instala no aparelho conectado)
-.\scripts\android-debug.ps1 -Install
-
-# Windows: AAB assinado de release para a Play Store
-.\scripts\android-release.ps1 -BumpVersionCode
+chmod +x run.sh scripts/desktop/*.sh
+./run.sh          # Producao local em http://localhost:8000
+./run.sh dev      # Desenvolvimento (Backend :8000 + Vite :5173)
+./run.sh gpu      # Compila whisper.cpp com Vulkan/GPU na 1a execucao
 ```
 
-> 💡 No app Android os modelos Whisper são baixados sob demanda (o padrão é
-> **small**, 466 MB). Você pode trocar por `base`/`tiny` (mais rápidos) ou
-> `large-v3-turbo` (mais precisos) em **Configurações → Transcrição**.
+> 📖 Para instalação manual, deploy em VPS/Linux com HTTPS (Caddy/Nginx + `systemd`), rede local e gateway patrocinado, consulte **[`docs/DESKTOP-DEPLOY.md`](docs/DESKTOP-DEPLOY.md)**.
 
 ---
 
-## 🌙 Modo Escuro, Modo Claro e Personalização
+### 📱 Mobile / App Android (APK e Play Store)
 
-O HiAnoter possui sistema de temas nativo com suporte a:
-- ☀️ **Modo Claro (Paper Warm)**: Tons aquecidos inspirados em papel e livros.
-- 🌙 **Modo Escuro (OLED Dark)**: Tons profundos de alto contraste e baixo cansaço visual.
-- 💻 **Modo Sistema**: Sincroniza automaticamente com o tema do seu sistema operacional.
-- ⚡ **Alternância em 1 Clique**: Botão direto no cabeçalho superior e seletor dedicado em **Configurações → Aparência**.
-- 💾 **Persistência Completa**: Sua escolha fica salva no banco de configurações (`settings.json`) e no `localStorage`.
+Pré-requisitos adicionais: **Node.js 22+**, **JDK 21–24** (Gradle 8.14 não suporta JDK 25), **Android SDK API 36**, **NDK 27.2.12479018 / CMake 3.22.1** e **Python 3.13**.
 
----
+```cmd
+:: Gerar APK de debug
+.\android.cmd debug
 
-## ✨ Principais Recursos do HiAnoter
+:: Gerar e instalar via ADB em dispositivo ou emulador conectado
+.\android.cmd install
 
-- 🎙️ **Transcrição Híbrida & Flexível**:
-  - **Local (100% Offline & Privada)**: Motor `faster-whisper` com detecção automática de GPU NVIDIA (CUDA `float16`), aceleração CPU (`int8`) ou whisper.cpp.
-  - **Nuvem (Ultrarrápida)**: Suporte a `whisper-large-v3-turbo` via OpenRouter.
-  - **Melhorar compreensão do áudio** é uma opção desmarcada por padrão no navegador. A análise por trechos pode elevar falas muito baixas que se destacam do fundo, reduzir um eco com atraso estável ou comprimir diferenças sustentadas entre falas. O arquivo original e os tempos da gravação são preservados. Se a análise falhar ou a comparação for inconclusiva, a transcrição usa o áudio de referência. O provedor escolhido recebe uma única versão do áudio.
-  - A análise usa o FFmpeg e o Silero VAD instalado com `faster-whisper`. Para incluir a estimativa perceptual do DNSMOS, defina `AUDIO_PREPROCESSING_DNSMOS_MODEL` no ambiente do servidor com o caminho do arquivo local `sig_bak_ovr.onnx`.
-- 🧠 **Resumos Analíticos em 5 Estilos Científicos**:
-  - **Executivo** (ANSI/NISO Z39.14)
-  - **Linguagem Simples** (Cochrane PLS)
-  - **Abstract Estruturado** (IMRaD)
-  - **Avaliação Crítica & Riscos** (GRADE)
-  - **Fichamento Acadêmico & Itens de Ação**
-- 🌿 **Mapa Mental Radial Interativo (Mind Map)**:
-  - Visualização gráfica com nós em árvore concêntrica, níveis de profundidade com cores distintas, arraste suave (*pan & drag*), zoom e exportação em formato Mermaid.
-- 📑 **Sessões de Estudo por Documentos & PDFs**:
-  - Permite criar sessões sem áudio para resumir apostilas, slides de aula, imagens e notas de texto de forma multimodal.
-- 💬 **Chat com IA Contextual (persistido)**:
-  - Converse diretamente com um tutor de IA que conhece a transcrição integral, o resumo e todos os documentos anexados. O histórico é salvo por gravação, sobrevive a reabrir o app e pode ser exportado.
-- 🔎 **Biblioteca Pesquisável & Segurança Opcional**:
-  - Busca full-text (título, transcrição e resumo) com paginação. No **onboarding (passo Segurança)** você escolhe **sem proteção** ou **senha de acesso** (mín. 8 caracteres, guardada como hash no banco). Dá para alterar senha, token de API e webhooks em **Configurações → Segurança & Integrações**.
-- 🧭 **Experiência Guiada**:
-  - **Tour guiado** na primeira execução (destaque nos botões de gravar/importar, biblioteca e Configurações; reabrível em “Como funciona → Ver tour”). **Primeiros passos** na tela inicial (checklist que se completa sozinho), **ajuda “?”** em cada campo técnico, botão **“Testar configuração”** (valida ffmpeg, transcrição e IA) e **erros com ação** ("Abrir Configurações"). No onboarding, **presets por caso de uso** (Aulas, Reuniões, Entrevistas) e estilos de resumo com a frase **“Use quando…”**. Há ainda um **glossário de estados** (na fila, transcrevendo, resumindo…).
-- 🔗 **Integrações via Webhook**:
-  - Envia um POST JSON assinado (HMAC) ao concluir/falhar um job — pronto para n8n, Zapier ou bots (`WEBHOOK_URL` / `WEBHOOK_SECRET`).
-- 💾 **Armazenamento Eficiente**:
-  - O áudio normalizado é guardado em **FLAC (lossless, ~50% menor que WAV)** ou **Opus** (~10× menor), com opção de descartar o original. O menu **Configurações → Avançado → Armazenamento** mostra o uso por pasta e tem um botão **Compactar** (converte o acervo, limpa órfãos e temporários).
-  - **Modelos de IA com expiração**: os modelos Whisper que ficarem sem uso por N dias (padrão 30) são apagados do disco e **baixados de novo automaticamente** quando necessários — o modelo do motor ativo é sempre preservado.
-- 🎵 **Player de Áudio Interativo**:
-  - Waveform, atalho `Espaço`, controle de velocidade (`0.8x` a `2x`) e saltos táteis de `±10s`.
-- 📤 **Exportação em Múltiplos Formatos**:
-  - Sincronização direta com **Notion**, download de legendas sincronizadas (`.srt` e `.vtt`), **Markdown** consolidado (resumo + tarefas + transcrição), **Obsidian** (com front-matter/tags), **flashcards para Anki** (`.txt`), export da conversa do assistente e impressão formatada para **PDF**.
+:: Gerar AAB assinado de release (Play Store)
+.\android.cmd release
+
+:: Incrementar versionCode automaticamente e gerar AAB assinado
+.\android.cmd release-next
+```
+
+> 📖 Para arquitetura embarcada, Android Studio, emulador, recompilação de wheels e troubleshooting, consulte **[`docs/ANDROID.md`](docs/ANDROID.md)**.
+> 🚀 Para publicação na Google Play, AdMob/modo patrocinado e política de privacidade, consulte **[`docs/PLAYSTORE.md`](docs/PLAYSTORE.md)**.
 
 ---
 
-## ⚙️ Configuração de Chaves (OpenRouter & Notion)
+## ✨ Principais Recursos
 
-> ✅ Use **Configurações → “Testar configuração”** para validar ffmpeg, transcrição e a IA (resumo/chat) antes de processar. Cada campo tem um ícone **“?”** com explicação em linguagem simples.
-
-Você pode configurar suas chaves de duas maneiras simples:
-
-1. **Pela Interface Web (Recomendado)**:
-   - Clique no ícone de engrenagem (**⚙ Configurações**) no topo ou na barra lateral.
-   - Preencha sua chave do **OpenRouter** (`sk-or-v1-...`), escolha o modelo de IA desejado e insira o token do **Notion** se desejar exportação automática.
-   - As configurações são salvas instantaneamente sem precisar reiniciar o servidor.
-
-2. **Pelo arquivo `.env`**:
-   Edite o arquivo `backend/.env`:
-   ```env
-   OPENROUTER_API_KEY=sk-or-v1-...
-   OPENROUTER_MODEL=anthropic/claude-3.5-sonnet
-   NOTION_API_KEY=secret_...
-   NOTION_DATABASE_ID=<id_do_banco_notion>
-   ```
-
----
-
-## 🔐 Acesso, senha e recuperação
-
-- A senha de acesso é definida no **onboarding (passo Segurança)** ou em **Configurações → Segurança & Integrações**. Ela é guardada como **hash** no banco (`auth_credentials`) — nunca em texto puro.
-- **Esqueceu a senha?** Rode o script de recuperação (não toca em gravações/resumos):
-  ```bash
-  # Windows
-  .venv\Scripts\python.exe backend/reset_auth.py
-  # Linux / macOS
-  .venv/bin/python3 backend/reset_auth.py
-  ```
-  Ele remove a senha (e o token de API, se houver). O painel volta a abrir; se o servidor estiver rodando, o efeito é imediato (o hash é relido em até 30s).
+- **Transcrição Híbrida (Local e Nuvem)**:
+  - **Local (100% offline)**: `faster-whisper` (NVIDIA CUDA / CPU `int8`), `pywhispercpp` (Vulkan / Metal) no desktop e `whisper.cpp` v1.9.5 nativo (JNI) no Android.
+  - **Nuvem**: OpenRouter, OpenAI, Groq ou qualquer API compatível com OpenAI, com escolha independente de provedor, modelo e idioma por operação e retentativas resilientes.
+  - **Melhoria de compreensão do áudio (opcional)**: eleva falas baixas e reduz eco preservando o áudio original e os timestamps (FFmpeg + Silero VAD/DNSMOS no desktop; ganho adaptativo offline no Android).
+- **Resumos Científicos, Mapas Mentais e Chat Contextual**:
+  - 5 estilos de resumo: **Executivo (ANSI/NISO)**, **Linguagem Simples (Cochrane)**, **Abstract Estruturado (IMRaD)**, **Avaliação Crítica (GRADE)** e **Fichamento Acadêmico**.
+  - **Mapas mentais interativos** (radial e árvore horizontal) com zoom/gestos mobile, tela cheia e exportação Mermaid/PNG.
+  - **Chat contextual persistido** com recuperação lexical BM25 sobre transcrição, resumo e documentos anexados.
+  - **Estudos multimodais por documentos**: PDFs, Office, imagens e notas de texto sem precisar de áudio.
+- **Gravação Confiável & Experiência Multiplataforma**:
+  - Estúdio web com recuperação local de blocos e notificações; no Android, Foreground Service dedicado para gravação e transcrição em segundo plano com tela bloqueada e download direto do áudio.
+  - Idioma da interface em **Português (Brasil)** e **Inglês**, temas **Claro (Paper Warm)**, **Escuro (OLED)** e **Sistema**, e seleção independente de motores de transcrição e geração, com opções locais, chaves próprias e a API do HiAnoter.
+- **Privacidade, Armazenamento e Exportações**:
+  - Senha de acesso (hash PBKDF2) e/ou token estático de API, segredos cifrados em repouso (`settings.json`) e backup/restauração completos.
+  - Compressão de áudio em **FLAC** ou **Opus**, expiração automática de modelos Whisper sem uso e limpeza de órfãos.
+  - Exportação para **Notion**, **Markdown**, **Obsidian**, **Anki**, legendas **SRT/VTT**, histórico do chat, PDF e **Webhooks** assinados (HMAC).
 
 ---
 
-## 🔌 Principais Rotas da API
+## 📁 Estrutura do Repositório
 
-| Método | Rota | Descrição |
+```text
+.
+├── VERSION                       # Fonte única de versão (Web/Desktop + Android)
+├── run.bat                       # Atalho Windows (Desktop/Web)
+├── run.sh                        # Atalho Linux/macOS (Desktop/Web)
+├── android.cmd                   # Atalho Windows (Build/Install/Release Android)
+├── README.md                     # Visão geral e início rápido
+├── AGENTS.md                     # Guia operacional completo para agentes de IA
+├── llms.txt                      # Índice compacto para descoberta por LLMs/IAs
+├── CHANGELOG.md                  # Histórico consolidado de versões e correções
+├── backend/
+│   ├── app/                      # API FastAPI, banco SQLite, fila, pipeline e serviços
+│   │   ├── routes/               # auth, backup, health, recordings, settings, storage
+│   │   └── services/             # transcrição, pré-processamento, LLM, PDF/Office, Android
+│   ├── tests/                    # Testes automatizados e smoke test do backend
+│   ├── sponsored_gateway.py      # Serviço intermediário opcional do modo patrocinado
+│   ├── reset_auth.py             # Recuperação de senha/token de acesso
+│   ├── requirements.txt          # Agrega requirements-core.txt + requirements-desktop.txt
+│   ├── requirements-core.txt     # Deps Python compartilhadas (lido também pelo Gradle Android)
+│   ├── requirements-desktop.txt  # Deps exclusivas do Desktop/Servidor (faster-whisper, etc.)
+│   └── .env.example              # Modelo de variáveis de ambiente
+├── frontend/
+│   ├── src/                      # Interface React 18 + Vite + TypeScript + Tailwind
+│   ├── public/privacy.html       # Política de privacidade embarcada no app
+│   ├── tests/                    # Testes unitários Node e E2E de navegador (Playwright)
+│   └── android/                  # Projeto Capacitor 8 + Chaquopy 17 + whisper.cpp JNI
+├── scripts/
+│   ├── verify-all.py             # Verificador único (paridade Web/Android + testes + build)
+│   ├── desktop/                  # run.ps1/.sh, setup.bat/.ps1/.sh, build-whisper-cpp.*
+│   └── android/                  # android-debug/release/keystore/env, wheels e ícones
+├── docs/
+│   ├── ARCHITECTURE.md           # Arquitetura interna, banco de dados e fluxos
+│   ├── DESKTOP-DEPLOY.md         # Setup local, GPU, HTTPS, VPS/systemd e gateway
+│   ├── ANDROID.md                # Build Android, emulador, arquitetura nativa e wheels
+│   ├── PLAYSTORE.md              # Publicação Google Play, AdMob/monetização e privacidade
+│   ├── API.md                    # Referência completa de rotas HTTP/SSE e variáveis de env
+│   └── privacy-policy.html       # Cópia pública servida no GitHub Pages
+└── .github/workflows/
+    ├── ci.yml                    # CI unificado (paridade + backend + frontend + E2E + APK em tags)
+    └── privacy-pages.yml         # Valida e publica docs/privacy-policy.html no GitHub Pages
+```
+
+---
+
+## 📚 Documentação Completa
+
+| Documento | Público-alvo | Conteúdo |
 |---|---|---|
-| `POST` | `/api/recordings/upload` | Upload multipart de arquivo de áudio |
-| `POST` | `/api/recordings/materials` | Cria sessão de estudo baseada em documentos/PDFs |
-| `GET` | `/api/recordings` | Lista gravações com paginação e busca textual |
-| `GET` | `/api/recordings/{id}` | Detalhe completo (áudio, transcrição, resumo, versões) |
-| `GET` | `/api/recordings/{id}/stream` | Server-Sent Events (SSE) de progresso em tempo real |
-| `GET` | `/api/recordings/{id}/audio` | Streaming do áudio original com suporte a range requests |
-| `POST` | `/api/recordings/{id}/summarize` | Gera ou regenera resumo com estilo específico |
-| `POST` | `/api/recordings/{id}/mindmap` | Gera ou regenera o mapa mental interativo |
-| `POST` | `/api/recordings/{id}/chat` | Chat contextual com a IA sobre a aula/reunião |
-| `POST` | `/api/recordings/{id}/export-notion`| Exporta página estruturada para o Notion |
-| `GET` | `/api/settings` | Obtém configurações ativas do sistema |
-| `PATCH`| `/api/settings` | Atualiza parâmetros, tema e chaves de API |
-| `GET` | `/api/health` | Status do hardware, aceleração GPU/CPU e motor Whisper |
+| [`docs/DESKTOP-DEPLOY.md`](docs/DESKTOP-DEPLOY.md) | Usuários, DevOps e IAs | Execução local, dev, GPU, HTTPS/rede local, deploy em VPS/Linux (`systemd` + Caddy/Nginx) e gateway patrocinado |
+| [`docs/ANDROID.md`](docs/ANDROID.md) | Desenvolvedores e IAs | Requisitos, build APK/AAB, Android Studio, emulador, arquitetura embarcada, wheels nativos e troubleshooting |
+| [`docs/PLAYSTORE.md`](docs/PLAYSTORE.md) | Mantenedores e IAs | Publicação na Google Play, AdMob/UMP, modo patrocinado, serviços em 1º plano e política de privacidade (GitHub Pages) |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Desenvolvedores e IAs | Arquitetura interna completa, 7 tabelas do SQLite, pipeline, pré-processamento, segurança e ponte Android |
+| [`docs/API.md`](docs/API.md) | Integradores e IAs | Referência completa de endpoints HTTP/SSE, autenticação, webhooks e variáveis de ambiente |
+| [`AGENTS.md`](AGENTS.md) | Agentes de IA | Regras de manutenção, contratos invariantes, comandos de verificação e guia de deploy |
+| [`llms.txt`](llms.txt) | Agentes de IA / RAG | Mapa enxuto de arquivos-chave e links |
+| [`CHANGELOG.md`](CHANGELOG.md) | Todos | Histórico de versões e correções consolidadas |
 
 ---
 
-## 🧪 Testes Automatizados
+## 🧪 Verificação Unificada e Testes Automatizados
 
-As regressões de fila, idioma, modelos e anexos usam um banco temporário:
+Um único comando valida paridade Web/Desktop ↔ Android (`VERSION`, `requirements-core.txt`, política de privacidade, isolamento da camada `platform` e links) e roda as suítes de teste:
 
 ```bash
-python backend/tests/test_responsiveness.py
-python backend/tests/test_cloud_and_summaries.py
-python backend/tests/test_cloud_transcription_reliability.py
-python backend/tests/test_diagnostics.py
+# Paridade + todos os testes do backend + frontend unit + build TypeScript/Vite
+python scripts/verify-all.py
+
+# Incluir E2E de navegador (Playwright com APIs simuladas) e/ou build APK Android
+python scripts/verify-all.py --with-browser
+python scripts/verify-all.py --with-browser --with-android
 ```
 
-Os testes frontend e os cenários de navegador são executados a partir de `frontend`:
+### Smoke Test Opcional
 
 ```bash
-cd frontend
-npm test
-npm run build
-npm run test:browser
-```
-
-Os cenários do navegador usam APIs locais simuladas, sem transcrições pagas. É necessário ter Playwright e um navegador disponíveis: `PLAYWRIGHT_MODULE` pode apontar para uma instalação existente e `CHROME_EXECUTABLE` para o executável do Chrome. No Codex para Windows, o runtime também procura a instalação fornecida pelo app e o Chrome do sistema. As capturas ficam em `.tmp/browser/`.
-
-Se um M4A do celular não aparecer no seletor, use **Procurar em todos os arquivos**, abaixo de **Importar Áudio / Vídeo**. A seleção normal inclui os tipos MIME de áudio, e você pode selecionar novamente o mesmo arquivo após fechar a importação. O cenário específico pode ser executado com `node frontend/tests/browser/m4a-import.cjs`, a partir da raiz.
-
-Na configuração de transcrição, é possível listar os modelos de áudio de OpenRouter (padrão), OpenAI, Groq ou uma API compatível com OpenAI. Cada provedor preserva sua chave e modelo. A opção Whisper local continua disponível. No mapa e na árvore, use dois dedos para mover/ampliar no celular; um dedo rola a página. Em tela cheia, um dedo arrasta o mapa. No PC, use arraste, roda do mouse, botões ou atalhos de teclado com o canvas em foco.
-
-Para rodar os testes de fumaça adicionais a partir da raiz (podem baixar o modelo Whisper tiny):
-
-```bash
-# Com o venv ativado:
+# Usa FFmpeg e pode baixar o modelo Whisper tiny em diretório temporário:
 python backend/tests/smoke_test.py
 ```
+
+> Os cenários E2E salvam capturas em `.tmp/browser/`. Caso Playwright/Chrome estejam em locais customizados, configure `PLAYWRIGHT_MODULE` e `CHROME_EXECUTABLE`.
 
 ---
 
 ## 📄 Licença
 
-Distribuído sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para mais detalhes.
+Distribuído sob a licença **MIT**. Consulte [LICENSE](LICENSE) para mais detalhes.

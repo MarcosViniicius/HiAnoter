@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { transcriptionEngineLabel } from "@/lib/transcription";
 
 import {
@@ -26,6 +27,7 @@ export function HistoryPanel({
   onGenerateSummaryForVersion?: (transcriptionId: string) => void;
   onOpenTranscribeModal?: () => void;
 }) {
+  useUiLanguage();
   const { data: history } = useRecordingHistory(recording.id);
   const selectVersion = useSelectVersion();
 
@@ -53,10 +55,10 @@ export function HistoryPanel({
         <div>
           <h3 className="text-base font-semibold text-ink flex items-center gap-2">
             <History className="h-5 w-5 text-accent" />
-            Histórico de Processamentos
+            {tr("Histórico de Processamentos")}
           </h3>
           <p className="text-xs text-ink-soft mt-0.5">
-            Consulte versões anteriores de transcrições e resumos gerados para este áudio.
+            {tr("Consulte versões anteriores de transcrições e resumos gerados para este áudio.")}
           </p>
         </div>
 
@@ -64,7 +66,7 @@ export function HistoryPanel({
           {onOpenTranscribeModal && (
             <Button variant="surface" size="sm" onClick={onOpenTranscribeModal} className="text-xs">
               <RotateCcw className="h-3.5 w-3.5 mr-1" />
-              Transcrever Novamente
+              {tr("Transcrever Novamente")}
             </Button>
           )}
         </div>
@@ -77,13 +79,13 @@ export function HistoryPanel({
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-semibold text-ink flex items-center gap-1.5">
               <ScrollText className="h-4 w-4 text-accent" />
-              Transcrições ({transcriptions.length})
+              {tr("Transcrições (")}{transcriptions.length})
             </h4>
           </div>
 
           {transcriptions.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4 text-center text-xs text-ink-faint">
-              Nenhuma versão de transcrição registrada.
+              {tr("Nenhuma versão de transcrição registrada.")}
             </div>
           ) : (
             <div className="space-y-3">
@@ -106,7 +108,7 @@ export function HistoryPanel({
                         {isActive && (
                           <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                             <CheckCircle2 className="h-3 w-3" />
-                            Ativa
+                            {tr("Ativa")}
                           </span>
                         )}
                         <span className="rounded-md bg-surface2 px-2 py-0.5 font-mono text-[10px] uppercase text-ink-soft">
@@ -146,7 +148,7 @@ export function HistoryPanel({
                           loading={selectVersion.isPending}
                           className="text-xs"
                         >
-                          Definir como Ativa
+                          {tr("Definir como Ativa")}
                         </Button>
                       )}
                       {onGenerateSummaryForVersion && (
@@ -157,7 +159,7 @@ export function HistoryPanel({
                           className="text-xs"
                         >
                           <Sparkles className="h-3 w-3 mr-1" />
-                          Gerar Resumo desta Versão
+                          {tr("Gerar Resumo desta Versão")}
                         </Button>
                       )}
                     </div>
@@ -173,13 +175,13 @@ export function HistoryPanel({
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-semibold text-ink flex items-center gap-1.5">
               <FileText className="h-4 w-4 text-accent" />
-              Resumos ({summaries.length})
+              {tr("Resumos (")}{summaries.length})
             </h4>
           </div>
 
           {summaries.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4 text-center text-xs text-ink-faint">
-              Nenhum resumo gerado ainda. Clique na aba Resumo para criar o primeiro.
+              {tr("Nenhum resumo gerado ainda. Clique na aba Resumo para criar o primeiro.")}
             </div>
           ) : (
             <div className="space-y-3">
@@ -205,7 +207,7 @@ export function HistoryPanel({
                         {isActive && (
                           <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                             <CheckCircle2 className="h-3 w-3" />
-                            Ativo
+                            {tr("Ativo")}
                           </span>
                         )}
                         <span className="rounded-md bg-surface2 px-2 py-0.5 text-[11px] font-medium text-ink-soft">
@@ -222,7 +224,7 @@ export function HistoryPanel({
                     <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-ink-soft">
                       {sourceTv && (
                         <span className="rounded bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
-                          Transcrição v{sourceTv.version_number}
+                          {tr("Transcrição v")}{sourceTv.version_number}
                         </span>
                       )}
                       {sv.llm_cost_usd != null && (
@@ -247,7 +249,7 @@ export function HistoryPanel({
                           loading={selectVersion.isPending}
                           className="text-xs"
                         >
-                          Definir como Ativo
+                          {tr("Definir como Ativo")}
                         </Button>
                       )}
                     </div>

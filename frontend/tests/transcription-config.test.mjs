@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const result = await build({ entryPoints: [fileURLToPath(new URL("../src/lib/transcription.ts", import.meta.url))], bundle: true, write: false, format: "esm" });
-const { configuredTranscription, transcriptionChoice, transcriptionEngineLabel } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+const { transcriptionChoice, transcriptionEngineLabel } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 
 test("OpenRouter is the default and existing explicit local settings are preserved", () => {
-  assert.equal(configuredTranscription().provider, "openrouter");
-  assert.equal(configuredTranscription({ settings: [{ key: "transcription_provider", value: "local" }, { key: "whisper_model", value: "small" }] }).model, "small");
+  assert.equal(transcriptionChoice({}).provider, "openrouter");
+  assert.equal(transcriptionChoice({ transcription_provider: "local", whisper_model: "small" }).model, "small");
 });
 
 test("provider changes use each provider's own model", () => {

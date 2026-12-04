@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
@@ -45,6 +46,7 @@ export function ContextDocumentsPanel({
   readOnly?: boolean;
   className?: string;
 }) {
+  useUiLanguage();
   const { data: fetchedDocs } = useRecordingDocuments(recordingId);
   const documents = fetchedDocs ?? initialDocuments;
 
@@ -154,7 +156,7 @@ export function ContextDocumentsPanel({
     const notePayload = {
       recordingId,
       docType: noteType,
-      filename: title.trim() || (noteType === "url" ? content.trim() : "Nota Rápida"),
+      filename: title.trim() || (noteType === "url" ? content.trim() : tr("Nota Rápida")),
       contentText: content.trim(),
     };
     setTitle("");
@@ -226,8 +228,8 @@ export function ContextDocumentsPanel({
       {isDragging && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 backdrop-blur-xs border-2 border-dashed border-accent p-6 text-center animate-fade-in">
           <UploadCloud className="h-10 w-10 text-accent animate-pulse-soft motion-reduce:animate-none mb-2" />
-          <h4 className="font-serif text-base font-bold text-ink">Solte múltiplos arquivos aqui</h4>
-          <p className="text-xs text-ink-soft">Suporte a dezenas de PDFs, imagens, notas e slides simultâneos.</p>
+          <h4 className="font-serif text-base font-bold text-ink">{tr("Solte múltiplos arquivos aqui")}</h4>
+          <p className="text-xs text-ink-soft">{tr("Suporte a dezenas de PDFs, imagens, notas e slides simultâneos.")}</p>
         </div>
       )}
 
@@ -237,14 +239,14 @@ export function ContextDocumentsPanel({
           <Sparkles className="h-4 w-4 text-accent" />
           <div>
             <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
-              <span>Documentos & Anexos de Apoio</span>
+              <span>{tr("Documentos & Anexos de Apoio")}</span>
               <span className="rounded-full bg-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-ink-soft">
                 {documents.length}
               </span>
             </h3>
             {totalTokens > 0 && (
               <p className="text-[11px] text-ink-faint">
-                ≈ {totalTokens.toLocaleString()} tokens indexados para a IA
+                ≈ {totalTokens.toLocaleString()}{" "}{tr("tokens indexados para a IA")}
               </p>
             )}
           </div>
@@ -257,14 +259,14 @@ export function ContextDocumentsPanel({
               size="sm"
               onClick={() => setCameraModalOpen(true)}
               className="text-[12px]"
-              title="Tirar foto da lousa ou slide com a câmera"
+              title={tr("Tirar foto da lousa ou slide com a câmera")}
             >
               <Camera className="h-3.5 w-3.5 mr-1 text-accent" />
-              Tirar Foto
+              {tr("Tirar Foto")}
             </Button>
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface2 px-2.5 py-1 text-[12px] font-medium text-ink-soft transition-colors hover:bg-surface2/80 touch-tap">
               <UploadCloud className="h-3.5 w-3.5" />
-              <span>Anexar Arquivos (PDFs/Fotos)</span>
+              <span>{tr("Anexar Arquivos (PDFs/Fotos)")}</span>
               <input
                 type="file"
                 multiple
@@ -280,7 +282,7 @@ export function ContextDocumentsPanel({
               className="text-[12px]"
             >
               <Plus className="h-3.5 w-3.5 mr-1" />
-              Nota / Link
+              {tr("Nota / Link")}
             </Button>
           </div>
         )}
@@ -304,7 +306,7 @@ export function ContextDocumentsPanel({
                 noteType === "text" ? "bg-accent text-white" : "bg-surface text-ink-soft",
               )}
             >
-              Texto / Anotação
+              {tr("Texto / Anotação")}
             </button>
             <button
               type="button"
@@ -314,14 +316,14 @@ export function ContextDocumentsPanel({
                 noteType === "url" ? "bg-accent text-white" : "bg-surface text-ink-soft",
               )}
             >
-              Link / URL / YouTube
+              {tr("Link / URL / YouTube")}
             </button>
           </div>
 
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={noteType === "url" ? "Título do link (opcional)" : "Título da nota"}
+            placeholder={noteType === "url" ? tr("Título do link (opcional)") : tr("Título da nota")}
             className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
           />
 
@@ -332,7 +334,7 @@ export function ContextDocumentsPanel({
             placeholder={
               noteType === "url"
                 ? "https://exemplo.com/artigo-ou-documento"
-                : "Digite ou cole o texto contextual relevante para o resumo…"
+                : tr("Digite ou cole o texto contextual relevante para o resumo…")
             }
             className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
             required
@@ -345,7 +347,7 @@ export function ContextDocumentsPanel({
               size="sm"
               onClick={() => setShowAddForm(false)}
             >
-              Cancelar
+              {tr("Cancelar")}
             </Button>
             <Button
               type="submit"
@@ -353,7 +355,7 @@ export function ContextDocumentsPanel({
               size="sm"
               loading={createNote.isPending}
             >
-              Adicionar
+              {tr("Adicionar")}
             </Button>
           </div>
         </form>
@@ -371,7 +373,7 @@ export function ContextDocumentsPanel({
                 filterType === "all" ? "bg-accent text-white" : "text-ink-soft hover:bg-subtle",
               )}
             >
-              Todos ({counts.all})
+              {tr("Todos (")}{counts.all})
             </button>
             {counts.pdf > 0 && (
               <button
@@ -394,7 +396,7 @@ export function ContextDocumentsPanel({
                   filterType === "image" ? "bg-accent text-white" : "text-ink-soft hover:bg-subtle",
                 )}
               >
-                Imagens ({counts.image})
+                {tr("Imagens (")}{counts.image})
               </button>
             )}
             {counts.text > 0 && (
@@ -406,7 +408,7 @@ export function ContextDocumentsPanel({
                   filterType === "text" ? "bg-accent text-white" : "text-ink-soft hover:bg-subtle",
                 )}
               >
-                Textos ({counts.text})
+                {tr("Textos (")}{counts.text})
               </button>
             )}
             {counts.url > 0 && (
@@ -428,7 +430,7 @@ export function ContextDocumentsPanel({
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar nos anexos…"
+              placeholder={tr("Buscar nos anexos…")}
               className="w-full sm:w-44 rounded-lg border border-line bg-surface2/60 pl-8 pr-2.5 py-1 text-[11px] text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
             />
           </div>
@@ -439,7 +441,7 @@ export function ContextDocumentsPanel({
       {isUploading && (
         <div className="flex items-center gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 p-3 text-xs text-accent font-medium animate-pulse">
           <UploadCloud className="h-4 w-4 animate-pulse-soft motion-reduce:animate-none" />
-          <span>Extraindo e indexando documentos de apoio para a IA…</span>
+          <span>{tr("Extraindo e indexando documentos de apoio para a IA…")}</span>
         </div>
       )}
 
@@ -447,9 +449,9 @@ export function ContextDocumentsPanel({
       {documents.length === 0 && !isUploading && (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line/80 bg-subtle/30 py-6 px-4 text-center">
           <Layers className="h-6 w-6 text-ink-faint mb-1.5 opacity-60" />
-          <p className="text-xs font-semibold text-ink-soft">Nenhum anexo adicionado ainda</p>
+          <p className="text-xs font-semibold text-ink-soft">{tr("Nenhum anexo adicionado ainda")}</p>
           <p className="text-[11px] text-ink-faint mt-0.5 max-w-sm">
-            Adicione dezenas de PDFs, imagens, fotos de lousa, notas ou links para enriquecer a síntese com a IA.
+            {tr("Adicione dezenas de PDFs, imagens, fotos de lousa, notas ou links para enriquecer a síntese com a IA.")}
           </p>
         </div>
       )}
@@ -462,7 +464,7 @@ export function ContextDocumentsPanel({
             return (
               <div
                 key={doc.id}
-                className="rounded-xl border border-line bg-surface2/70 p-2.5 transition-colors hover:bg-surface2"
+                className="min-w-0 rounded-lg border border-line bg-surface2 p-3 transition-colors hover:bg-surface2"
               >
                 <div className="flex items-center justify-between gap-2">
                   <button
@@ -489,14 +491,14 @@ export function ContextDocumentsPanel({
                     {doc.is_optimistic && (
                       <span className="shrink-0 flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 animate-pulse">
                         <Sparkles className="h-3 w-3 animate-spin" />
-                        Processando...
+                        {tr("Processando...")}
                       </span>
                     )}
 
                     {/* Multimodal Badges */}
                     {doc.pages_count && doc.pages_count > 1 ? (
                       <span className="shrink-0 rounded bg-surface border border-line px-1.5 py-0.5 text-[10px] font-medium text-ink-soft">
-                        {doc.pages_count} págs
+                        {doc.pages_count}{" "}{tr("págs")}
                       </span>
                     ) : null}
 
@@ -527,7 +529,7 @@ export function ContextDocumentsPanel({
                       onClick={() => deleteDoc.mutate({ recordingId, docId: doc.id })}
                       disabled={deleteDoc.isPending}
                       className="text-ink-faint hover:text-danger-fg transition-colors p-1"
-                      title="Remover documento"
+                      title={tr("Remover documento")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -539,11 +541,11 @@ export function ContextDocumentsPanel({
                     {/* Header info & diagnostics */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-faint">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-ink-soft">Estrutura Extraída:</span>
-                        {doc.pages_count ? <span>{doc.pages_count} página(s)</span> : null}
-                        {doc.diagnostics?.formulas_count ? <span>· {doc.diagnostics.formulas_count} fórmulas em LaTeX</span> : null}
-                        {doc.diagnostics?.tables_count ? <span>· {doc.diagnostics.tables_count} tabela(s)</span> : null}
-                        {doc.diagnostics?.images_count ? <span>· {doc.diagnostics.images_count} imagem(ns)</span> : null}
+                        <span className="font-semibold text-ink-soft">{tr("Estrutura Extraída:")}</span>
+                        {doc.pages_count ? <span>{doc.pages_count}{" "}{tr("página(s)")}</span> : null}
+                        {doc.diagnostics?.formulas_count ? <span>· {doc.diagnostics.formulas_count}{" "}{tr("fórmulas em LaTeX")}</span> : null}
+                        {doc.diagnostics?.tables_count ? <span>· {doc.diagnostics.tables_count}{" "}{tr("tabela(s)")}</span> : null}
+                        {doc.diagnostics?.images_count ? <span>· {doc.diagnostics.images_count}{" "}{tr("imagem(ns)")}</span> : null}
                       </div>
 
                       {doc.doc_type === "pdf" && (
@@ -554,7 +556,7 @@ export function ContextDocumentsPanel({
                           className="flex items-center gap-1 text-accent hover:underline"
                         >
                           <Eye className="h-3 w-3" />
-                          <span>Ver Página 1 (HD)</span>
+                          <span>{tr("Ver Página 1 (HD)")}</span>
                         </a>
                       )}
                     </div>

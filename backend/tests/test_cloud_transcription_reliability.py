@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import httpx
 from app.config import Settings
-from app.services import transcription
+from app.services import ffmpeg, transcription
 
 HTTP_CLIENT = httpx.AsyncClient
 
@@ -32,7 +32,7 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.source.write_bytes(b"original audio")
         self.settings = Settings(_env_file=None, data_dir=str(DATA), openrouter_api_key="test-openrouter-credential", groq_api_key="test-groq-credential")
 
-    async def transcribe(self, handler, *, duration=12, provider="openrouter", progress=None, retry_base=0):
+    async def transcribe(self, handler, *, duration=12, provider="openrouter", progress=None, retry_base=0, jobs=1):
         async def compress(_source, target, **kwargs):
             target.write_bytes(b"complete compressed audio")
             return target
@@ -41,7 +41,14 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
             return HTTP_CLIENT(transport=httpx.MockTransport(handler), verify=False, trust_env=False, **kwargs)
 
         with patch.object(transcription, "get_settings", return_value=self.settings), patch.object(transcription, "CLOUD_RETRY_BASE_SECONDS", retry_base), patch.object(httpx, "AsyncClient", client), patch("app.services.ffmpeg.compress_for_api", side_effect=compress), patch("app.services.ffmpeg.get_audio_duration", new=AsyncMock(return_value=duration)):
-            return await transcription.transcribe_cloud(str(self.source), provider=provider, language="pt-BR", on_progress=progress)
+            async def run():
+                return await transcription.transcribe_cloud(
+                    str(self.source), provider=provider, language="pt-BR", on_progress=progress,
+                )
+
+            if jobs == 1:
+                return await run()
+            return await asyncio.gather(*(run() for _ in range(jobs)))
 
     async def test_incomplete_body_retries_the_complete_audio_without_partial_text(self):
         bodies = []
@@ -56,6 +63,25 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[0], "Transcrição completa")
         self.assertEqual(len(bodies), 2)
         self.assertTrue(all(body.count(b"complete compressed audio") == 1 for body in bodies))
+        self.assertEqual(self.source.read_bytes(), b"original audio")
+
+    async def test_sponsored_transcription_keeps_language_progress_and_segments(self):
+        self.settings.sponsored_api_url = "https://sponsored.example/v1"
+        progress = []
+
+        async def handler(request):
+            self.assertEqual(str(request.url), "https://sponsored.example/v1/audio/transcriptions")
+            self.assertNotIn("authorization", request.headers)
+            body = await request.aread()
+            self.assertIn(b'name="language"\r\n\r\npt\r\n', body)
+            return httpx.Response(200, json={
+                "text": "Gravação de teste", "duration": 12,
+                "segments": [{"start": 1.5, "end": 5, "text": "Gravação de teste"}],
+            })
+
+        _, segments, _ = await self.transcribe(handler, provider="hianoter", progress=progress.append)
+        self.assertEqual((segments[0]["start"], segments[0]["end"]), (1.5, 5))
+        self.assertEqual(progress[-1], 100)
         self.assertEqual(self.source.read_bytes(), b"original audio")
 
     async def test_persistent_disconnect_has_a_readable_error_and_preserves_the_source(self):
@@ -164,6 +190,43 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(progress, sorted(progress))
         self.assertEqual(list(self.source.parent.glob("*_chunk_*.mp3")), [])
 
+    async def test_openrouter_splits_a_persistently_interrupted_request_without_losing_offsets(self):
+        sent = []
+
+        async def extract(source, target, start_sec, duration_sec, **kwargs):
+            self.assertEqual(source, self.source)
+            self.assertLessEqual(duration_sec, 30)
+            target = target.with_suffix(".wav")
+            target.write_bytes(f"window:{int(start_sec)}".encode())
+            return target
+
+        async def handler(request):
+            body = await request.aread()
+            if b"complete compressed audio" in body:
+                sent.append("full")
+                return httpx.Response(200, stream=InterruptedBody())
+            self.assertIn(b"Content-Type: audio/wav", body)
+            start = 30 if b"window:30" in body else 0
+            sent.append(start)
+            return httpx.Response(200, json={"text": f"Trecho {start}"})
+
+        with patch("app.services.ffmpeg.extract_audio_chunk", side_effect=extract):
+            text, segments, duration = await self.transcribe(handler, duration=60)
+        self.assertEqual(sent, ["full", "full", "full", 0, 30])
+        self.assertEqual(text, "Trecho 0 Trecho 30")
+        self.assertEqual(duration, 60)
+        self.assertEqual([(segment["start"], segment["end"]) for segment in segments], [(0, 30), (30, 60)])
+        self.assertEqual(list(self.source.parent.iterdir()), [self.source])
+
+    async def test_connection_failure_does_not_split_the_audio(self):
+        async def handler(request):
+            raise httpx.ConnectTimeout("offline")
+
+        with patch("app.services.ffmpeg.extract_audio_chunk", new=AsyncMock()) as extract:
+            with self.assertRaisesRegex(RuntimeError, "3 tentativas"):
+                await self.transcribe(handler, duration=60)
+            extract.assert_not_awaited()
+
     async def test_unknown_duration_sends_all_audio_and_uses_reported_usage_duration(self):
         async def handler(request):
             self.assertIn(b"complete compressed audio", await request.aread())
@@ -173,6 +236,38 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
             text, segments, duration = await self.transcribe(handler, duration=0)
         self.assertEqual((text, duration, segments[0]["end"]), ("Áudio inteiro", 27, 27))
         self.assertEqual(list(self.source.parent.glob("*_api_compressed.*")), [])
+
+    async def test_malformed_timestamps_do_not_discard_transcript(self):
+        async def handler(request):
+            return httpx.Response(200, json={
+                "text": "Transcrição válida",
+                "duration": 99,
+                "segments": [None, {"text": "erro", "start": "nan", "end": 2},
+                             {"text": "erro", "start": 6, "end": 2},
+                             {"text": "Transcrição", "start": 1, "end": 2}],
+            })
+
+        text, segments, duration = await self.transcribe(handler)
+        self.assertEqual((text, duration), ("Transcrição válida", 12))
+        self.assertEqual(segments, [{"start": 0.0, "end": 12, "text": text}])
+
+    async def test_concurrent_transcriptions_do_not_share_temporary_files(self):
+        arrived = 0
+        both = asyncio.Event()
+
+        async def handler(request):
+            nonlocal arrived
+            arrived += 1
+            if arrived == 2:
+                files = list(self.source.parent.glob("cloud-transcription-*/complete.mp3"))
+                self.assertEqual(len(files), 2)
+                both.set()
+            await asyncio.wait_for(both.wait(), 2)
+            return httpx.Response(200, json={"text": "OK"})
+
+        results = await self.transcribe(handler, jobs=2)
+        self.assertEqual([result[0] for result in results], ["OK", "OK"])
+        self.assertEqual(list(self.source.parent.iterdir()), [self.source])
 
     async def test_cancellation_during_backoff_is_not_retried_and_releases_temporary_audio(self):
         started = asyncio.Event()
@@ -191,7 +286,21 @@ class CloudReliabilityTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(attempts, 1)
         self.assertTrue(self.source.exists())
-        self.assertEqual(list(self.source.parent.glob("*_api_compressed.*")), [])
+        self.assertEqual(list(self.source.parent.iterdir()), [self.source])
+
+    async def test_timed_out_subprocess_is_reaped(self):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import time; time.sleep(30)",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(ffmpeg._communicate(process, 0.05), 3)
+            self.assertIsNotNone(process.returncode)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.communicate()
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -33,11 +34,13 @@ from ..models import (
 )
 from ..queue import queue
 from ..schemas import (
+    AudioLlmProvider,
     ChatMessageOut,
     ChatRequest,
     ChatResponse,
     CreateMaterialsSessionRequest,
     DocumentCreate,
+    GenerationRequest,
     HistoryResponse,
     MaterialItemInput,
     ProcessRequest,
@@ -98,7 +101,8 @@ async def upload_recording(
     db: DbSession,
     deferred: bool = Query(False, description="Se true, salva como rascunho sem enfileirar imediatamente"),
     summary_style: str = Query("ABSTRACT", description="Estilo de resumo preferido"),
-    transcription_provider: str | None = Query(None, description="local, openrouter, openai, groq ou custom"),
+    transcription_provider: str | None = Query(None, description="hianoter, local, openrouter, openai, groq ou custom"),
+    llm_provider: AudioLlmProvider | None = Query(None, description="Motor de geração da sessão; none desativa o resumo automático"),
     whisper_model: str | None = Query(None, description="Modelo whisper (opcional)"),
     language: str | None = Query(None, description="Idioma do áudio; vazio detecta automaticamente"),
     title: str | None = Query(None, description="Título personalizado para a gravação"),
@@ -113,12 +117,15 @@ async def upload_recording(
 
     rid = new_id()
     s = get_settings()
-    try:
-        transcription_cfg = s.get_effective_transcription_config(transcription_provider, whisper_model)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    transcription_provider = transcription_cfg["provider"]
-    whisper_model = transcription_cfg["model"] or None
+    transcription_provider = s.effective_transcription_provider(transcription_provider)
+    if deferred and transcription_provider == "hianoter":
+        whisper_model = None
+    else:
+        try:
+            transcription_cfg = s.get_new_transcription_config(transcription_provider, whisper_model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        whisper_model = transcription_cfg["model"] or None
     target = s.uploads_path / f"{rid}{ext}"
     max_bytes = s.max_upload_bytes
 
@@ -160,6 +167,7 @@ async def upload_recording(
         summary_style=valid_style,
         execution_mode=execution_mode,
         transcription_provider=transcription_provider,
+        llm_provider=llm_provider,
         whisper_model=whisper_model,
         language=language,
     )
@@ -198,6 +206,7 @@ async def upload_recording(
         summary_style=recording.summary_style,
         execution_mode=recording.execution_mode,
         transcription_provider=transcription_provider,
+        llm_provider=llm_provider,
         audio_preprocessing=audio_preprocessing,
     )
 
@@ -224,6 +233,7 @@ async def create_materials_session(
         status=RecordingStatus.DRAFT.value if not payload.auto_generate else RecordingStatus.SUMMARIZING.value,
         summary_style=style_upper,
         execution_mode="MATERIALS",
+        llm_provider=payload.llm_provider,
         progress_pct=100,
     )
     db.add(rec)
@@ -280,6 +290,7 @@ async def create_materials_session(
             rid, style=style_upper, transcription_version_id=None,
             docs_snapshot=docs_to_summarize, raw_text_snapshot="", segments_snapshot=[],
             additional_instructions=None, is_materials_only=True,
+            llm_provider=payload.llm_provider,
         )
     elif payload.auto_generate:
         rec.status = RecordingStatus.COMPLETED.value
@@ -305,7 +316,7 @@ async def process_recording_endpoint(
     if rec is None:
         raise _raise_not_found()
 
-    if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
+    if queue.is_pending(recording_id) or rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
     if payload:
@@ -313,15 +324,6 @@ async def process_recording_endpoint(
             style_upper = payload.summary_style.upper()
             if style_upper in SummaryStyle.__members__:
                 rec.summary_style = style_upper
-        if payload.transcription_provider:
-            try:
-                cfg = get_settings().get_effective_transcription_config(payload.transcription_provider, payload.whisper_model)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            rec.transcription_provider = payload.transcription_provider
-            rec.whisper_model = cfg["model"] or None
-        if payload.whisper_model:
-            rec.whisper_model = payload.whisper_model
         if payload.language is not None:
             rec.language = payload.language
 
@@ -337,6 +339,14 @@ async def process_recording_endpoint(
         ]
         if not docs_list:
             raise HTTPException(status_code=400, detail="Anexe pelo menos um material antes de gerar o resumo.")
+        llm_provider = (payload.llm_provider if payload else None) or rec.llm_provider
+        if llm_provider == "none":
+            raise HTTPException(status_code=400, detail="Escolha um motor para gerar o resumo.")
+        try:
+            get_settings().get_effective_llm_config(llm_provider)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rec.llm_provider = llm_provider
         rec.status = RecordingStatus.SUMMARIZING.value
         rec.progress_pct = 100
         rec.error_message = None
@@ -352,12 +362,26 @@ async def process_recording_endpoint(
             recording_id, style=rec.summary_style or "ABSTRACT", transcription_version_id=None,
             docs_snapshot=docs_list, raw_text_snapshot="", segments_snapshot=[],
             additional_instructions=None, is_materials_only=True,
+            llm_provider=llm_provider,
         )
 
         await db.refresh(rec)
         return RecordingDetail.model_validate(rec)
 
     # Caso padrão de áudio: enfileira para transcrição
+    provider_override = payload.transcription_provider if payload else None
+    model_override = payload.whisper_model if payload else None
+    try:
+        cfg = get_settings().get_new_transcription_config(
+            provider_override or rec.transcription_provider,
+            model_override or (None if provider_override else rec.whisper_model),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload and payload.llm_provider is not None:
+        rec.llm_provider = payload.llm_provider
+    rec.transcription_provider = cfg["provider"]
+    rec.whisper_model = cfg["model"] or None
     if payload and payload.audio_preprocessing is not None:
         rec.audio_preprocessing = payload.audio_preprocessing
         rec.original_audio_protected = rec.original_audio_protected or rec.audio_preprocessing
@@ -720,6 +744,12 @@ async def generate_summary(
     if rec.status in (RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
+    llm_provider = payload.llm_provider or (None if rec.llm_provider == "none" else rec.llm_provider)
+    try:
+        get_settings().get_effective_llm_config(llm_provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     style_upper = payload.style.upper() if payload.style.upper() in SummaryStyle.__members__ else "ABSTRACT"
     tv_id = chosen_tv.id if chosen_tv else rec.active_transcription_id
     rec.summary_style = style_upper
@@ -743,6 +773,7 @@ async def generate_summary(
         segments_snapshot=segments,
         additional_instructions=payload.additional_instructions,
         is_materials_only=is_materials_only,
+        llm_provider=llm_provider,
     )
 
     await db.refresh(rec)
@@ -765,6 +796,7 @@ async def cancel_summary_endpoint(recording_id: str, db: DbSession) -> dict:
 async def generate_mindmap_endpoint(
     recording_id: str,
     db: DbSession,
+    payload: GenerationRequest | None = None,
 ) -> RecordingDetail:
     rec = await db.get(Recording, recording_id)
     if rec is None:
@@ -778,6 +810,12 @@ async def generate_mindmap_endpoint(
             status_code=400,
             detail="A gravação precisa ter uma transcrição ou resumo antes de gerar o mapa mental.",
         )
+
+    llm_provider = (payload.llm_provider if payload else None) or (None if rec.llm_provider == "none" else rec.llm_provider)
+    try:
+        get_settings().get_effective_llm_config(llm_provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     docs_snapshot = [
         {
@@ -796,6 +834,7 @@ async def generate_mindmap_endpoint(
         source_text=source_snapshot,
         docs_context=docs_snapshot,
         title=title_snapshot,
+        llm_provider=llm_provider,
     )
     await publish_event(recording_id, "progress", {
         "title": rec.title,
@@ -819,6 +858,12 @@ async def chat_with_recording_endpoint(
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
+
+    llm_provider = payload.llm_provider or (None if rec.llm_provider == "none" else rec.llm_provider)
+    try:
+        get_settings().get_effective_llm_config(llm_provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     docs_context = [
         {
@@ -891,6 +936,7 @@ async def chat_with_recording_endpoint(
             context_docs=docs_context,
             action_items=rec.action_items,
             retrieved_context=retrieved_context,
+            llm_provider=llm_provider,
         )
         reply = (res.get("reply") or "").strip()
         if reply:
@@ -967,17 +1013,20 @@ async def transcribe_again(
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
-    if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
+    if queue.is_pending(recording_id) or rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
-    provider = payload.provider if payload else None
-    model = payload.whisper_model if payload else None
-    if provider:
-        try:
-            cfg = get_settings().get_effective_transcription_config(provider, model)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        model = cfg["model"] or None
+    provider_override = payload.provider if payload else None
+    model_override = payload.whisper_model if payload else None
+    try:
+        cfg = get_settings().get_new_transcription_config(
+            provider_override or rec.transcription_provider,
+            model_override or (None if provider_override else rec.whisper_model),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    provider = cfg["provider"]
+    model = cfg["model"] or None
     rec.status = RecordingStatus.QUEUED.value
     rec.progress_pct = 0
     rec.error_message = None
@@ -985,8 +1034,10 @@ async def transcribe_again(
     rec.audio_preprocessing = payload.audio_preprocessing if payload else False
     rec.original_audio_protected = rec.original_audio_protected or rec.audio_preprocessing
     rec.audio_preprocessing_stage = None
-    rec.transcription_provider = provider or rec.transcription_provider
-    rec.whisper_model = model if provider else model or rec.whisper_model
+    if payload and payload.llm_provider is not None:
+        rec.llm_provider = payload.llm_provider
+    rec.transcription_provider = provider
+    rec.whisper_model = model
     if lang is not None:
         rec.language = lang
     await db.commit()
@@ -1099,7 +1150,7 @@ async def list_recordings(
         Recording.id, Recording.title, Recording.original_filename,
         Recording.duration_seconds, Recording.status, Recording.progress_pct,
         Recording.retry_count, Recording.created_at, Recording.summary_style,
-        Recording.execution_mode, Recording.icon, Recording.transcription_provider,
+        Recording.execution_mode, Recording.icon, Recording.transcription_provider, Recording.llm_provider,
         Recording.whisper_model, Recording.language,
         func.substr(Recording.summary_markdown, 1, 500).label("_summary"),
         document_count.label("documents_count"),
@@ -1263,7 +1314,29 @@ async def export_anki(recording_id: str, db: DbSession):
     )
 
 
-# ---------------------------------------------------------------- audio playback
+# ---------------------------------------------------------------- audio playback and download
+
+@router.api_route("/{recording_id}/audio/download", methods=["GET", "HEAD"])
+async def download_audio(recording_id: str, db: DbSession):
+    rec = await db.get(Recording, recording_id)
+    if rec is None:
+        raise _raise_not_found()
+    original = Path(rec.original_file_path) if rec.original_file_path else None
+    original_available = original is not None and original.is_file()
+    path = original if original_available else Path(rec.file_path) if rec.file_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado em disco.")
+    name = (rec.original_filename or "hianoter").replace("\\", "/").rsplit("/", 1)[-1]
+    base = Path(name).stem or "hianoter"
+    filename = f"{base}{path.suffix}"
+    media_type = {
+        ".m4a": "audio/mp4",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac",
+        ".wma": "audio/x-ms-wma",
+    }.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(path, filename=filename, media_type=media_type,
+                        headers={"X-HiAnoter-Filename": quote(filename, safe="")})
 
 @router.get("/{recording_id}/audio")
 async def get_audio(request: Request, recording_id: str, db: DbSession):
@@ -1321,6 +1394,16 @@ async def get_audio(request: Request, recording_id: str, db: DbSession):
         "Content-Type": media_type,
     }
     return FileResponse(path, headers=headers, filename=rec.original_filename or None)
+
+
+@router.post("/{recording_id}/transcription/cancel", response_model=RecordingDetail)
+async def cancel_transcription(recording_id: str, db: DbSession):
+    if await db.get(Recording, recording_id) is None:
+        raise _raise_not_found()
+    await db.rollback()
+    if not await queue.cancel(recording_id):
+        raise HTTPException(status_code=409, detail="Esta gravação não tem uma transcrição ativa para cancelar.")
+    return await get_recording(recording_id, db)
 
 
 # ---------------------------------------------------------------- SSE streams
@@ -1411,6 +1494,8 @@ async def retry_recording(recording_id: str, db: DbSession) -> RecordingDetail:
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
+    if queue.is_pending(recording_id):
+        raise HTTPException(status_code=409, detail="A tentativa anterior está finalizando. Tente novamente em instantes.")
     resumable = (
         rec.status in (RecordingStatus.FAILED.value, RecordingStatus.DRAFT.value)
         or (rec.status == RecordingStatus.COMPLETED.value and not rec.summary_markdown)
@@ -1423,6 +1508,12 @@ async def retry_recording(recording_id: str, db: DbSession) -> RecordingDetail:
     if rec.notion_export_status == NotionExportStatus.EXPORTING.value:
         raise HTTPException(status_code=409, detail="Aguarde a exportação para o Notion concluir.")
 
+    try:
+        cfg = get_settings().get_new_transcription_config(rec.transcription_provider, rec.whisper_model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rec.transcription_provider = cfg["provider"]
+    rec.whisper_model = cfg["model"] or None
     rec.status = RecordingStatus.QUEUED.value
     rec.progress_pct = 0
     rec.error_message = None

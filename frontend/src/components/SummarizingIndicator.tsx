@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban } from "lucide-react";
@@ -35,6 +36,7 @@ export function IndeterminateBar({ className }: { className?: string }) {
 
 /** Botão para cancelar o resumo em andamento. */
 export function CancelSummaryButton({ recordingId }: { recordingId: string }) {
+  useUiLanguage();
   const queryClient = useQueryClient();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -46,7 +48,7 @@ export function CancelSummaryButton({ recordingId }: { recordingId: string }) {
       queryClient.invalidateQueries({ queryKey: ["recording", recordingId] });
       queryClient.invalidateQueries({ queryKey: ["recordings"] });
     } catch (err: any) {
-      toast.error("Não foi possível cancelar", { description: err?.message || "Erro desconhecido" });
+      toast.error(tr("Não foi possível cancelar"), { description: err?.message || "Erro desconhecido" });
     } finally {
       setBusy(false);
     }
@@ -55,7 +57,7 @@ export function CancelSummaryButton({ recordingId }: { recordingId: string }) {
   return (
     <Button variant="ghost" size="sm" loading={busy} onClick={() => void onClick()} className="text-ink-soft hover:text-ink">
       {!busy && <Ban className="mr-1 h-3.5 w-3.5" />}
-      Cancelar
+      {tr("Cancelar")}
     </Button>
   );
 }

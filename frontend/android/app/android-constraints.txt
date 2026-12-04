@@ -1,0 +1,17 @@
+# Restricoes de versao para o build Android (Chaquopy CPython 3.13, ABIs arm64-v8a/x86_64, 16 KB).
+# Garante compatibilidade com os wheels nativos versionados em python-wheels/ e no repositorio Chaquopy.
+# Novas dependencias Python puras adicionadas em backend/requirements-core.txt entram automaticamente sem mexer aqui.
+
+fastapi==0.115.12
+uvicorn==0.34.3
+click==8.1.8
+h11==0.14.0
+python-multipart==0.0.20
+pydantic==2.11.9
+pydantic-core==2.33.2
+pydantic-settings==2.9.1
+sqlalchemy==2.0.41
+greenlet==3.1.1
+aiosqlite==0.21.0
+httpx==0.28.1
+certifi==2025.4.26

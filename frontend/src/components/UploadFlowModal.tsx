@@ -1,16 +1,14 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Camera,
-  Cloud,
-  Cpu,
   FileAudio,
   FileText,
   Link2,
   Paperclip,
   Plus,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   UploadCloud,
@@ -18,10 +16,8 @@ import {
 } from "lucide-react";
 import { useUploadRecording, useUploadDocument, useCreateDocumentNote, useProcessRecording } from "@/hooks/queries";
 import { useQueryClient } from "@tanstack/react-query";
-import { useSettings } from "@/hooks/useSettings";
-import { configuredTranscription } from "@/lib/transcription";
 import { CameraCaptureModal } from "./CameraCaptureModal";
-import { QuickTranscriptionSettingsModal } from "./QuickTranscriptionSettingsModal";
+import { EngineConfigurationDialog, ProcessingEngineFields, useProcessingEngines } from "./ProcessingEngineFields";
 import { Button } from "./ui/button";
 import { Progress } from "./ui/progress";
 import { formatBytes } from "@/lib/format";
@@ -49,14 +45,15 @@ export function UploadFlowModal({
   onComplete: (recordingId: string) => void;
   onOpenSettings?: () => void;
 }) {
-  const { data: settingsData, isPending: settingsPending, error: settingsError, refetch: reloadSettings } = useSettings();
+  useUiLanguage();
+  const engines = useProcessingEngines();
+  const { data: settingsData, isPending: settingsPending, error: settingsError } = engines.settings;
   const defaultTitle = file.name
     .replace(/\.[^/.]+$/, "")
     .replace(/[_-]+/g, " ")
     .trim();
 
   // Obtém configurações padrão centralizadas
-  const { provider: currentTransProvider, model: transcriptionModel, engineLabel, isCloud } = configuredTranscription(settingsData);
   const currentLanguage = (settingsData?.settings.find((s) => s.key === "whisper_language")?.value as string) || "";
   const [languageOverride, setLanguageOverride] = useState<string | null>(null);
   const [audioPreprocessing, setAudioPreprocessing] = useState(false);
@@ -74,17 +71,16 @@ export function UploadFlowModal({
   const [inputTitle, setInputTitle] = useState("");
   const [inputContent, setInputContent] = useState("");
 
-  const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
 
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadStepText, setUploadStepText] = useState("Enviando gravação…");
+  const [uploadStepText, setUploadStepText] = useState(tr("Enviando gravação…"));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const sessionRef = useRef(createUploadSession());
   const attemptRef = useRef<Parameters<typeof runUploadSession>[1] | null>(null);
   const hasSavedRecording = Boolean(sessionRef.current.recordingId);
   const close = () => { if (!isUploading && !sessionRef.current.running) onClose(); };
-  useFocusTrap(!quickSettingsOpen && !cameraModalOpen, panelRef, close);
+  useFocusTrap(!engines.configuration && !cameraModalOpen, panelRef, close);
 
   const uploadRecording = useUploadRecording();
   const processRecording = useProcessRecording();
@@ -154,7 +150,7 @@ export function UploadFlowModal({
       ...prev,
       {
         id: Math.random().toString(36).substring(2, 9),
-        title: inputTitle.trim() || (isUrl ? inputContent.trim() : `Nota ${prev.length + 1}`),
+        title: inputTitle.trim() || (isUrl ? inputContent.trim() : tr("Nota {0}", { 0: prev.length + 1 })),
         content: inputContent.trim(),
         type: isUrl ? "url" : "text",
       },
@@ -170,12 +166,12 @@ export function UploadFlowModal({
   const [uploadStats, setUploadStats] = useState<{ loaded: number; total: number } | null>(null);
 
   const handleStartUpload = async () => {
-    if (isUploading || sessionRef.current.running) return;
+    if (isUploading || sessionRef.current.running || !settingsData || settingsError) return;
     setIsUploading(true);
     setErrorMsg(null);
     setUploadProgress(0);
     setUploadStats({ loaded: 0, total: file.size });
-    setUploadStepText(`Enviando áudio principal (0 MB / ${formatBytes(file.size)})…`);
+    setUploadStepText(tr("Enviando áudio principal (0 MB / {0})…", { 0: formatBytes(file.size) }));
 
     // Coleta todas as notas + qualquer texto preenchido no input atual
     const allNotes = [...attachedNotes];
@@ -183,7 +179,7 @@ export function UploadFlowModal({
       const isUrl = showAddMode === "url";
       allNotes.push({
         id: "final-uncommitted",
-        title: inputTitle.trim() || (isUrl ? inputContent.trim() : `Nota ${allNotes.length + 1}`),
+        title: inputTitle.trim() || (isUrl ? inputContent.trim() : tr("Nota {0}", { 0: allNotes.length + 1 })),
         content: inputContent.trim(),
         type: isUrl ? "url" : "text",
       });
@@ -202,36 +198,45 @@ export function UploadFlowModal({
           file,
           title: title.trim() || undefined,
           deferred: true,
-          transcriptionProvider: currentTransProvider,
+          transcriptionProvider: engines.transcription?.id,
+          llmProvider: engines.generation?.id,
           language: languageOverride ?? currentLanguage,
           audioPreprocessing,
-          whisperModel: transcriptionModel,
+          whisperModel: engines.transcription?.model,
           onProgress: (pct, loaded, total) => {
             setUploadStats({ loaded, total });
             const mappedPct = Math.min(85, Math.max(1, Math.round(pct * 0.85)));
             setUploadProgress(mappedPct);
             if (pct >= 100) {
-              setUploadStepText("Áudio enviado! Servidor preparando processamento…");
+              setUploadStepText(tr("Áudio enviado! Servidor preparando processamento…"));
             } else {
-              setUploadStepText(`Enviando áudio principal (${formatBytes(loaded)} de ${formatBytes(total)})…`);
+              setUploadStepText(tr("Enviando áudio principal ({0} de {1})…", { 0: formatBytes(loaded), 1: formatBytes(total) }));
             }
           },
         }),
         uploadFile: (recordingId, attachedFile) => uploadDocument.mutateAsync({ recordingId, file: attachedFile }),
         uploadNote: (recordingId, note) => createNote.mutateAsync({ recordingId, ...note }),
-        process: (id) => processRecording.mutateAsync({ id, language: languageOverride ?? currentLanguage }),
         onStep: (step, label) => {
           if (step === "file" || step === "note") {
             setUploadProgress(step === "file" ? 90 : 96);
-            setUploadStepText(`${step === "file" ? "Anexando" : "Salvando"} ${label}…`);
+            setUploadStepText(`${step === "file" ? tr("Anexando") : tr("Salvando")} ${label}…`);
           } else if (step === "process") {
             setUploadProgress(100);
-            setUploadStepText("Iniciando processamento com os materiais anexados…");
+            setUploadStepText(tr("Iniciando processamento com os materiais anexados…"));
           }
         },
       };
-      const recordingId = await runUploadSession(sessionRef.current, attemptRef.current);
-      setUploadStepText("Pronto! Abrindo transcrição…");
+      const recordingId = await runUploadSession(sessionRef.current, {
+        ...attemptRef.current,
+        process: (id) => processRecording.mutateAsync({
+          id, language: languageOverride ?? currentLanguage,
+          transcriptionProvider: engines.transcription?.id,
+          whisperModel: engines.transcription?.model,
+          llmProvider: engines.generation?.id,
+          audioPreprocessing,
+        }),
+      });
+      setUploadStepText(tr("Pronto! Abrindo transcrição…"));
       // Garante que Detalhe/Documentos abram com dados frescos (sem F5).
       await queryClient.invalidateQueries({ queryKey: ["recording", recordingId] });
       await queryClient.invalidateQueries({ queryKey: ["recording_documents", recordingId] });
@@ -252,28 +257,28 @@ export function UploadFlowModal({
       aria-modal="true"
       aria-labelledby="modal-title"
       ref={panelRef}
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[9999] flex items-center justify-center app-modal-overlay bg-black/50"
     >
-      <div className="relative w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden rounded-3xl border border-line bg-paper shadow-2xl transition-all">
+      <div className="app-modal-frame relative flex w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line bg-paper shadow-depth">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-line bg-paper/95 px-5 py-4 backdrop-blur-sm shrink-0">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-2.5 sm:px-5 sm:py-3.5">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-white shadow-sm">
               <Sparkles className="h-4 w-4" />
             </span>
             <div>
               <h2 id="modal-title" className="text-sm sm:text-base font-semibold text-ink">
-                Importar e Configurar Transcrição
+                {tr("Importar e Configurar Transcrição")}
               </h2>
-              <p className="text-xs text-ink-soft">Defina título, motor e materiais complementares.</p>
+              <p className="text-xs text-ink-soft">{tr("Escolha o idioma e como transcrever.")}</p>
             </div>
           </div>
           {!isUploading && (
             <button
               type="button"
               onClick={close}
-              className="rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
-              aria-label="Fechar"
+              className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
+              aria-label={tr("Fechar")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -281,32 +286,32 @@ export function UploadFlowModal({
         </div>
 
         {/* Body scrollable */}
-        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
           {errorMsg && (
             <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-danger-line bg-danger-bg p-3.5 text-xs text-danger-fg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span className="flex-1 leading-relaxed">{errorMsg}</span>
-              <button onClick={() => setErrorMsg(null)} aria-label="Fechar aviso" className="opacity-80 hover:opacity-100">
+              <button onClick={() => setErrorMsg(null)} aria-label={tr("Fechar aviso")} className="opacity-80 hover:opacity-100">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
           {hasSavedRecording && !isUploading && <p className="text-xs text-ink-soft">
-            O áudio já está salvo. Tentar novamente retoma a etapa que falhou e preserva os materiais enviados.
+            {tr("O áudio já está salvo. Tentar novamente retoma a etapa que falhou e preserva os materiais enviados.")}
           </p>}
           <fieldset disabled={isUploading || hasSavedRecording} className="min-w-0 space-y-4">
           {/* Title Input */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink flex items-center justify-between">
-              <span>Título / Nome da Transcrição:</span>
-              <span className="text-[11px] text-ink-faint">Ajuda a IA a compreender o contexto</span>
+              <span>{tr("Título / Nome da Transcrição:")}</span>
+              <span className="text-[11px] text-ink-faint">{tr("Ajuda a IA a compreender o contexto")}</span>
             </label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Ex: Aula de Matemática - Geometria Analítica"
+              placeholder={tr("Ex.: Reunião de produto, entrevista ou palestra")}
               className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs sm:text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
               disabled={isUploading}
             />
@@ -314,7 +319,7 @@ export function UploadFlowModal({
 
           {/* File Card */}
           <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
               <FileAudio className="h-4 w-4" />
             </div>
             <div className="min-w-0 flex-1">
@@ -353,21 +358,21 @@ export function UploadFlowModal({
               >
                 {isDragging && (
                   <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 border-2 border-dashed border-accent p-4 text-center">
-                    <UploadCloud className="h-6 w-6 text-accent animate-pulse-soft motion-reduce:animate-none mb-1" />
-                    <p className="text-xs font-bold text-ink">Solte os documentos aqui para anexar</p>
+                    <UploadCloud className="h-6 w-6 text-accent-ink animate-pulse-soft motion-reduce:animate-none mb-1" />
+                    <p className="text-xs font-bold text-ink">{tr("Solte os documentos aqui para anexar")}</p>
                   </div>
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                    <Paperclip className="h-3.5 w-3.5 text-accent" />
-                    <span>Documentos de Apoio & Contexto</span>
+                    <Paperclip className="h-3.5 w-3.5 text-accent-ink" />
+                    <span>{tr("Documentos de Apoio & Contexto")}</span>
                     {totalAttachments > 0 && (
                       <span className="rounded-full bg-accent text-white px-2 py-0.5 font-mono text-[10px] font-bold">
                         {totalAttachments}
                       </span>
                     )}
-                    <span className="text-[10px] font-normal text-ink-faint">(Opcional)</span>
+                    <span className="text-[10px] font-normal text-ink-faint">{tr("(Opcional)")}</span>
                   </div>
 
                   {/* Actions buttons */}
@@ -376,14 +381,14 @@ export function UploadFlowModal({
                       type="button"
                       onClick={() => setCameraModalOpen(true)}
                       className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap"
-                      title="Tirar foto da lousa ou slide com a câmera"
+                      title={tr("Tirar foto da lousa ou slide com a câmera")}
                     >
-                      <Camera className="h-3 w-3 text-accent" />
-                      <span>Foto</span>
+                      <Camera className="h-3 w-3 text-accent-ink" />
+                      <span>{tr("Foto")}</span>
                     </button>
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap">
-                      <UploadCloud className="h-3 w-3 text-accent" />
-                      <span>Anexar</span>
+                      <UploadCloud className="h-3 w-3 text-accent-ink" />
+                      <span>{tr("Anexar")}</span>
                       <input
                         type="file"
                         multiple
@@ -401,10 +406,10 @@ export function UploadFlowModal({
                           ? "bg-sky-600 text-white border-sky-600"
                           : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
                       )}
-                      title="Adicionar Link ou Vídeo do YouTube"
+                      title={tr("Adicionar Link ou Vídeo do YouTube")}
                     >
                       <Link2 className="h-3 w-3" />
-                      <span>+ Link</span>
+                      <span>{tr("+ Link")}</span>
                     </button>
                     <button
                       type="button"
@@ -415,16 +420,16 @@ export function UploadFlowModal({
                           ? "bg-accent text-white border-accent"
                           : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
                       )}
-                      title="Adicionar Nota de Texto ou Observação"
+                      title={tr("Adicionar Nota de Texto ou Observação")}
                     >
                       <Plus className="h-3 w-3" />
-                      <span>+ Nota</span>
+                      <span>{tr("+ Nota")}</span>
                     </button>
                   </div>
                 </div>
 
                 <p className="text-[11px] text-ink-faint leading-relaxed">
-                  A IA usará a <strong>transcrição da fala como foco principal</strong> e os anexos (arquivos, múltiplos links e notas) como contexto e material de apoio.
+                  {tr("A IA usará a")}{" "}<strong>{tr("transcrição da fala como foco principal")}</strong>{" "}{tr("e os anexos (arquivos, múltiplos links e notas) como contexto e material de apoio.")}
                 </p>
 
                 {/* Form to Add Note or Link */}
@@ -442,7 +447,7 @@ export function UploadFlowModal({
                               : "text-ink-soft hover:text-ink",
                           )}
                         >
-                          Nota de Texto
+                          {tr("Nota de Texto")}
                         </button>
                         <button
                           type="button"
@@ -454,7 +459,7 @@ export function UploadFlowModal({
                               : "text-ink-soft hover:text-ink",
                           )}
                         >
-                          Link / Web / YouTube
+                          {tr("Link / Web / YouTube")}
                         </button>
                       </div>
                       <button
@@ -474,7 +479,7 @@ export function UploadFlowModal({
                       type="text"
                       value={inputTitle}
                       onChange={(e) => setInputTitle(e.target.value)}
-                      placeholder={showAddMode === "url" ? "Título ou descrição do link (opcional)" : "Título da nota ou tema (opcional)"}
+                      placeholder={showAddMode === "url" ? tr("Título ou descrição do link (opcional)") : tr("Título da nota ou tema (opcional)")}
                       className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
                     />
 
@@ -491,7 +496,7 @@ export function UploadFlowModal({
                         rows={3}
                         value={inputContent}
                         onChange={(e) => setInputContent(e.target.value)}
-                        placeholder="Digite observações importantes, termos técnicos ou resumo de tópicos…"
+                        placeholder={tr("Digite observações importantes, termos técnicos ou resumo de tópicos…")}
                         className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent resize-y"
                       />
                     )}
@@ -506,7 +511,7 @@ export function UploadFlowModal({
                         className="h-7 text-xs font-semibold"
                       >
                         <Plus className="h-3 w-3 mr-1" />
-                        <span>{showAddMode === "url" ? "Adicionar Link" : "Adicionar Nota"}</span>
+                        <span>{showAddMode === "url" ? tr("Adicionar Link") : tr("Adicionar Nota")}</span>
                       </Button>
                     </div>
                   </div>
@@ -522,7 +527,7 @@ export function UploadFlowModal({
                         className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
                       >
                         <div className="flex items-center gap-2 truncate min-w-0">
-                          <FileText className="h-3.5 w-3.5 text-accent shrink-0" />
+                          <FileText className="h-3.5 w-3.5 text-accent-ink shrink-0" />
                           <span className="truncate font-medium">{af.name}</span>
                           <span className="text-[10px] font-mono text-ink-faint shrink-0">
                             {formatBytes(af.size)}
@@ -532,8 +537,8 @@ export function UploadFlowModal({
                           type="button"
                           onClick={() => handleRemoveFile(i)}
                           className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
-                          title="Remover anexo"
-                          aria-label={`Remover anexo ${af.name}`}
+                          title={tr("Remover anexo")}
+                          aria-label={tr("Remover anexo {0}", { 0: af.name })}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -559,15 +564,15 @@ export function UploadFlowModal({
                               "text-[10px] font-semibold px-1.5 py-0.2 rounded shrink-0",
                               isUrl ? "bg-sky-500/15 text-sky-600 dark:text-sky-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                             )}>
-                              {isUrl ? "Link" : "Nota"}
+                              {isUrl ? "Link" : tr("Nota")}
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleRemoveNote(n.id)}
                             className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
-                            title="Remover"
-                            aria-label={`Remover ${n.title || "nota"}`}
+                            title={tr("Remover")}
+                            aria-label={tr("Remover {0}", { 0: n.title || "nota" })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -578,41 +583,17 @@ export function UploadFlowModal({
                 )}
               </div>
 
-              {/* Transcription Engine */}
-              {/* Motor de Transcrição Padrão Centralizado */}
-              <div className="rounded-2xl border border-line bg-surface p-4 space-y-2 shadow-soft">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {isCloud ? (
-                      <Cloud className="h-4 w-4 text-accent" />
-                    ) : (
-                      <Cpu className="h-4 w-4 text-accent" />
-                    )}
-                    <span className="text-xs font-bold text-ink">
-                      Motor de transcrição: {engineLabel}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setQuickSettingsOpen(true)}
-                    className="text-xs font-semibold text-accent hover:underline inline-flex items-center gap-1 touch-tap"
-                  >
-                    <SlidersHorizontal className="h-3 w-3" />
-                    <span>Alterar configuração</span>
-                  </button>
-                </div>
-                <p className="text-[11.5px] text-ink-soft leading-relaxed">
-                  Motor configurado: {engineLabel}.
-                </p>
+              <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
+                <ProcessingEngineFields engines={engines} />
                 <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isUploading} />
                 <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isUploading} />
-              </div>
+              </section>
             </>
           ) : (
             <div className="space-y-3 py-4 text-center">
               <div className="flex items-center justify-between text-xs text-ink-soft">
                 <span className="truncate pr-2 font-medium">{uploadStepText}</span>
-                <span className="font-mono font-semibold tabular-nums text-accent shrink-0">
+                <span className="font-mono font-semibold tabular-nums text-accent-ink shrink-0">
                   {uploadProgress}%
                 </span>
               </div>
@@ -624,7 +605,7 @@ export function UploadFlowModal({
                     : formatBytes(file.size)}
                 </span>
                 <span>
-                  {engineLabel}
+                  {tr(engines.transcription?.label ?? "")}
                 </span>
               </div>
             </div>
@@ -633,14 +614,10 @@ export function UploadFlowModal({
         </div>
 
         {/* Footer Actions */}
-        {settingsError && <div role="alert" className="px-5 py-3 text-sm text-danger-fg">
-          Não foi possível carregar as configurações.
-          <Button variant="ghost" size="sm" onClick={() => void reloadSettings()}>Tentar novamente</Button>
-        </div>}
         {!isUploading && (
           <div className="flex items-center justify-end gap-2.5 border-t border-line bg-surface2/30 px-5 py-3.5 shrink-0">
             <Button variant="surface" size="sm" onClick={close}>
-              {hasSavedRecording ? "Fechar" : "Cancelar"}
+              {hasSavedRecording ? tr("Fechar") : tr("Cancelar")}
             </Button>
             <Button
               variant="primary"
@@ -650,7 +627,7 @@ export function UploadFlowModal({
               className="shadow-soft"
             >
               <Sparkles className="h-3.5 w-3.5 mr-1" />
-              {settingsPending ? "Carregando configurações…" : hasSavedRecording || errorMsg ? "Tentar novamente" : "Iniciar Transcrição"}
+              {settingsPending ? tr("Carregando configurações…") : hasSavedRecording || errorMsg ? tr("Tentar novamente") : tr("Iniciar Transcrição")}
             </Button>
           </div>
         )}
@@ -663,11 +640,7 @@ export function UploadFlowModal({
       />
 
       {/* Modal de Configuração Rápida In-Place */}
-      <QuickTranscriptionSettingsModal
-        open={quickSettingsOpen}
-        onClose={() => setQuickSettingsOpen(false)}
-        defaultTab="transcription"
-      />
+      <EngineConfigurationDialog engines={engines} />
     </div>,
     document.body,
   );

@@ -6,9 +6,9 @@ const { artifacts } = require('./runtime.cjs');
 (async () => {
   await runCase({ cloud: true }, async ({ page, calls }) => {
     const upload = await openImport(page);
-    await upload.getByRole('button', { name: 'Alterar configuração', exact: true }).click();
+    await upload.getByRole('button', { name: 'Configurar motor de transcrição', exact: true }).click();
     const settings = page.getByRole('dialog').filter({ has: page.locator('#transcription-provider') });
-    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).waitFor();
+    await settings.getByLabel('Provedor', { exact: true }).waitFor();
     await settings.getByText('2 modelo(s) de áudio disponíveis na API.', { exact: true }).waitFor();
     await settings.getByLabel('Modelo de transcrição · OpenRouter', { exact: true }).click();
     await page.getByRole('option', { name: /Outro modelo de áudio/ }).click();
@@ -16,7 +16,7 @@ const { artifacts } = require('./runtime.cjs');
     const refreshing = page.waitForRequest(request => request.url().includes('/api/settings/models') && request.url().includes('force=1'));
     await settings.getByTitle('Atualizar modelos de áudio', { exact: true }).click();
     await refreshing;
-    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).click();
+    await settings.getByLabel('Provedor', { exact: true }).click();
     await page.getByRole('option', { name: /^Groq/ }).click();
     await settings.getByLabel('Chave de API · Groq', { exact: true }).fill('test-groq-credential');
     await settings.getByText('2 modelo(s) de áudio disponíveis na API.', { exact: true }).waitFor();
@@ -40,9 +40,9 @@ const { artifacts } = require('./runtime.cjs');
 
   await runCase({ cloud: true, mobile: true }, async ({ page, calls }) => {
     const upload = await openImport(page);
-    await upload.getByRole('button', { name: 'Alterar configuração', exact: true }).click();
+    await upload.getByRole('button', { name: 'Configurar motor de transcrição', exact: true }).click();
     const settings = page.getByRole('dialog').filter({ has: page.locator('#transcription-provider') });
-    await settings.getByLabel('1. Provedor de Transcrição:', { exact: true }).click();
+    await settings.getByLabel('Provedor', { exact: true }).click();
     await page.getByRole('option', { name: /^API de áudio personalizada/ }).click();
     await settings.getByLabel('URL base da API de áudio', { exact: true }).fill('http://audio.local/v1');
     await settings.getByLabel('Informar ID do modelo manualmente', { exact: true }).check();

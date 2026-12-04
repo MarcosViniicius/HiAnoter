@@ -18,6 +18,7 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,6 +27,9 @@ logger = logging.getLogger("hinoter.config")
 
 _CONFIG_FILENAME = "settings.json"
 _DEFAULT_DATA_DIR = "~/.hinoter-lite/data"
+SPONSORED_AUDIO_MODEL = "openai/whisper-large-v3-turbo"
+SPONSORED_TEXT_MODEL = "~deepseek/deepseek-flash-latest"
+OPENROUTER_API_URL = "https://openrouter.ai/api/v1"
 
 # Sentinela usada no PATCH para "campo secreto não alterado".
 UNCHANGED_SECRET = "__unchanged__"
@@ -46,6 +50,10 @@ class Settings(BaseSettings):
     database_url: str = ""  # vazio => <data_dir>/hinoter.db
     max_upload_mb: int = 300
     theme: str = "system"  # "system" | "dark" | "light"
+    usage_mode: Literal["own", "sponsored"] = "own"
+    sponsored_api_url: str = ""
+    default_transcription_provider: Literal["", "hianoter", "local", "openrouter", "openai", "groq", "custom"] = ""
+    default_llm_provider: Literal["", "hianoter", "openrouter", "openai", "gemini", "freellmapi", "custom"] = ""
 
     # Armazenamento do áudio normalizado e do original enviado
     audio_format: str = "flac"  # "flac" (lossless) | "opus" (voz, ~10x menor) | "wav"
@@ -63,7 +71,7 @@ class Settings(BaseSettings):
     custom_transcription_api_key: str = ""
     custom_transcription_model: str = ""
 
-    whisper_model: str = "large-v3"
+    whisper_model: str = "large-v3-turbo-q5_0"
     whisper_device: str = "auto"
     whisper_engine: str = "auto"
     whisper_language: str | None = None
@@ -92,8 +100,8 @@ class Settings(BaseSettings):
     webhook_url: str = ""
     webhook_secret: str = ""
 
-    # Multi-provedor LLM (OpenRouter, OpenAI, Google Gemini, Custom / Local / Ollama)
-    llm_provider: str = "openrouter"  # "openrouter" | "openai" | "gemini" | "custom"
+    # Multi-provedor LLM (OpenRouter, OpenAI, Google Gemini, FreeLLMAPI, Custom / Local / Ollama)
+    llm_provider: str = "openrouter"  # "openrouter" | "openai" | "gemini" | "freellmapi" | "custom"
     llm_api_key: str = ""
     llm_model: str = ""
     llm_base_url: str = ""
@@ -103,29 +111,117 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     openai_api_key: str = ""
+    openai_llm_model: str = ""
+    openai_llm_base_url: str = ""
     gemini_api_key: str = ""
+    gemini_llm_model: str = ""
+    gemini_llm_base_url: str = ""
+    freellmapi_mode: Literal["embedded", "external"] = "embedded"
+    freellmapi_api_key: str = ""
+    freellmapi_model: str = ""
+    freellmapi_base_url: str = ""
+    custom_llm_api_key: str = ""
+    custom_llm_model: str = ""
+    custom_llm_base_url: str = ""
 
     notion_api_key: str = ""
     notion_database_id: str = ""
 
-    def get_effective_llm_config(self) -> dict[str, str]:
-        prov = (self.llm_provider or "openrouter").lower().strip()
-        base_url = (self.llm_base_url or "").strip()
-        api_key = (self.llm_api_key or "").strip()
-        model = (self.llm_model or "").strip()
+    @property
+    def sponsored_available(self) -> bool:
+        if self._embedded_sponsored_key():
+            return True
+        try:
+            url = urlsplit(self.sponsored_api_url.strip())
+            return url.scheme == "https" and bool(url.hostname) and not (
+                url.username or url.password or url.query or url.fragment
+            )
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _embedded_sponsored_key() -> str:
+        from . import platform
+
+        return platform.embedded_sponsored_api_key()
+
+    def _sponsored_config(self, model: str) -> dict[str, str]:
+        if not self.sponsored_available:
+            raise ValueError("A API do HiAnoter está indisponível. Confira seu modo de uso nas Configurações.")
+        from . import platform
+
+        ads_ok, reason = platform.sponsored_ads_ready()
+        if not ads_ok:
+            if reason == "loading":
+                raise ValueError(
+                    "Aguarde os anúncios carregarem para usar a API do HiAnoter. "
+                    "Se continuar bloqueado, desative bloqueadores de anúncios/DNS ou escolha um motor próprio para esta operação."
+                )
+            if reason == "consent_required":
+                raise ValueError(
+                    "Autorize os anúncios em Configurações → Opções de publicidade para usar a API do HiAnoter, "
+                    "ou escolha um motor próprio para esta operação."
+                )
+            raise ValueError(
+                "Os anúncios não estão funcionando neste aplicativo. A API do HiAnoter só libera transcrição e IA "
+                "com os anúncios ativos; verifique sua conexão, desative bloqueadores de anúncios/DNS ou escolha um motor próprio para esta operação."
+            )
+        key = self._embedded_sponsored_key()
+        return {
+            "provider": "hianoter",
+            "base_url": OPENROUTER_API_URL if key else self.sponsored_api_url.strip().rstrip("/"),
+            "api_key": key,
+            "model": model,
+        }
+
+    def get_effective_llm_config(self, provider: str | None = None) -> dict[str, str]:
+        prov_override = (provider or self.default_llm_provider).strip().lower()
+        if prov_override == "hianoter" or (not prov_override and self.usage_mode == "sponsored"):
+            return self._sponsored_config(SPONSORED_TEXT_MODEL)
+        return self.get_personal_llm_config(prov_override or None)
+
+    def get_personal_llm_config(self, provider: str | None = None) -> dict[str, str]:
+        configured_prov = (self.llm_provider or "openrouter").lower().strip()
+        prov = (provider or configured_prov).lower().strip()
+        if provider and prov not in {"openrouter", "openai", "gemini", "freellmapi", "custom"}:
+            raise ValueError(f"Provedor de IA não reconhecido: {prov}")
+        same_as_default = prov == configured_prov
+        base_url = (self.llm_base_url or "").strip() if same_as_default else ""
+        api_key = (self.llm_api_key or "").strip() if same_as_default else ""
+        model = (self.llm_model or "").strip() if same_as_default else ""
 
         if prov == "openai":
-            base_url = base_url or "https://api.openai.com/v1"
+            base_url = self.openai_llm_base_url.strip() or base_url or "https://api.openai.com/v1"
             api_key = self.openai_api_key or api_key
-            model = model or "gpt-4o-mini"
+            model = self.openai_llm_model.strip() or model or "gpt-4o-mini"
         elif prov == "gemini":
-            base_url = base_url or "https://generativelanguage.googleapis.com/v1beta/openai"
+            base_url = self.gemini_llm_base_url.strip() or base_url or "https://generativelanguage.googleapis.com/v1beta/openai"
             api_key = self.gemini_api_key or api_key
-            model = model or "gemini-2.0-flash"
+            model = self.gemini_llm_model.strip() or model or "gemini-2.0-flash"
+        elif prov == "freellmapi":
+            mode = (self.freellmapi_mode or "embedded").strip().lower()
+            model = self.freellmapi_model.strip() or model or "auto"
+            if mode == "embedded":
+                return {
+                    "provider": "freellmapi",
+                    "mode": "embedded",
+                    "base_url": "embedded://freellmapi/v1",
+                    "api_key": "",
+                    "model": model,
+                }
+            base_url = self.freellmapi_base_url.strip() or base_url or "http://localhost:3001/v1"
+            api_key = self.freellmapi_api_key or api_key
+            return {
+                "provider": "freellmapi",
+                "mode": "external",
+                "base_url": base_url.rstrip("/"),
+                "api_key": api_key,
+                "model": model,
+            }
         elif prov == "custom":
-            base_url = base_url or "http://localhost:11434/v1"
-            api_key = api_key or "local"
-            model = model or "llama3.2"
+            base_url = self.custom_llm_base_url.strip() or base_url or "http://localhost:11434/v1"
+            api_key = self.custom_llm_api_key.strip() or api_key or "local"
+            model = self.custom_llm_model.strip() or model or "llama3.2"
         else:  # openrouter
             prov = "openrouter"
             base_url = base_url or self.openrouter_base_url or "https://openrouter.ai/api/v1"
@@ -139,8 +235,15 @@ class Settings(BaseSettings):
             "model": model,
         }
 
+    def effective_transcription_provider(self, provider: str | None = None) -> str:
+        return (provider or self.default_transcription_provider or (
+            "hianoter" if self.usage_mode == "sponsored" else self.transcription_provider
+        )).strip().lower()
+
     def get_effective_transcription_config(self, provider: str | None = None, model: str | None = None) -> dict[str, str]:
-        prov = (provider or self.transcription_provider or "openrouter").strip().lower()
+        prov = self.effective_transcription_provider(provider)
+        if prov == "hianoter":
+            return self._sponsored_config(SPONSORED_AUDIO_MODEL)
         choices = {
             "local": ("", "", self.whisper_model),
             "openrouter": (self.openrouter_base_url, self.openrouter_api_key or (self.llm_api_key if self.llm_provider == "openrouter" else ""), self.openrouter_whisper_model),
@@ -152,6 +255,9 @@ class Settings(BaseSettings):
             raise ValueError(f"Provedor de transcrição não reconhecido: {prov}")
         base_url, api_key, default_model = choices[prov]
         return {"provider": prov, "base_url": (base_url or "").strip().rstrip("/"), "api_key": (api_key or "").strip(), "model": (model or default_model or "").strip()}
+
+    def get_new_transcription_config(self, provider: str | None, model: str | None) -> dict[str, str]:
+        return self.get_effective_transcription_config(provider, model)
 
     # ------------------------------------------------------------ derived
 
@@ -240,6 +346,15 @@ class FieldSpec:
 
 
 FIELDS: dict[str, FieldSpec] = {
+    "usage_mode": FieldSpec("usage_mode", "Modo de uso", "Modo de uso", options=["own", "sponsored"]),
+    "default_transcription_provider": FieldSpec(
+        "default_transcription_provider", "Transcrição", "Motor padrão de transcrição",
+        options=["", "hianoter", "local", "openrouter", "openai", "groq", "custom"],
+    ),
+    "default_llm_provider": FieldSpec(
+        "default_llm_provider", "Inteligência Artificial (LLM)", "Motor padrão de geração",
+        options=["", "hianoter", "openrouter", "openai", "gemini", "freellmapi", "custom"],
+    ),
     # --- aparência ---
     "theme": FieldSpec(
         "theme", "Aparência", "Tema da Interface",
@@ -300,8 +415,22 @@ FIELDS: dict[str, FieldSpec] = {
     "custom_transcription_model": FieldSpec("custom_transcription_model", "Transcrição", "Modelo de áudio personalizado"),
     "whisper_model": FieldSpec(
         "whisper_model", "Transcrição", "Modelo Whisper Local",
-        options=["large-v3", "large-v3-turbo", "medium", "small", "base", "tiny"],
-        help="large-v3 = Máxima precisão e fidelidade (Padrão). large-v3-turbo = Rápido e de alta qualidade. medium/small = Mais leves para CPUs modestas.",
+        options=[
+            "large-v3-turbo-q5_0",
+            "large-v3-turbo-q8_0",
+            "small-q5_1",
+            "base-q5_1",
+            "tiny-q5_1",
+            "medium-q5_0",
+            "large-v3-q5_0",
+            "large-v3-turbo",
+            "large-v3",
+            "medium",
+            "small",
+            "base",
+            "tiny",
+        ],
+        help="Modelos GGML quantizados para mobile e desktop: large-v3-turbo-q5_0 (~574 MB, recomendado), small-q5_1 (~190 MB, leve), base-q5_1 (~60 MB) e large-v3-turbo-q8_0 (~874 MB, alta fidelidade).",
     ),
     "whisper_device": FieldSpec(
         "whisper_device", "Transcrição", "Dispositivo de Aceleração",
@@ -337,8 +466,8 @@ FIELDS: dict[str, FieldSpec] = {
     # --- LLM (Inteligência Artificial Universal) ---
     "llm_provider": FieldSpec(
         "llm_provider", "Inteligência Artificial (LLM)", "Provedor de IA",
-        options=["openrouter", "openai", "gemini", "custom"],
-        help="Escolha o provedor de IA: OpenRouter (+100 modelos), OpenAI (GPT-4o/o3), Google Gemini ou Endpoint Personalizado (Ollama, LM Studio, Groq, DeepSeek).",
+        options=["openrouter", "openai", "gemini", "freellmapi", "custom"],
+        help="Escolha o provedor de IA: OpenRouter (+100 modelos), OpenAI (GPT-4o/o3), Google Gemini, FreeLLMAPI ou Endpoint Personalizado (Ollama, LM Studio, Groq, DeepSeek).",
     ),
     "llm_model": FieldSpec(
         "llm_model", "Inteligência Artificial (LLM)", "Nome do Modelo",
@@ -372,6 +501,30 @@ FIELDS: dict[str, FieldSpec] = {
         "gemini_api_key", "Inteligência Artificial (LLM)", "Chave Google Gemini",
         ftype="secret", help="Chave de API do Google AI Studio (Gemini).",
     ),
+    "openai_llm_model": FieldSpec("openai_llm_model", "Inteligência Artificial (LLM)", "Modelo de geração OpenAI"),
+    "openai_llm_base_url": FieldSpec("openai_llm_base_url", "Inteligência Artificial (LLM)", "Base URL OpenAI"),
+    "gemini_llm_model": FieldSpec("gemini_llm_model", "Inteligência Artificial (LLM)", "Modelo de geração Gemini"),
+    "gemini_llm_base_url": FieldSpec("gemini_llm_base_url", "Inteligência Artificial (LLM)", "Base URL Gemini"),
+    "freellmapi_mode": FieldSpec(
+        "freellmapi_mode", "Inteligência Artificial (LLM)", "Modo FreeLLMAPI",
+        options=["embedded", "external"],
+        help="embedded = roda o roteador gratuito local no próprio dispositivo (sem chave); external = conecta a um servidor FreeLLMAPI próprio.",
+    ),
+    "freellmapi_api_key": FieldSpec(
+        "freellmapi_api_key", "Inteligência Artificial (LLM)", "Chave FreeLLMAPI",
+        ftype="secret", help="freellmapi-... — chave unificada gerada na página Keys do FreeLLMAPI.",
+    ),
+    "freellmapi_model": FieldSpec(
+        "freellmapi_model", "Inteligência Artificial (LLM)", "Modelo FreeLLMAPI",
+        help="Use auto, auto:smart, auto:fast, auto:balanced, auto:reliable, fusion ou o ID de um modelo pronto.",
+    ),
+    "freellmapi_base_url": FieldSpec(
+        "freellmapi_base_url", "Inteligência Artificial (LLM)", "Base URL FreeLLMAPI",
+        help="Padrão: http://localhost:3001/v1 (ou endereço da sua instância FreeLLMAPI na rede).",
+    ),
+    "custom_llm_model": FieldSpec("custom_llm_model", "Inteligência Artificial (LLM)", "Modelo de geração personalizado"),
+    "custom_llm_base_url": FieldSpec("custom_llm_base_url", "Inteligência Artificial (LLM)", "Base URL da IA personalizada"),
+    "custom_llm_api_key": FieldSpec("custom_llm_api_key", "Inteligência Artificial (LLM)", "Chave da IA personalizada", ftype="secret"),
     "llm_chunk_token_limit": FieldSpec(
         "llm_chunk_token_limit", "Inteligência Artificial (LLM)", "Limite de tokens por trecho",
         ftype="int", help="Transcrições maiores são divididas e consolidadas (evita truncar contexto).",
@@ -521,9 +674,9 @@ def get_settings() -> Settings:
     return Settings(**{**base.model_dump(), **keep})
 
 
-def get_settings_ui() -> list[dict]:
+def get_settings_ui(settings: Settings | None = None) -> list[dict]:
     """Descritores + valor atual (secret mascarado com hash SHA-256 e status)."""
-    current = get_settings()
+    current = settings or get_settings()
     items: list[dict] = []
     for spec in FIELDS.values():
         value = getattr(current, spec.key)
@@ -597,7 +750,7 @@ def _merge_settings_patch(overrides: dict[str, Any], patch: dict[str, Any]) -> t
                 merged[key] = value
                 touched.append(key)
             continue
-        if value is None or value == "":
+        if value is None or (value == "" and key != "whisper_language"):
             merged.pop(key, None)
         else:
             merged[key] = value
@@ -610,9 +763,12 @@ def preview_settings(patch: dict[str, Any]) -> Settings:
     with _lock:
         merged, _ = _merge_settings_patch(_read_overrides(), patch)
         try:
-            return Settings(**{**Settings().model_dump(), **merged})
+            snapshot = Settings(**{**Settings().model_dump(), **merged})
         except ValidationError as exc:
             raise ValueError(_validation_msg(exc)) from exc
+        if patch.get("usage_mode") == "sponsored":
+            snapshot._sponsored_config(SPONSORED_TEXT_MODEL)
+        return snapshot
 
 
 def update_settings(patch: dict[str, Any]) -> dict:
@@ -626,9 +782,11 @@ def update_settings(patch: dict[str, Any]) -> dict:
 
         base = Settings().model_dump()
         try:
-            Settings(**{**base, **merged})
+            snapshot = Settings(**{**base, **merged})
         except ValidationError as exc:
             raise ValueError(_validation_msg(exc)) from exc
+        if patch.get("usage_mode") == "sponsored":
+            snapshot._sponsored_config(SPONSORED_TEXT_MODEL)
 
         # aplica efeito runtime (device/modelo) antes de commit — com rollback
         try:
@@ -645,6 +803,9 @@ def update_settings(patch: dict[str, Any]) -> dict:
             logger.exception("[config] falha ao aplicar patch")
             raise ValueError(f"Falha ao aplicar as configurações: {exc}") from exc
 
+    from .services.freellmapi_router import router_service as _freellmapi_router
+    _freellmapi_router.sync_with_settings(snapshot)
+
     requires = [k for k in touched if FIELDS[k].requires_restart]
     notice = (
         "Alguns campos exigem reiniciar o servidor para ter efeito." if requires else ""
@@ -659,6 +820,9 @@ def reset_settings() -> dict:
             _reset_runtime()
         except Exception:  # noqa: BLE001
             logger.warning("[config] reset: device não pode ser re-resolvido; uso médio do .env")
+        snapshot = get_settings()
+    from .services.freellmapi_router import router_service as _freellmapi_router
+    _freellmapi_router.sync_with_settings(snapshot)
     return {"ok": True, "updated": [], "requires_restart": [], "notice": "Padrões restaurados."}
 
 

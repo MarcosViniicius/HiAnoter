@@ -106,20 +106,26 @@ export function QuickScrollWidget() {
   if (!isScrollable) return null;
 
   return (
-    <div className="fixed right-3 bottom-5 sm:right-6 sm:bottom-6 z-40 flex flex-col items-end gap-2 pointer-events-auto select-none animate-fade-in">
+    <div
+      ref={tocRef}
+      className={cn(
+        "fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-3 z-40 flex flex-col items-end gap-2 select-none sm:bottom-6 sm:right-6",
+        scrollProgress === 0 && !tocOpen && "hidden sm:flex",
+      )}
+    >
       {/* TOC Popup Panel */}
       {tocOpen && (
         <div
-          ref={tocRef}
-          className="mb-1 w-72 sm:w-80 max-h-[60vh] flex flex-col rounded-2xl border border-line bg-surface/95 backdrop-blur-md p-3.5 shadow-2xl animate-scale-in text-ink"
+          className="mb-1 flex max-h-[60dvh] w-[min(20rem,calc(100vw-1.5rem))] flex-col rounded-xl border border-line bg-surface p-3.5 text-ink shadow-depth"
         >
           <div className="flex items-center justify-between border-b border-line pb-2 mb-2">
             <span className="font-serif text-xs font-bold tracking-tight text-ink flex items-center gap-1.5">
-              <ListOrdered className="h-3.5 w-3.5 text-accent" />
+              <ListOrdered className="h-3.5 w-3.5 text-accent-ink" />
               Índice do Conteúdo
             </span>
             <button
               onClick={() => setTocOpen(false)}
+              aria-label="Fechar índice"
               className="flex h-6 w-6 items-center justify-center rounded-lg text-ink-faint hover:bg-surface2 hover:text-ink transition-colors"
             >
               <X className="h-3.5 w-3.5" />
@@ -133,13 +139,13 @@ export function QuickScrollWidget() {
                   key={`${h.id}-${i}`}
                   onClick={() => scrollToHeading(h.id)}
                   className={cn(
-                    "flex items-center gap-1.5 w-full text-left rounded-lg px-2 py-1.5 transition-colors hover:bg-accent-soft hover:text-accent group",
+                    "flex items-center gap-1.5 w-full text-left rounded-lg px-2 py-1.5 transition-colors hover:bg-accent-soft hover:text-accent-ink group",
                     h.level === 1 && "font-bold text-ink",
                     h.level === 2 && "pl-3 text-ink-soft",
                     h.level === 3 && "pl-5 text-ink-faint text-[11px]",
                   )}
                 >
-                  <ChevronRight className="h-3 w-3 text-ink-faint group-hover:text-accent shrink-0" />
+                  <ChevronRight className="h-3 w-3 text-ink-faint group-hover:text-accent-ink shrink-0" />
                   <span className="truncate">{h.text}</span>
                 </button>
               ))
@@ -153,12 +159,12 @@ export function QuickScrollWidget() {
       )}
 
       {/* Floating Travel / Scroll Pill */}
-      <div className="flex items-center gap-1 rounded-2xl border border-line bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
+      <div className="flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-soft">
         {/* Top Button */}
         <button
           type="button"
           onClick={scrollToTop}
-          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent active:scale-95 transition-all touch-tap"
+          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
           title="Ir para o topo da página"
           aria-label="Ir para o topo"
         >
@@ -169,11 +175,13 @@ export function QuickScrollWidget() {
         <button
           type="button"
           onClick={() => setTocOpen((v) => !v)}
+          aria-expanded={tocOpen}
+          aria-label="Índice de seções"
           className={cn(
             "flex h-8 sm:h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-mono font-bold transition-all touch-tap",
             tocOpen
               ? "bg-accent text-white"
-              : "bg-surface2 text-ink hover:bg-accent-soft hover:text-accent",
+              : "bg-surface2 text-ink hover:bg-accent-soft hover:text-accent-ink",
           )}
           title="Abrir índice de seções"
         >
@@ -185,7 +193,7 @@ export function QuickScrollWidget() {
         <button
           type="button"
           onClick={scrollToBottom}
-          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent active:scale-95 transition-all touch-tap"
+          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
           title="Ir para o final da página"
           aria-label="Ir para o final"
         >

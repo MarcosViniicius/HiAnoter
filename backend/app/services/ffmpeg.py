@@ -15,9 +15,24 @@ class FfmpegError(RuntimeError):
     pass
 
 
+async def _communicate(process: asyncio.subprocess.Process, timeout: float) -> tuple[bytes, bytes]:
+    try:
+        return await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except (asyncio.CancelledError, TimeoutError):
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.communicate()
+        raise
+
+
 def _android() -> bool:
     """True no app Android (sem ffmpeg externo: usa MediaCodec via ponte nativa)."""
-    return bool(os.getenv("HIANOTER_ANDROID"))
+    from .. import platform
+
+    return platform.is_android()
 
 
 def _android_native():
@@ -27,13 +42,9 @@ def _android_native():
 
 
 def ffmpeg_available() -> bool:
-    if _android():
-        # No Android o processamento de áudio usa a ponte nativa (MediaCodec).
-        try:
-            return _android_native().available()
-        except Exception:  # noqa: BLE001
-            return False
-    return shutil.which("ffmpeg") is not None
+    from .. import platform
+
+    return platform.media_backend_available()
 
 
 # Formatos de armazenamento do áudio normalizado (16 kHz mono).
@@ -80,9 +91,8 @@ async def transcode_audio(src: Path, dst: Path, fmt: str = "flac", timeout: int 
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr = await _communicate(proc, timeout)
     except asyncio.TimeoutError:
-        proc.kill()
         raise FfmpegError("ffmpeg excedeu o tempo limite ao normalizar o audio.") from None
     if proc.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
         err = stderr.decode("utf-8", errors="replace").strip()[-500:]
@@ -133,9 +143,8 @@ async def compress_for_api(src: Path, dst: Path, bitrate: str = "32k", timeout: 
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr = await _communicate(proc, timeout)
     except asyncio.TimeoutError:
-        proc.kill()
         raise FfmpegError("ffmpeg excedeu o tempo limite ao compactar o audio.") from None
     if proc.returncode != 0:
         err = stderr.decode("utf-8", errors="replace").strip()[-500:]
@@ -179,7 +188,7 @@ async def get_audio_duration(src: Path) -> float:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+            out, _ = await _communicate(proc, 30)
             val = out.decode("utf-8").strip()
             if val:
                 return round(float(val), 2)
@@ -233,9 +242,8 @@ async def extract_audio_chunk(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr = await _communicate(proc, timeout)
     except asyncio.TimeoutError:
-        proc.kill()
         raise FfmpegError("ffmpeg excedeu o tempo limite ao extrair trecho de audio.") from None
     if proc.returncode != 0:
         err = stderr.decode("utf-8", errors="replace").strip()[-500:]

@@ -1,3 +1,4 @@
+const { openAppSettings } = require('./fixture.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,6 +7,7 @@ const { chromium, launchOptions, artifacts } = require('./runtime.cjs');
 const root = path.resolve(__dirname, '../../dist');
 const settings = [
   ['llm_provider','openrouter'],['llm_model','current-model'],['llm_base_url','https://openrouter.ai/api/v1'],
+  ['default_transcription_provider',''],['default_llm_provider',''],['custom_llm_model',''],['custom_llm_base_url',''],
   ['transcription_provider','local'],['whisper_model','tiny'],['whisper_language','en'],['openrouter_whisper_model','configured-cloud'],['theme','light'],
 ].map(([key,value])=>({key,value,group:'Teste',label:key,type:'str',secret:false,set:true,requires_restart:false,help:''}));
 const detail = (id,title,status='DRAFT') => ({id,title,status,original_filename:title+'.wav',duration_seconds:0,progress_pct:0,retry_count:0,created_at:'2026-11-17T12:00:00Z',execution_mode:'DEFERRED',summary_style:'ABSTRACT',documents:[],documents_count:0,transcription_versions:[],summary_versions:[],raw_transcript:null,transcript_segments:null,summary_markdown:null,error_message:null,summary_error_message:null,notion_export_status:'NOT_EXPORTED',transcription_provider:'local',whisper_model:'tiny'});
@@ -84,18 +86,17 @@ const server=http.createServer(async(req,res)=>{
       for(const asset of previousAssets)assert.ok(fs.existsSync(path.join(root,'assets',asset)),`previous asset removed: ${asset}`);
       console.log('PASS: rebuilt production while this tab remained open; previous JS assets preserved');
     }
-    await page.getByRole('button',{name:'Configurações',exact:true}).first().click();
+    await openAppSettings(page);
     const dialog=page.getByRole('dialog',{name:'Configurações',exact:true});await dialog.waitFor();
     await page.waitForTimeout(450);
-    await dialog.getByRole('button',{name:/OpenRouter \(Multi-Modelos\)/}).click();
-    await page.getByRole('option',{name:/Endpoint Personalizado/}).click();
+    await dialog.getByLabel('Padrão de geração com IA', {exact:true}).selectOption('custom');
     await page.getByText('Lista atualizada pela API',{exact:true}).waitFor();
-    await dialog.getByRole('button',{name:/llama3.2:latest/}).click();
+    await dialog.getByRole('button',{name:/llama3\.2/}).click();
     await page.getByRole('option',{name:/Modelo custom atualizado/}).click();
     await dialog.getByRole('button',{name:'Salvar Configurações'}).click();
     await page.getByText('Configurações salvas com sucesso.',{exact:true}).waitFor();
     const saved=JSON.parse(calls.find(call=>call.method==='PATCH'&&call.path==='/api/settings').body).values;
-    assert.equal(saved.llm_model,'model-custom');assert.ok(!('whisper_language' in saved));
+    assert.equal(saved.default_llm_provider,'custom');assert.equal(saved.custom_llm_model,'model-custom');assert.ok(!('whisper_language' in saved));
     await page.getByRole('button',{name:'Fechar configurações',exact:true}).click();
     records[0].summary_markdown='# Resumo recuperado após desconexão\n\nConteúdo sincronizado automaticamente.';
     unavailable=true;for(const res of streams)res.destroy();
@@ -131,11 +132,11 @@ const server=http.createServer(async(req,res)=>{
     const recovery=await context.newPage();
     await recovery.route('**/assets/SettingsPanel-*.js',route=>route.fulfill({status:404,body:'not found'}));
     await recovery.goto(base);
-    await recovery.getByRole('button',{name:'Configurações',exact:true}).first().click();
+    await openAppSettings(recovery);
     await recovery.getByRole('button',{name:'Carregar versão atual',exact:true}).waitFor();
     assert.equal(await recovery.getByText('Falha na interface',{exact:true}).count(),0);
     await recovery.getByRole('button',{name:'Fechar aviso',exact:true}).click();
-    assert.ok(await recovery.getByTitle('Iniciar Gravação',{exact:true}).isVisible());
+    assert.ok(await recovery.getByRole('button', { name: /^Nova sessão/ }).isVisible());
     await recovery.close();
     console.log('PASS: unavailable Settings chunk stays inside its own boundary; app remains usable');
     console.log('PASS: actual file import and draft processing without reload, language payload, one SSE connection, API model switching and saving only touched fields, reconnect recovery, domain errors keep stream open, deep graph nodes, fullscreen Escape, desktop/mobile layout, no console errors');

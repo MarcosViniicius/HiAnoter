@@ -6,9 +6,12 @@ const { artifacts } = require('./runtime.cjs');
 const audioPath = path.resolve(__dirname, '../fixtures/voice-note.m4a');
 
 async function choose(page, name, file) {
+  await page.getByRole('button', { name: /^Nova sessão/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Nova sessão', exact: true });
+  await picker.waitFor();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name, exact: typeof name === 'string' }).click(),
+    picker.getByRole('button', { name, exact: typeof name === 'string' }).click(),
   ]);
   await chooser.setFiles(file);
   const dialog = page.getByRole('dialog', { name: 'Importar e Configurar Transcrição', exact: true });

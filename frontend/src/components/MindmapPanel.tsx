@@ -1,10 +1,9 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  BarChart3,
   BrainCircuit,
-  Check,
-  Copy,
-  Download,
   GitFork,
   ListTree,
   Maximize2,
@@ -20,25 +19,28 @@ import { cn } from "@/lib/utils";
 import type { MindmapNode, Recording } from "@/types";
 import { RadialMindmapCanvas } from "./mindmap/RadialMindmapCanvas";
 import { HorizontalTreeCanvas } from "./mindmap/HorizontalTreeCanvas";
-import { normalizeMindmap, mindmapMermaid } from "@/lib/mindmap";
-import { copyText } from "@/lib/clipboard";
+import { OutlineView } from "./mindmap/OutlineView";
+import { MermaidStudioView } from "./mindmap/MermaidStudioView";
+import { MINDMAP_COLORS, normalizeMindmap } from "@/lib/mindmap";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { EngineConfigurationDialog, GenerationEngineField, useProcessingEngines } from "./ProcessingEngineFields";
 
 export const MindmapPanel = memo(function MindmapPanel({
   recording,
 }: {
   recording: Recording;
 }) {
-  const [viewMode, setViewMode] = useState<"radial" | "horizontal" | "outline" | "mermaid">("radial");
+  useUiLanguage();
+  const [viewMode, setViewMode] = useState<"radial" | "horizontal" | "chart" | "outline" | "mermaid">("radial");
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState("");
+  const [choosingEngine, setChoosingEngine] = useState(false);
+  const engines = useProcessingEngines({ generation: recording.llm_provider }, false);
   const panelRef = useRef<HTMLDivElement>(null);
   const closeFullscreen = () => {
     setIsFullscreen(false);
-    requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('[title="Tela Cheia"]')?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>("[data-map-fullscreen]")?.focus({ preventScroll: true }));
   };
-  useFocusTrap(isFullscreen, panelRef, closeFullscreen);
+  useFocusTrap(isFullscreen && !engines.configuration, panelRef, closeFullscreen);
   useEffect(() => {
     if (!isFullscreen) return;
     const previous = document.body.style.overflow;
@@ -95,35 +97,10 @@ export const MindmapPanel = memo(function MindmapPanel({
   }, [recording.id, effectiveMindmapJson, effectiveSummaryMarkdown, recording.title]);
 
   const handleGenerate = () => {
-    generateMindmapMutation.mutate(recording.id);
-  };
-
-  const mermaidCode = useMemo(() => {
-    if (!mindmapData) return "";
-    return mindmapMermaid(mindmapData);
-  }, [mindmapData]);
-
-  const handleCopyMermaid = async () => {
-    if (!mermaidCode) return;
-    try {
-      setCopyError("");
-      await copyText(mermaidCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { setCopyError("Não foi possível copiar o mapa. Tente baixar o arquivo Mermaid."); }
-  };
-
-  const handleDownloadMermaid = () => {
-    if (!mermaidCode) return;
-    const blob = new Blob([mermaidCode], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${recording.title || "mapa-mental"}-mindmap.mmd`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const provider = engines.generation?.id;
+    if (provider && provider !== "none") {
+      generateMindmapMutation.mutate({ id: recording.id, provider }, { onSuccess: () => setChoosingEngine(false) });
+    }
   };
 
   if (!mindmapData) {
@@ -134,22 +111,22 @@ export const MindmapPanel = memo(function MindmapPanel({
         </div>
         <div className="max-w-md space-y-2">
           <h3 className="font-serif text-xl font-bold text-ink">
-            Gerar Mapa Mental Conceitual
+            {tr("Gerar Mapa Mental Conceitual")}
           </h3>
           <p className="text-xs sm:text-sm text-ink-soft leading-relaxed">
-            Estruture automaticamente os tópicos, argumentos, fórmulas e conexões da sua gravação em uma árvore visual interativa.
+            {tr("Estruture automaticamente os tópicos, argumentos, fórmulas e conexões da sua gravação em uma árvore visual interativa.")}
           </p>
         </div>
-        <Button
-          variant="primary"
-          size="lg"
-          onClick={handleGenerate}
-          loading={generateMindmapMutation.isPending || recording.mindmap_generating}
-          className="rounded-2xl px-6 font-semibold"
-        >
-          <Sparkles className="h-4 w-4 mr-2" />
-          Gerar Mapa Mental com IA
-        </Button>
+        <div className="w-full max-w-sm space-y-3 text-left">
+          <GenerationEngineField engines={engines} label={tr("IA para mapa mental")} disabled={recording.mindmap_generating} />
+          <Button onClick={handleGenerate} disabled={!engines.generation}
+            loading={generateMindmapMutation.isPending || recording.mindmap_generating}>
+            <Sparkles className="h-4 w-4" />
+            {tr("Gerar Mapa Mental com IA")}
+          </Button>
+        </div>
+        {generateMindmapMutation.error && <p role="alert" className="text-sm text-danger-fg">{generateMindmapMutation.error.message}</p>}
+        <EngineConfigurationDialog engines={engines} />
       </div>
     );
   }
@@ -159,101 +136,110 @@ export const MindmapPanel = memo(function MindmapPanel({
       ref={panelRef}
       role={isFullscreen ? "dialog" : undefined}
       aria-modal={isFullscreen || undefined}
-      aria-label={isFullscreen ? "Mapa mental em tela cheia" : undefined}
+      aria-label={isFullscreen ? tr("Mapa mental em tela cheia") : undefined}
       className={cn(
-        "flex flex-col gap-3 sm:gap-4 rounded-2xl sm:rounded-3xl border border-line bg-surface/85 p-3 sm:p-6 shadow-soft transition-all",
+        "liquid-surface flex min-w-0 flex-col gap-3 rounded-2xl border border-line bg-surface p-3 sm:p-5",
         isFullscreen && "fixed inset-2 sm:inset-4 z-50 overflow-hidden bg-paper shadow-2xl p-3 sm:p-6 border-accent/40",
       )}
     >
       {/* Mindmap Toolbar */}
-      <div className="flex shrink-0 flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 border-b border-line pb-3 sm:pb-4">
-        {/* Left: Title & Mode Switcher */}
-        <div className="flex items-center justify-between sm:justify-start gap-2 overflow-x-auto no-scrollbar">
-          <div className="flex items-center gap-1.5 mr-1 shrink-0">
-            <span className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-accent/15 text-accent font-bold text-sm sm:text-base">
-              {recording.icon || "🧠"}
-            </span>
-            <span className="text-xs sm:text-sm font-bold text-ink hidden xs:inline">
-              Mapa Mental
-            </span>
-          </div>
+      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 border-b border-line pb-3 xl:grid-cols-[auto_minmax(0,1fr)_auto]">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <BrainCircuit className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
+            {tr("Mapa mental")}
+          </h2>
 
-          <div className="flex items-center gap-1 rounded-xl border border-line bg-surface2 p-1 overflow-x-auto no-scrollbar touch-pan-x shrink-0">
+          <div aria-label={tr("Modo do mapa")} role="group" className="col-span-2 row-start-2 grid min-w-0 grid-cols-5 gap-1 rounded-lg border border-line bg-surface2 p-1 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-max">
             <button
               type="button"
               onClick={() => setViewMode("radial")}
               className={cn(
-                "flex items-center gap-1 sm:gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-all touch-tap whitespace-nowrap",
+                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
                 viewMode === "radial"
-                  ? "bg-accent text-white shadow-xs"
+                  ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
               )}
             >
-              <Compass className="h-3.5 w-3.5" />
-              <span>Radial 360°</span>
+              <Compass className="hidden size-3.5 sm:block" aria-hidden="true" />
+              <span className="truncate">Radial 360°</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("horizontal")}
               className={cn(
-                "flex items-center gap-1 sm:gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-all touch-tap whitespace-nowrap",
+                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
                 viewMode === "horizontal"
-                  ? "bg-accent text-white shadow-xs"
+                  ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
               )}
             >
-              <Workflow className="h-3.5 w-3.5" />
-              <span>Árvore</span>
+              <Workflow className="hidden size-3.5 xs:block" aria-hidden="true" />
+              <span>{tr("Árvore")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("chart")}
+              className={cn(
+                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                viewMode === "chart"
+                  ? "bg-accent-soft text-accent-ink"
+                  : "text-ink-soft hover:text-ink",
+              )}
+            >
+              <BarChart3 className="hidden size-3.5 xs:block" aria-hidden="true" />
+              <span>{tr("Gráfico")}</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("outline")}
               className={cn(
-                "flex items-center gap-1 sm:gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-all touch-tap whitespace-nowrap",
+                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
                 viewMode === "outline"
-                  ? "bg-accent text-white shadow-xs"
+                  ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
               )}
             >
-              <ListTree className="h-3.5 w-3.5" />
-              <span>Lista</span>
+              <ListTree className="hidden size-3.5 xs:block" aria-hidden="true" />
+              <span>{tr("Lista")}</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("mermaid")}
               className={cn(
-                "flex items-center gap-1 sm:gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-all touch-tap whitespace-nowrap",
+                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
                 viewMode === "mermaid"
-                  ? "bg-accent text-white shadow-xs"
+                  ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
               )}
             >
-              <GitFork className="h-3.5 w-3.5" />
+              <GitFork className="hidden size-3.5 xs:block" aria-hidden="true" />
               <span>Mermaid</span>
             </button>
           </div>
-        </div>
 
-        {/* Right: Controls & Actions */}
-        <div className="flex items-center gap-2 self-end sm:self-auto">
+        <div className="col-start-2 row-start-1 flex items-center gap-1.5 xl:col-start-3">
           <Button
             variant="surface"
             size="sm"
-            onClick={handleGenerate}
+            onClick={() => setChoosingEngine((previous) => !previous)}
+            aria-expanded={choosingEngine}
             loading={generateMindmapMutation.isPending || recording.mindmap_generating}
-            className="text-xs h-8 sm:h-9"
-            title="Regenerar Mapa Mental com IA"
+            className="min-h-11 px-2.5 text-xs sm:min-h-9"
+            aria-label={tr("Regenerar mapa mental")}
+            title={tr("Regenerar Mapa Mental com IA")}
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1" />
-            <span className="hidden xs:inline">Regenerar</span>
+            <span className="hidden xs:inline">{tr("Regenerar")}</span>
           </Button>
 
           <Button
             variant="surface"
             size="sm"
             onClick={() => isFullscreen ? closeFullscreen() : setIsFullscreen(true)}
-            className="text-xs h-8 sm:h-9"
-            title={isFullscreen ? "Sair da Tela Cheia" : "Tela Cheia"}
+            data-map-fullscreen
+            className="min-h-11 px-2.5 text-xs sm:min-h-9"
+            aria-label={isFullscreen ? tr("Sair da Tela Cheia") : tr("Tela Cheia")}
+            title={isFullscreen ? tr("Sair da Tela Cheia") : tr("Tela Cheia")}
           >
             {isFullscreen ? (
               <Minimize2 className="h-3.5 w-3.5" />
@@ -264,7 +250,16 @@ export const MindmapPanel = memo(function MindmapPanel({
         </div>
       </div>
 
-      {(copyError || generateMindmapMutation.error) && <p role="alert" className="text-sm text-danger-fg">{copyError || generateMindmapMutation.error?.message}</p>}
+      {generateMindmapMutation.error && <p role="alert" className="text-sm text-danger-fg">{generateMindmapMutation.error.message}</p>}
+      {choosingEngine && <div className="flex flex-wrap items-end gap-3 rounded-xl border border-line p-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <GenerationEngineField engines={engines} label={tr("IA para mapa mental")} disabled={generateMindmapMutation.isPending} />
+        </div>
+        <Button onClick={handleGenerate} disabled={!engines.generation} loading={generateMindmapMutation.isPending}>
+          {tr("Gerar Mapa Mental com IA")}
+        </Button>
+      </div>}
+      <EngineConfigurationDialog engines={engines} />
       {/* Mindmap Canvas / Views */}
       <div className={cn("relative w-full overflow-hidden rounded-2xl", isFullscreen && "flex-1 min-h-0 overflow-y-auto overscroll-contain")}>
         {viewMode === "radial" && (
@@ -285,50 +280,25 @@ export const MindmapPanel = memo(function MindmapPanel({
           />
         )}
 
+        {viewMode === "chart" && (
+          <TopicDistributionChart
+            data={mindmapData}
+            actionItemsCount={recording.action_items?.length ?? 0}
+          />
+        )}
+
         {viewMode === "outline" && (
-          <div className="max-w-3xl mx-auto space-y-4 p-4 sm:p-6 bg-paper/60 rounded-2xl border border-line">
-            <div className="flex items-center gap-2 border-b border-line pb-3">
-              <span className="text-xl">{recording.icon || "📚"}</span>
-              <h3 className="font-serif text-lg font-bold text-ink">{mindmapData.name}</h3>
-            </div>
-            <ul className="space-y-4 pt-2">
-              {(mindmapData.subbranches ?? []).map((branch, idx) => (
-                <MindmapOutlineItem key={idx} node={branch} index={idx} />
-              ))}
-            </ul>
-          </div>
+          <OutlineView
+            data={mindmapData}
+            icon={recording.icon || "📚"}
+          />
         )}
 
         {viewMode === "mermaid" && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-ink-soft">
-                Código Mermaid Mindmap (Compatível com Notion, Obsidian e Markdown):
-              </span>
-              <div className="flex items-center gap-2">
-                <Button variant="surface" size="sm" onClick={handleCopyMermaid} className="text-xs">
-                  {copied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copiado!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 mr-1" />
-                      Copiar
-                    </>
-                  )}
-                </Button>
-                <Button variant="surface" size="sm" onClick={handleDownloadMermaid} className="text-xs">
-                  <Download className="h-3.5 w-3.5 mr-1" />
-                  Baixar .mmd
-                </Button>
-              </div>
-            </div>
-            <pre className="rounded-2xl border border-line bg-night p-4 font-mono text-xs text-night-text overflow-x-auto leading-relaxed">
-              {mermaidCode}
-            </pre>
-          </div>
+          <MermaidStudioView
+            data={mindmapData}
+            title={recording.title}
+          />
         )}
       </div>
     </div>
@@ -336,34 +306,154 @@ export const MindmapPanel = memo(function MindmapPanel({
   return isFullscreen ? createPortal(panel, document.body) : panel;
 });
 
-function MindmapOutlineItem({ node, index }: { node: MindmapNode; index: number }) {
-  const subs = node.subbranches ?? [];
-  return (
-    <li className="rounded-2xl border border-line bg-surface p-4 shadow-soft space-y-2">
-      <div className="flex items-center gap-2">
-        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-accent/15 font-mono text-xs font-bold text-accent">
-          {index + 1}
-        </span>
-        <h4 className="font-serif text-[15px] font-bold text-ink">{node.name}</h4>
-      </div>
-      {subs.length > 0 && (
-        <ul className="pl-8 space-y-1.5 list-disc marker:text-accent">
-          {subs.map((sub, sIdx) => (
-            <MindmapOutlineBranch key={sIdx} node={sub} />
-          ))}
-        </ul>
-      )}
-    </li>
-  );
+function countNodes(node: MindmapNode): number {
+  return 1 + (node.subbranches ?? []).reduce((sum, child) => sum + countNodes(child), 0);
 }
 
-function MindmapOutlineBranch({ node }: { node: MindmapNode }) {
-  return <li className="text-xs sm:text-[13px] text-ink-soft leading-relaxed">
-    {node.name}
-    {node.subbranches?.length ? <ul className="mt-1 pl-5 list-disc space-y-1">
-      {node.subbranches.map((child, index) => <MindmapOutlineBranch key={index} node={child} />)}
-    </ul> : null}
-  </li>;
+function maxDepth(node: MindmapNode, depth = 1): number {
+  const subs = node.subbranches ?? [];
+  if (subs.length === 0) return depth;
+  return Math.max(...subs.map((child) => maxDepth(child, depth + 1)));
+}
+
+function TopicDistributionChart({
+  data,
+  actionItemsCount,
+}: {
+  data: MindmapNode;
+  actionItemsCount: number;
+}) {
+  useUiLanguage();
+  const branches = data.subbranches ?? [];
+  const stats = branches.map((branch, idx) => ({
+    branch,
+    weight: countNodes(branch),
+    color: branch.color || MINDMAP_COLORS[idx % MINDMAP_COLORS.length],
+  }));
+  const totalWeight = stats.reduce((sum, item) => sum + item.weight, 0) || 1;
+  const maxWeight = Math.max(...stats.map((item) => item.weight), 1);
+  const depth = maxDepth(data);
+
+  return (
+    <div className="space-y-5 rounded-2xl border border-line bg-paper/70 p-4 sm:p-6">
+      {/* KPI strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="rounded-xl border border-line bg-surface p-3">
+          <p className="text-[11px] font-medium text-ink-soft">{tr("Eixos principais")}</p>
+          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{branches.length}</p>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3">
+          <p className="text-[11px] font-medium text-ink-soft">{tr("Conceitos mapeados")}</p>
+          <p className="mt-1 font-mono text-xl font-bold text-accent-ink tabular-nums">{totalWeight}</p>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3">
+          <p className="text-[11px] font-medium text-ink-soft">{tr("Profundidade")}</p>
+          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{depth}</p>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3">
+          <p className="text-[11px] font-medium text-ink-soft">{tr("Itens de ação")}</p>
+          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{actionItemsCount}</p>
+        </div>
+      </div>
+
+      {/* Horizontal proportional bar chart */}
+      <div className="space-y-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+            {tr("Distribuição de tópicos")}
+          </h3>
+          <span className="text-[11px] text-ink-faint">
+            {tr("Proporção de pontos por tema")}
+          </span>
+        </div>
+
+        {/* Segmented stacked bar */}
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-subtle gap-0.5">
+          {stats.map((item, idx) => (
+            <div
+              key={idx}
+              style={{
+                width: `${Math.max(4, (item.weight / totalWeight) * 100)}%`,
+                backgroundColor: item.color,
+              }}
+              title={`${item.branch.name}: ${Math.round((item.weight / totalWeight) * 100)}%`}
+              className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
+            />
+          ))}
+        </div>
+
+        <div className="space-y-2.5 pt-1">
+          {stats.map((item, idx) => {
+            const pct = Math.round((item.weight / totalWeight) * 100);
+            const barWidth = Math.max(8, Math.round((item.weight / maxWeight) * 100));
+            return (
+              <div key={idx} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-2 min-w-0 font-semibold text-ink">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: item.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.branch.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-soft">
+                    {item.weight} {item.weight === 1 ? tr("ponto") : tr("pontos")} · {pct}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{ width: `${barWidth}%`, backgroundColor: item.color }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Topic cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {stats.map((item, idx) => (
+          <div
+            key={idx}
+            className="rounded-2xl border border-line bg-surface p-3.5 space-y-2 shadow-sm"
+            style={{ borderTopWidth: "3px", borderTopColor: item.color }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h4 className="font-serif text-sm font-bold text-ink leading-snug">
+                {item.branch.name}
+              </h4>
+              <span className="shrink-0 rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-soft">
+                {Math.round((item.weight / totalWeight) * 100)}%
+              </span>
+            </div>
+            {item.branch.annotation && (
+              <p className="text-xs leading-relaxed text-ink-soft">{item.branch.annotation}</p>
+            )}
+            {(item.branch.subbranches ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {(item.branch.subbranches ?? []).slice(0, 6).map((sub, sIdx) => (
+                  <span
+                    key={sIdx}
+                    className="rounded-lg border border-line bg-surface2/70 px-2 py-0.5 text-[11px] text-ink"
+                  >
+                    {sub.name}
+                  </span>
+                ))}
+                {(item.branch.subbranches ?? []).length > 6 && (
+                  <span className="rounded-lg bg-subtle px-2 py-0.5 font-mono text-[10px] text-ink-faint">
+                    +{(item.branch.subbranches ?? []).length - 6}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function parseMarkdownToMindmap(title: string, md: string): MindmapNode {

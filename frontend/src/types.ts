@@ -1,3 +1,4 @@
+import type { AudioAiProvider, SummaryAiProvider } from "@/lib/engine-choices";
 import type { TranscriptionProvider } from "@/lib/transcription";
 export type RecordingStatus =
   | "DRAFT"
@@ -19,6 +20,7 @@ export interface SummarizePayload {
   transcription_version_id?: string;
   additional_instructions?: string;
   selected_document_ids?: string[];
+  llm_provider?: string;
 }
 
 export type NotionExportStatus =
@@ -215,6 +217,7 @@ export interface Recording {
   transcription_versions?: TranscriptionVersion[];
   summary_versions?: SummaryVersion[];
   transcription_provider?: TranscriptionProvider | string | null;
+  llm_provider?: AudioAiProvider | null;
   whisper_model?: string | null;
   language?: string | null;
   queue_position?: number | null;
@@ -245,6 +248,7 @@ export interface Health {
 }
 
 export interface TranscribeRequest {
+  llm_provider?: AudioAiProvider;
   provider?: TranscriptionProvider;
   whisper_model?: string;
   language?: string;
@@ -259,6 +263,7 @@ export interface MaterialItemInput {
 }
 
 export interface CreateMaterialsSessionRequest {
+  llm_provider?: SummaryAiProvider;
   title?: string;
   summary_style?: SummaryStyle | string;
   materials: MaterialItemInput[];
@@ -266,6 +271,8 @@ export interface CreateMaterialsSessionRequest {
 }
 
 export interface UploadResponse {
+  transcription_provider?: TranscriptionProvider;
+  llm_provider?: AudioAiProvider | null;
   audio_preprocessing?: boolean;
   id: string;
   status: RecordingStatus;
@@ -290,6 +297,7 @@ export interface SettingItem {
 }
 
 export interface SettingsResponse {
+  sponsored_available?: boolean;
   settings: SettingItem[];
   file: string;
   configured_providers?: Record<string, boolean>;

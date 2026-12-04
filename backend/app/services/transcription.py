@@ -79,12 +79,11 @@ def _resolve_threads() -> int:
         return threads
     import os as _os
 
+    from .. import platform
+
     cores = _os.cpu_count() or 4
     threads = max(4, min(cores, 16))
-    if _os.getenv("HIANOTER_ANDROID"):
-        # Celulares esquentam com muitos threads; 6 é um bom equilíbrio.
-        threads = max(2, min(threads, 6))
-    return threads
+    return platform.clamp_whisper_threads(threads)
 
 _fw_lock: asyncio.Lock | None = None
 _fw_model: Any | None = None
@@ -114,14 +113,16 @@ def _l2() -> asyncio.Lock:
 
 def _load_fw(device: str, compute_type: str, model_name: str) -> Any:
     from faster_whisper import WhisperModel
+    from .ggml_models import faster_whisper_model_name
 
     s = get_settings()
+    resolved_name = faster_whisper_model_name(model_name)
     logger.info(
-        "[whisper] faster-whisper: modelo '%s' (device=%s, compute_type=%s)",
-        model_name, device, compute_type,
+        "[whisper] faster-whisper: modelo '%s' (resolvido='%s', device=%s, compute_type=%s)",
+        model_name, resolved_name, device, compute_type,
     )
     return WhisperModel(
-        model_name,
+        resolved_name,
         device=device,
         compute_type=compute_type,
         download_root=str(s.data_path / "models"),
@@ -173,12 +174,16 @@ async def _fw_ensure(model_name: str) -> Any:
 
 def _load_wcpp(model_name: str) -> Any:
     from pywhispercpp.model import Model
+    from .ggml_models import download_ggml_model_sync
 
     s = get_settings()
+    models_dir = s.data_path / "models"
+    ggml_path = download_ggml_model_sync(model_name, models_dir)
     logger.info(
-        "[whisper] whisper.cpp: modelo '%s' (GGML, threads=%d)", model_name, _resolve_threads(),
+        "[whisper] whisper.cpp: modelo '%s' -> %s (GGML, threads=%d)",
+        model_name, ggml_path.name, _resolve_threads(),
     )
-    return Model(model_name, models_dir=str(s.data_path / "models"), n_threads=_resolve_threads())
+    return Model(str(ggml_path), models_dir=str(models_dir), n_threads=_resolve_threads())
 
 
 async def _wcpp_ensure(model_name: str) -> Any:
@@ -209,7 +214,8 @@ def _wav_duration(path: str) -> float:
         return 0.0
 
 
-def _transcribe_wc(model: Any, path: str, on_progress: ProgressCallback | None, language: str | None = None) -> tuple[str, list[dict], float]:
+def _transcribe_wc(model: Any, path: str, on_progress: ProgressCallback | None, language: str | None = None,
+                   should_stop: Callable[[], bool] | None = None) -> tuple[str, list[dict], float]:
     wav_dur = _wav_duration(path)
 
     def new_segment(seg: Any) -> None:
@@ -225,6 +231,7 @@ def _transcribe_wc(model: Any, path: str, on_progress: ProgressCallback | None, 
         path,
         language=language or "auto",
         new_segment_callback=new_segment,
+        abort_callback=should_stop,
     )
     if not segments:
         return "", [], wav_dur
@@ -347,6 +354,7 @@ def _transcribe_sync(
     path: str, on_progress: ProgressCallback | None = None, *,
     language: str | None = None, model: Any = None,
     model_name: str | None = None, engine: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> tuple[str, list[dict], float]:
     """Blocante — roda dentro de asyncio.to_thread (ver pipeline)."""
     _touch_activity()
@@ -376,13 +384,14 @@ def _transcribe_sync(
             language,
             _resolve_threads(),
             on_progress,
+            should_stop=should_stop,
         )
 
     if engine == "whisper-cpp":
         model = model if model is not None else _wcpp_model
         if model is None:
             raise RuntimeError("Modelo whisper.cpp não inicializado.")
-        return _transcribe_wc(model, str(path), on_progress, language)
+        return _transcribe_wc(model, str(path), on_progress, language, should_stop)
 
     model = model if model is not None else _fw_model
     if model is None:
@@ -410,6 +419,8 @@ def _transcribe_sync(
     collected: list[dict] = []
     parts: list[str] = []
     for seg in segments_iter:
+        if should_stop and should_stop():
+            raise InterruptedError("Transcrição cancelada")
         collected.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": seg.text.strip()})
         parts.append(seg.text.strip())
         if on_progress is not None and total > 0:
@@ -428,13 +439,15 @@ async def transcribe_cloud(
     """Transcrição em APIs de áudio compatíveis com OpenAI, com compressão e divisão em blocos."""
     import math
     import httpx
+    from contextlib import AsyncExitStack
     from pathlib import Path
+    from tempfile import TemporaryDirectory
     from .ffmpeg import compress_for_api, extract_audio_chunk, get_audio_duration
 
     s = get_settings()
     cfg = s.get_effective_transcription_config(provider, model)
     api_key, model_name, base_url = cfg["api_key"], cfg["model"], cfg["base_url"]
-    if provider != "custom" and not is_real_secret(api_key):
+    if provider not in ("custom", "hianoter") and not is_real_secret(api_key):
         raise RuntimeError(f"Configure a chave de {provider} nas configurações de transcrição.")
     if not base_url or not model_name:
         raise RuntimeError("Configure a URL base e o modelo da API de áudio personalizada.")
@@ -451,8 +464,14 @@ async def transcribe_cloud(
     total_duration = await get_audio_duration(p)
 
     # OpenRouter's upstream can terminate requests after 60 seconds of processing.
-    CHUNK_SEC = 120.0 if provider == "openrouter" else 600.0
-    cloud_timeout = httpx.Timeout(90.0 if provider == "openrouter" else 300.0, connect=15.0, write=60.0, pool=15.0)
+    uses_openrouter = provider in ("openrouter", "hianoter")
+    CHUNK_SEC = 120.0 if uses_openrouter else 600.0
+    request_deadline = 90.0 if uses_openrouter else 180.0
+    cloud_timeout = httpx.Timeout(request_deadline, connect=15.0, write=60.0, pool=15.0)
+    fallback_seconds = 30.0
+
+    class AudioResponseInterrupted(RuntimeError):
+        """A smaller request may succeed when the provider cannot finish a long one."""
 
     def api_error(response: httpx.Response) -> str:
         detail = response.text.strip()
@@ -489,7 +508,9 @@ async def transcribe_cloud(
     async def _transcribe_single_file(
         client: httpx.AsyncClient, file_path: Path, offset_sec: float = 0.0, expected_duration: float = 0.0
     ) -> tuple[str, list[dict], float]:
-        mime = "audio/mp4" if file_path.suffix.lower() in (".m4a", ".mp4") else "audio/mpeg"
+        mime = {".m4a": "audio/mp4", ".mp4": "audio/mp4", ".wav": "audio/wav"}.get(
+            file_path.suffix.lower(), "audio/mpeg"
+        )
         data: dict[str, Any] = {
             "model": model_name,
             "response_format": "diarized_json" if provider == "openai" and "diarize" in model_name else "json" if provider == "openai" and "whisper" not in model_name else "verbose_json",
@@ -507,15 +528,21 @@ async def transcribe_cloud(
 
         result: dict | None = None
         transient_statuses = {408, 429, 500, 502, 503, 504, 520, 522, 524}
+        if provider == "hianoter":
+            transient_statuses.discard(429)
         for attempt in range(CLOUD_MAX_ATTEMPTS):
             try:
                 # A retry must reopen the file; the previous multipart stream has been consumed.
                 with open(file_path, "rb") as audio:
-                    resp = await client.post(endpoint, headers=headers, files={"file": (file_path.name, audio, mime)}, data=data)
-            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.DecodingError) as exc:
+                    async with asyncio.timeout(request_deadline):
+                        resp = await client.post(endpoint, headers=headers, files={"file": (file_path.name, audio, mime)}, data=data)
+            except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.DecodingError) as exc:
                 logger.warning("[transcribe-cloud] %s %s, tentativa %d/%d, trecho %.1fs", provider, type(exc).__name__, attempt + 1, CLOUD_MAX_ATTEMPTS, offset_sec)
                 if attempt + 1 == CLOUD_MAX_ATTEMPTS:
-                    raise RuntimeError(f"A conexão com {provider} foi interrompida ou excedeu o tempo limite após {CLOUD_MAX_ATTEMPTS} tentativas. O áudio continua salvo. Clique em Tentar novamente; se persistir, confira a conexão e a disponibilidade do provedor.") from exc
+                    failure = AudioResponseInterrupted if isinstance(
+                        exc, (TimeoutError, httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+                    ) else RuntimeError
+                    raise failure(f"A conexão com {provider} foi interrompida ou excedeu o tempo limite após {CLOUD_MAX_ATTEMPTS} tentativas. O áudio continua salvo. Clique em Tentar novamente; se persistir, confira a conexão e a disponibilidade do provedor.") from exc
                 await asyncio.sleep(_cloud_retry_delay(attempt))
                 continue
 
@@ -526,11 +553,15 @@ async def transcribe_cloud(
             if resp.status_code in transient_statuses:
                 delay = _cloud_retry_delay(attempt, resp.headers.get("Retry-After"))
                 if attempt + 1 == CLOUD_MAX_ATTEMPTS or delay > CLOUD_MAX_RETRY_WAIT_SECONDS:
+                    if resp.status_code in (408, 504, 524) and delay <= CLOUD_MAX_RETRY_WAIT_SECONDS:
+                        raise AudioResponseInterrupted(failure_message(resp))
                     raise RuntimeError(failure_message(resp))
                 logger.warning("[transcribe-cloud] %s HTTP %d, tentativa %d/%d, repetindo em %.1fs", provider, resp.status_code, attempt + 1, CLOUD_MAX_ATTEMPTS, delay)
                 await asyncio.sleep(delay)
                 continue
             if resp.status_code != 200:
+                if resp.status_code == 413:
+                    raise AudioResponseInterrupted(failure_message(resp))
                 raise RuntimeError(failure_message(resp))
             try:
                 decoded = resp.json()
@@ -548,91 +579,113 @@ async def transcribe_cloud(
             raise RuntimeError(f"Não foi possível obter uma transcrição válida de {provider}. O áudio continua salvo.")
         chunk_text = result.get("text", "").strip()
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-        try:
-            chunk_dur = float(result.get("duration") or usage.get("seconds") or expected_duration)
-            if not math.isfinite(chunk_dur) or chunk_dur < 0:
-                chunk_dur = expected_duration
-        except (TypeError, ValueError):
-            chunk_dur = expected_duration
+        chunk_dur = expected_duration
+        if not chunk_dur:
+            try:
+                reported = float(result.get("duration") or usage.get("seconds") or 0)
+                if math.isfinite(reported) and reported > 0:
+                    chunk_dur = reported
+            except (TypeError, ValueError, OverflowError):
+                pass
 
         chunk_segments: list[dict] = []
         # verbose_json retorna "segments", mas o formato json simples não —
         # nesse caso sintetizamos um segmento único.
         raw_segs = result.get("segments", [])
-        if raw_segs and isinstance(raw_segs, list):
+        if isinstance(raw_segs, list):
             for seg in raw_segs:
+                if not isinstance(seg, dict) or not isinstance(seg.get("text"), str):
+                    continue
+                text = seg["text"].strip()
+                try:
+                    start = float(seg["start"])
+                    end = float(seg["end"])
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if not text or not math.isfinite(start) or not math.isfinite(end):
+                    continue
+                start = max(0.0, start)
+                if chunk_dur:
+                    end = min(end, chunk_dur)
+                if end <= start:
+                    continue
                 chunk_segments.append({
-                    "start": round(float(seg.get("start", 0.0)) + offset_sec, 2),
-                    "end": round(float(seg.get("end", 0.0)) + offset_sec, 2),
-                    "text": str(seg.get("text", "")).strip(),
+                    "start": round(start + offset_sec, 2),
+                    "end": round(end + offset_sec, 2),
+                    "text": text,
                 })
-        else:
-            # Fallback quando a API retorna só texto sem segments
-            chunk_segments.append({
+        if chunk_text and (not chunk_segments or len(chunk_segments) != len(raw_segs)):
+            # Use the full text when timestamps are missing or would leave out part of the transcript.
+            chunk_segments = [{
                 "start": offset_sec,
                 "end": offset_sec + chunk_dur,
                 "text": chunk_text,
-            })
+            }]
         return chunk_text, chunk_segments, chunk_dur
 
-    # Short recordings fit a single compressed request; long recordings use provider-specific chunks.
-    if total_duration > 0 and total_duration <= CHUNK_SEC:
-        mp3_tmp = p.with_name(f"{p.stem}_api_compressed.mp3")
+    async def transcribe_with_smaller_chunks(
+        client: httpx.AsyncClient, compressed: Path, offset: float = 0.0, duration: float = 0.0,
+    ) -> tuple[str, list[dict], float]:
         try:
-            mp3_tmp = await compress_for_api(p, mp3_tmp, bitrate="32k")
-            if on_progress:
-                on_progress(40)
-            async with httpx.AsyncClient(timeout=cloud_timeout) as client:
-                text, segments, final_dur = await _transcribe_single_file(client, mp3_tmp, offset_sec=0.0, expected_duration=total_duration)
-            if on_progress:
-                on_progress(100)
-            return text, segments, final_dur if final_dur > 0 else total_duration
-        finally:
-            mp3_tmp.unlink(missing_ok=True)
+            return await _transcribe_single_file(client, compressed, offset, duration)
+        except AudioResponseInterrupted:
+            if not uses_openrouter or duration <= fallback_seconds:
+                raise
 
-    # Unknown duration must never turn into a one-second excerpt of the source.
-    if total_duration <= 0:
-        mp3_tmp = p.with_name(f"{p.stem}_api_compressed.mp3")
-        try:
-            mp3_tmp = await compress_for_api(p, mp3_tmp, bitrate="32k")
-            total_duration = await get_audio_duration(mp3_tmp)
-            if total_duration <= CHUNK_SEC:
-                async with httpx.AsyncClient(timeout=cloud_timeout) as client:
-                    result = await _transcribe_single_file(client, mp3_tmp, expected_duration=max(0.0, total_duration))
-                if on_progress:
-                    on_progress(100)
-                return result
-        finally:
-            mp3_tmp.unlink(missing_ok=True)
-
-    if total_duration <= CHUNK_SEC:
-        num_chunks = 1
-    else:
-        num_chunks = math.ceil(total_duration / CHUNK_SEC)
+        count = math.ceil(duration / fallback_seconds)
+        chunk_size = duration / count
+        texts, segments = [], []
+        logger.info("[transcribe-cloud] %s: dividindo trecho %.1fs em %d partes após falha", provider, offset, count)
+        with TemporaryDirectory(prefix="cloud-retry-", dir=compressed.parent) as folder:
+            for index in range(count):
+                start = offset + index * chunk_size
+                end = offset + (index + 1) * chunk_size
+                chunk = await extract_audio_chunk(
+                    p, Path(folder) / f"part-{index}.mp3", start_sec=start, duration_sec=end - start, bitrate="32k",
+                )
+                text, timestamps, _ = await _transcribe_single_file(client, chunk, start, end - start)
+                if text:
+                    texts.append(text)
+                segments.extend(timestamps)
+        return " ".join(texts), segments, duration
 
     all_texts: list[str] = []
     all_segments: list[dict] = []
-    total_processed_duration = 0.0
+    if not math.isfinite(total_duration):
+        total_duration = 0.0
+    async with AsyncExitStack() as stack:
+        folder = Path(stack.enter_context(TemporaryDirectory(prefix="cloud-transcription-", dir=p.parent)))
+        client = await stack.enter_async_context(httpx.AsyncClient(timeout=cloud_timeout))
+        if total_duration <= CHUNK_SEC:
+            compressed = await compress_for_api(p, folder / "complete.mp3", bitrate="32k")
+            if total_duration <= 0:
+                measured = await get_audio_duration(compressed)
+                total_duration = measured if math.isfinite(measured) and measured > 0 else 0.0
+            if total_duration <= CHUNK_SEC:
+                if on_progress:
+                    on_progress(40)
+                result = await transcribe_with_smaller_chunks(client, compressed, duration=total_duration)
+                if on_progress:
+                    on_progress(100)
+                return result
+            compressed.unlink(missing_ok=True)
 
-    async with httpx.AsyncClient(timeout=cloud_timeout) as client:
+        num_chunks = math.ceil(total_duration / CHUNK_SEC)
         for i in range(num_chunks):
             start_sec = i * CHUNK_SEC
             duration_sec = min(CHUNK_SEC, total_duration - start_sec)
             if duration_sec <= 0:
                 break
 
-            chunk_file = p.with_name(f"{p.stem}_chunk_{i}.mp3")
+            chunk_file = folder / f"chunk-{i}.mp3"
             try:
                 chunk_file = await extract_audio_chunk(
                     p, chunk_file, start_sec=start_sec, duration_sec=duration_sec, bitrate="32k"
                 )
-                c_text, c_segs, c_dur = await _transcribe_single_file(
-                    client, chunk_file, offset_sec=start_sec, expected_duration=duration_sec
-                )
+                c_text, c_segs, _ = await transcribe_with_smaller_chunks(client, chunk_file, start_sec, duration_sec)
                 if c_text:
                     all_texts.append(c_text)
                 all_segments.extend(c_segs)
-                total_processed_duration += (c_dur if c_dur > 0 else duration_sec)
 
                 if on_progress:
                     pct = int(((i + 1) / num_chunks) * 85) + 10
@@ -646,9 +699,9 @@ async def transcribe_cloud(
 
     logger.info(
         "[transcribe-cloud] %s transcrito em %d chunk(s) via %s model=%s (%.1fs / %d segmentos)",
-        p.name, num_chunks, provider, model_name, total_duration or total_processed_duration, len(all_segments),
+        p.name, num_chunks, provider, model_name, total_duration, len(all_segments),
     )
-    return final_text, all_segments, total_duration or total_processed_duration
+    return final_text, all_segments, total_duration
 
 
 async def transcribe_openrouter(path: str, model: str | None = None, language: str | None = None, on_progress: ProgressCallback | None = None) -> tuple[str, list[dict], float]:

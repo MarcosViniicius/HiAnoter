@@ -1,3 +1,4 @@
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -19,6 +20,7 @@ import { api } from "@/lib/api";
 import { SUMMARY_STYLES } from "./SummaryStyleSelector";
 import { CameraCaptureModal } from "./CameraCaptureModal";
 import { Button } from "./ui/button";
+import { EngineConfigurationDialog, GenerationEngineField, useProcessingEngines } from "./ProcessingEngineFields";
 import { Select } from "./ui/select";
 import { cn } from "@/lib/utils";
 import type { MaterialItemInput, SummaryStyle } from "@/types";
@@ -44,6 +46,8 @@ export function MaterialsStudioModal({
   onCreated: (recordingId: string) => void;
   initialFiles?: File[];
 }) {
+  useUiLanguage();
+  const engines = useProcessingEngines(undefined, false);
   const [title, setTitle] = useState("");
   const [summaryStyle, setSummaryStyle] = useState<SummaryStyle>("ABSTRACT");
   const [materials, setMaterials] = useState<AddedMaterial[]>([]);
@@ -60,7 +64,7 @@ export function MaterialsStudioModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createMutation = useCreateMaterialsSession();
   const panelRef = useRef<HTMLDivElement | null>(null);
-  useFocusTrap(open, panelRef, onClose);
+  useFocusTrap(open && !engines.configuration && !cameraOpen, panelRef, onClose);
 
   // Reset modal state on close/open or load initialFiles
   useEffect(() => {
@@ -218,7 +222,10 @@ export function MaterialsStudioModal({
     setCameraOpen(false);
   };
 
-  const handleSynthesize = async () => {
+  const handleSynthesize = async (generate: boolean) => {
+    const selected = engines.generation?.id;
+    const provider = selected === "none" ? undefined : selected;
+    if (generate && !provider) return;
     if (materials.length === 0) {
       setErrorMessage("Adicione pelo menos um material (vídeo, link, PDF, anotação ou foto) para gerar a síntese.");
       return;
@@ -244,16 +251,19 @@ export function MaterialsStudioModal({
         summary_style: summaryStyle,
         materials: textAndLinkMaterials,
         auto_generate: false,
+        llm_provider: provider,
       });
 
       if (rawFiles.length > 0) {
         await api.uploadDocumentsBatch(created.id, rawFiles);
       }
 
-      // Dispara a síntese em background sem travar o modal
-      api.summarize(created.id, { style: summaryStyle }).catch((e) => {
-        console.error("Erro ao iniciar síntese em background:", e);
-      });
+      if (generate) {
+        // A síntese roda em background depois que os materiais estiverem salvos.
+        api.summarize(created.id, { style: summaryStyle, llm_provider: provider }).catch((e) => {
+          console.error("Erro ao iniciar síntese em background:", e);
+        });
+      }
 
       setIsProcessing(false);
       onClose();
@@ -269,29 +279,29 @@ export function MaterialsStudioModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Sessão de estudo por materiais"
+        aria-label="Sessão por documentos e materiais"
         ref={panelRef}
         className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6"
       >
         <div
-          className="fixed inset-0 bg-night/50 backdrop-blur-xs animate-fade-in"
+          className="liquid-veil fixed inset-0"
           onClick={!isProcessing ? onClose : undefined}
           aria-hidden="true"
         />
 
-        <div className="relative w-full max-w-2xl rounded-3xl bg-surface border border-line p-6 sm:p-8 shadow-depth animate-scale-up max-h-[92vh] flex flex-col z-10">
+        <div className="liquid-sheet relative z-10 flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col rounded-3xl border border-line bg-surface p-4 sm:p-6">
           {/* Header */}
           <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-accent text-white shadow-soft">
                 <BookOpen className="h-6 w-6" />
               </div>
               <div>
                 <h3 className="font-serif text-xl font-bold tracking-tight text-ink">
-                  Criar por Materiais de Estudo
+                  {tr("Criar a partir de Documentos")}
                 </h3>
                 <p className="text-xs text-ink-soft">
-                  Sintetize vídeos do YouTube, links, PDFs, fotos de lousa e anotações sem precisar de áudio.
+                  {tr("Sintetize vídeos do YouTube, links, PDFs, imagens e anotações sem precisar de áudio.")}
                 </p>
               </div>
             </div>
@@ -299,7 +309,7 @@ export function MaterialsStudioModal({
               <button
                 onClick={onClose}
                 className="rounded-xl p-2 text-ink-faint hover:bg-surface2 hover:text-ink transition-colors"
-                aria-label="Fechar"
+                aria-label={tr("Fechar")}
               >
                 <X className="h-5 w-5" />
               </button>
@@ -307,25 +317,25 @@ export function MaterialsStudioModal({
           </div>
 
           {/* Body with Scroll */}
-          <div className="flex-1 overflow-y-auto py-5 space-y-6 pr-1">
+          <div className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto py-5 pr-1">
             {/* Título e Estilo */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                  Título da Sessão / Assunto
+                  {tr("Título da Sessão / Assunto")}
                 </label>
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Ex: Aula de Redes Neurais, Artigo sobre Economia..."
+                  placeholder={tr("Ex.: Relatório trimestral, pauta da reunião ou artigo...")}
                   className="w-full rounded-xl border border-line bg-surface2 px-3.5 py-2.5 text-xs text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                  Estilo de Síntese
+                  {tr("Estilo de Síntese")}
                 </label>
                 <Select
                   value={summaryStyle}
@@ -340,14 +350,16 @@ export function MaterialsStudioModal({
               </div>
             </div>
 
+            <GenerationEngineField engines={engines} label={tr("IA para gerar resumo")} disabled={isProcessing} />
+
             {/* Input Hub Selector */}
             <div className="rounded-2xl border border-line bg-surface2/60 p-4 space-y-4 shadow-soft">
-              <div className="flex items-center gap-2 border-b border-line/60 pb-3">
+              <div className="grid grid-cols-3 gap-1 border-b border-line/60 pb-3 sm:flex sm:gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveInputTab("link")}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all",
+                    "liquid-control flex min-h-11 min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1 py-2 text-center text-[11px] font-semibold leading-tight sm:flex-row sm:px-3 sm:text-xs",
                     activeInputTab === "link"
                       ? "bg-accent text-white shadow-soft"
                       : "bg-surface text-ink-soft hover:text-ink",
@@ -360,27 +372,27 @@ export function MaterialsStudioModal({
                   type="button"
                   onClick={() => setActiveInputTab("file")}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all",
+                    "liquid-control flex min-h-11 min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1 py-2 text-center text-[11px] font-semibold leading-tight sm:flex-row sm:px-3 sm:text-xs",
                     activeInputTab === "file"
                       ? "bg-accent text-white shadow-soft"
                       : "bg-surface text-ink-soft hover:text-ink",
                   )}
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  Documentos & PDFs
+                  {tr("Documentos & PDFs")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveInputTab("text")}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all",
+                    "liquid-control flex min-h-11 min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1 py-2 text-center text-[11px] font-semibold leading-tight sm:flex-row sm:px-3 sm:text-xs",
                     activeInputTab === "text"
                       ? "bg-accent text-white shadow-soft"
                       : "bg-surface text-ink-soft hover:text-ink",
                   )}
                 >
                   <FileCode className="h-3.5 w-3.5" />
-                  Texto / Anotações
+                  {tr("Texto / Anotações")}
                 </button>
               </div>
 
@@ -388,7 +400,7 @@ export function MaterialsStudioModal({
               {activeInputTab === "link" && (
                 <div className="space-y-3 animate-fade-in">
                   <p className="text-[11px] text-ink-soft">
-                    Cole o link de uma aula/vídeo do YouTube ou página de artigo da internet:
+                    {tr("Cole o link de um vídeo do YouTube ou página da internet:")}
                   </p>
                   <div className="flex gap-2">
                     <input
@@ -397,7 +409,7 @@ export function MaterialsStudioModal({
                       onChange={(e) => setLinkInput(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleAddLink()}
                       placeholder="https://www.youtube.com/watch?v=... ou https://artigo.com/..."
-                      className="flex-1 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+                      className="min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
                     />
                     <Button
                       variant="primary"
@@ -406,7 +418,7 @@ export function MaterialsStudioModal({
                       className="shrink-0 text-xs font-semibold"
                     >
                       <Plus className="h-3.5 w-3.5 mr-1" />
-                      Adicionar
+                      {tr("Adicionar")}
                     </Button>
                   </div>
                 </div>
@@ -429,8 +441,8 @@ export function MaterialsStudioModal({
                       onClick={() => fileInputRef.current?.click()}
                       className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-accent/40 bg-surface p-4 text-center hover:border-accent hover:bg-accent-soft/20 transition-all cursor-pointer"
                     >
-                      <UploadCloud className="h-5 w-5 text-accent" />
-                      <span className="text-xs font-bold text-ink">Selecionar Arquivos</span>
+                      <UploadCloud className="h-5 w-5 text-accent-ink" />
+                      <span className="text-xs font-bold text-ink">{tr("Selecionar Arquivos")}</span>
                       <span className="text-[10px] text-ink-faint">PDF, DOCX, TXT, MD, Imagens</span>
                     </button>
 
@@ -440,8 +452,8 @@ export function MaterialsStudioModal({
                       className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-4 text-center hover:border-accent hover:bg-accent-soft/20 transition-all cursor-pointer"
                     >
                       <Camera className="h-5 w-5 text-emerald-500" />
-                      <span className="text-xs font-bold text-ink">Tirar Foto da Lousa</span>
-                      <span className="text-[10px] text-ink-faint">Câmera do Celular / Webcam</span>
+                      <span className="text-xs font-bold text-ink">{tr("Tirar Foto da Lousa")}</span>
+                      <span className="text-[10px] text-ink-faint">{tr("Câmera do Celular / Webcam")}</span>
                     </button>
                   </div>
                 </div>
@@ -454,7 +466,7 @@ export function MaterialsStudioModal({
                     type="text"
                     value={textTitleInput}
                     onChange={(e) => setTextTitleInput(e.target.value)}
-                    placeholder="Título da anotação (opcional)"
+                    placeholder={tr("Título da anotação (opcional)")}
                     className="w-full rounded-xl border border-line bg-surface px-3.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
                   />
                   <textarea
@@ -472,7 +484,7 @@ export function MaterialsStudioModal({
                     className="text-xs font-semibold"
                   >
                     <Plus className="h-3.5 w-3.5 mr-1" />
-                    Adicionar Anotação
+                    {tr("Adicionar Anotação")}
                   </Button>
                 </div>
               )}
@@ -482,7 +494,7 @@ export function MaterialsStudioModal({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                  Materiais Adicionados ({materials.length})
+                  {tr("Materiais Adicionados (")}{materials.length})
                 </h4>
                 <span className="text-[10px] text-ink-faint">
                   A IA integrará todas as fontes conjuntamente
@@ -537,7 +549,7 @@ export function MaterialsStudioModal({
                         type="button"
                         onClick={() => removeMaterial(m.id)}
                         className="rounded-lg p-1.5 text-ink-faint hover:bg-danger-bg/20 hover:text-danger-fg transition-colors"
-                        title="Remover"
+                        title={tr("Remover")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -560,7 +572,7 @@ export function MaterialsStudioModal({
             <p className="text-[11px] text-ink-faint">
               {materials.length} material(is) selecionado(s)
             </p>
-            <div className="flex items-center gap-2.5 w-full sm:w-auto">
+            <div className="flex w-full flex-wrap-reverse items-center gap-2.5 xs:flex-nowrap sm:w-auto">
               <Button
                 variant="ghost"
                 size="sm"
@@ -568,24 +580,25 @@ export function MaterialsStudioModal({
                 disabled={isProcessing}
                 className="w-full sm:w-auto text-xs"
               >
-                Cancelar
+                {tr("Cancelar")}
               </Button>
               <Button
                 variant="primary"
                 size="md"
-                onClick={handleSynthesize}
+                onClick={() => void handleSynthesize(Boolean(engines.generation))}
                 loading={isProcessing}
-                disabled={materials.length === 0}
-                className="w-full sm:w-auto text-xs font-semibold px-6 shadow-soft"
+                disabled={materials.length === 0 || engines.settings.isPending}
+                className="w-full whitespace-normal px-3 text-xs font-semibold shadow-soft sm:w-auto sm:px-6"
               >
                 <Sparkles className="h-4 w-4 mr-1.5" />
-                Sintetizar Materiais com IA
+                {engines.generation ? tr("Sintetizar Materiais com IA") : tr("Salvar como Rascunho")}
               </Button>
             </div>
           </div>
         </div>
       </div>
 
+      <EngineConfigurationDialog engines={engines} />
       {/* Camera Capture Modal */}
       <CameraCaptureModal
         open={cameraOpen}

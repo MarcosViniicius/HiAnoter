@@ -18,41 +18,74 @@ import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
+import wave
 
 logger = logging.getLogger("hinoter.android")
 
 ProgressCallback = Callable[[int], None]
 
 # ------------------------------------------------------------------ modelos GGML
-
-GGML_MODELS: dict[str, str] = {
-    "tiny": "ggml-tiny.bin",
-    "base": "ggml-base.bin",
-    "small": "ggml-small.bin",
-    "medium": "ggml-medium.bin",
-    "large-v3": "ggml-large-v3.bin",
-    "large-v3-turbo": "ggml-large-v3-turbo.bin",
-}
-
-# Tamanhos aproximados (para a UI de configuração)
-GGML_SIZES_MB: dict[str, int] = {
-    "tiny": 75,
-    "base": 142,
-    "small": 466,
-    "medium": 1500,
-    "large-v3": 3100,
-    "large-v3-turbo": 1600,
-}
-
-GGML_BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+from .ggml_models import (
+    GGML_BASE_URL,
+    GGML_MODELS,
+    GGML_SIZES_MB,
+    download_ggml_model_sync,
+    resolve_ggml_path,
+)
 
 _bridge_lock = threading.Lock()
 _bridge: Any = None
-_download_lock = threading.Lock()
 
 
 def is_android() -> bool:
-    return bool(os.getenv("HIANOTER_ANDROID"))
+    from .. import platform
+
+    return platform.is_android()
+
+
+def sync_transcription_queue(pending: int) -> None:
+    _call_transcription_service("syncQueue", pending)
+
+
+def notify_transcription_result(recording_id: str, success: bool) -> None:
+    _call_transcription_service("notifyResult", recording_id, success)
+
+
+def ads_working() -> bool:
+    """Retorna True somente quando o AdMob carregou ao menos um banner ativo na sessão."""
+    if not is_android():
+        return False
+    try:
+        from java import jclass  # type: ignore[import-not-found]
+
+        plugin = jclass("com.hianoter.app.AdMobPlugin")
+        return bool(plugin.isAdsWorking())
+    except Exception:
+        logger.debug("[android] falha ao consultar estado do AdMobPlugin", exc_info=True)
+        return False
+
+
+def ads_status_reason() -> str:
+    """Retorna o motivo atual de disponibilidade/indisponibilidade do AdMob."""
+    if not is_android():
+        return "unconfigured"
+    try:
+        from java import jclass  # type: ignore[import-not-found]
+
+        plugin = jclass("com.hianoter.app.AdMobPlugin")
+        return str(plugin.getAdsStatusReason() or "failed")
+    except Exception:
+        return "failed"
+
+
+def _call_transcription_service(method: str, *args: Any) -> None:
+    try:
+        from java import jclass  # type: ignore[import-not-found]
+
+        service = jclass("com.hianoter.app.TranscriptionService")
+        getattr(service, method)(*args)
+    except Exception:
+        logger.warning("[android] serviço de transcrição indisponível", exc_info=True)
 
 
 def _bridge_class() -> Any:
@@ -105,6 +138,33 @@ async def decode_to_wav(src: Path, dst: Path) -> Path:
     return dst
 
 
+def pcm_16k_mono(path: Path) -> bool:
+    if path.suffix.lower() != ".wav":
+        return False
+    try:
+        with wave.open(str(path), "rb") as audio:
+            return (
+                audio.getnchannels(), audio.getsampwidth(), audio.getframerate()
+            ) == (1, 2, 16_000) and audio.getnframes() > 0
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
+async def decode_to_wav_for_preprocessing(src: Path, dst: Path, max_frames: int) -> None:
+    bridge = _bridge_class()
+    task = asyncio.create_task(asyncio.to_thread(
+        lambda: bridge.decodeToWav16kMonoLimited(str(src), str(dst), max_frames)
+    ))
+    try:
+        ok = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # MediaCodec is bounded on the Java side. Keep the scratch dir alive until it closes.
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    if not ok or not pcm_16k_mono(dst):
+        raise RuntimeError("Falha ao preparar o áudio no app Android.")
+
+
 async def compress_for_api(
     src: Path,
     dst: Path,
@@ -152,50 +212,12 @@ def render_pdf_page_sync(src: Path, page_index: int, out_png: Path, target_width
 
 
 def model_path_for(model: str, models_dir: Path) -> Path:
-    filename = GGML_MODELS.get((model or "base").strip().lower(), GGML_MODELS["base"])
-    return models_dir / filename
+    return resolve_ggml_path(model, models_dir)
 
 
 def download_model_sync(model: str, models_dir: Path, on_progress: ProgressCallback | None = None) -> Path:
-    """Baixa (uma única vez) o arquivo GGML do modelo informado."""
-    import httpx
-
-    models_dir.mkdir(parents=True, exist_ok=True)
-    dest = model_path_for(model, models_dir)
-    if dest.exists() and dest.stat().st_size > 1024 * 1024:
-        return dest
-
-    with _download_lock:
-        if dest.exists() and dest.stat().st_size > 1024 * 1024:
-            return dest
-        url = GGML_BASE_URL + dest.name
-        tmp = dest.with_suffix(dest.suffix + ".part")
-        logger.info("[android] baixando modelo %s de %s", dest.name, url)
-        try:
-            with httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as resp:
-                resp.raise_for_status()
-                total = int(resp.headers.get("content-length") or 0)
-                done = 0
-                report_every = max(1, total // 100) if total else 0
-                last_reported = -1
-                with open(tmp, "wb") as fh:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 512):
-                        fh.write(chunk)
-                        done += len(chunk)
-                        if on_progress and total and report_every:
-                            pct = min(100, int(done / total * 100))
-                            if pct != last_reported:
-                                last_reported = pct
-                                on_progress(pct)
-            os.replace(tmp, dest)
-        except Exception:
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
-            raise
-    return dest
+    """Baixa (uma única vez) o arquivo GGML quantizado do modelo informado."""
+    return download_ggml_model_sync(model, models_dir, on_progress=on_progress)
 
 
 # ------------------------------------------------------------------ transcrição
@@ -208,6 +230,8 @@ def transcribe_sync(
     language: str | None,
     threads: int,
     on_progress: ProgressCallback | None = None,
+    *,
+    should_stop: Callable[[], bool] | None = None,
 ) -> tuple[str, list[dict], float]:
     """Transcreve usando o Whisper nativo (whisper.cpp) embarcado no app.
 
@@ -219,6 +243,8 @@ def transcribe_sync(
     model_file = model_path_for(model, models_dir)
     if not model_file.exists() or model_file.stat().st_size < 1024 * 1024:
         def dl_progress(pct: int) -> None:
+            if should_stop and should_stop():
+                raise InterruptedError("Transcrição cancelada")
             if on_progress:
                 on_progress(int(pct * 0.2))
 
@@ -237,7 +263,8 @@ def transcribe_sync(
         (language or "").strip(),
         int(threads),
         str(work_dir),
-        _ProgressRelay(report),
+        pcm_16k_mono(audio_path),
+        _ProgressRelay(report, should_stop),
     )
 
     data = json.loads(str(result_json))
@@ -259,11 +286,14 @@ def transcribe_sync(
     return text, segments, duration
 
 
-def _ProgressRelay(callback: ProgressCallback):  # noqa: N802 — nome intencional (classe Java-like)
+def _ProgressRelay(callback: ProgressCallback, should_stop: Callable[[], bool] | None = None):  # noqa: N802
     """Cria um `dynamic_proxy` de ProgressCallback para o Kotlin chamar de volta."""
     from java import dynamic_proxy  # type: ignore[import-not-found]
 
     class _Relay(dynamic_proxy(_CallbackInterface())):
+        def isCancelled(self) -> bool:  # noqa: N802 — método Java
+            return should_stop is not None and should_stop()
+
         def onProgress(self, pct: int) -> None:  # noqa: N802 — método Java
             try:
                 callback(int(pct))

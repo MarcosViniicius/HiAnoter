@@ -55,6 +55,33 @@ class TranscriptionTests(unittest.TestCase):
 
 
 class AsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_user_can_cancel_active_and_waiting_jobs_without_stopping_worker(self):
+        queue = PipelineQueue()
+        active = asyncio.Event()
+        ran = []
+
+        async def process(recording_id, **_options):
+            ran.append(recording_id)
+            if recording_id == "active":
+                active.set()
+                await asyncio.Event().wait()
+
+        with patch("app.queue.process_recording", side_effect=process), \
+             patch("app.pipeline.restore_cancelled_recording", new_callable=AsyncMock, return_value=True):
+            await queue.start()
+            try:
+                self.assertTrue(queue.enqueue("active"))
+                await asyncio.wait_for(active.wait(), 1)
+                self.assertTrue(queue.enqueue("waiting"))
+                self.assertTrue(await queue.cancel("waiting"))
+                self.assertTrue(queue.enqueue("waiting"))
+                self.assertTrue(await queue.cancel("active"))
+                await asyncio.wait_for(queue._queue.join(), 1)
+                self.assertEqual(ran, ["active", "waiting"])
+                self.assertFalse(queue.is_pending("active"))
+            finally:
+                await queue.stop()
+
     async def test_queue_stop_balances_sentinels(self):
         queue = PipelineQueue()
         await queue.start()
@@ -96,7 +123,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(queue.enqueue("during-stop"))
             await queue.start()
             await asyncio.wait_for(queue._queue.join(), timeout=0.1)
-            self.assertEqual(queue._pending, set())
+            self.assertFalse(queue._pending)
             self.assertEqual(queue._order, [])
             self.assertTrue(all(not worker.done() for worker in queue._workers))
             self.assertTrue(queue.enqueue("waiting"))
@@ -116,7 +143,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 await queue.stop()
                 await queue.stop()
                 await asyncio.wait_for(queue._queue.join(), timeout=0.1)
-                self.assertEqual(queue._pending, set())
+                self.assertFalse(queue._pending)
                 self.assertEqual(queue._order, [])
             self.assertEqual(process.await_count, 4)
 
