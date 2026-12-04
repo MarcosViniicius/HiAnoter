@@ -1,9 +1,10 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Camera,
+  ChevronDown,
   FileAudio,
   FileText,
   Link2,
@@ -36,11 +37,13 @@ export interface AttachedNoteItem {
 
 export function UploadFlowModal({
   file,
+  transcriptOnly = false,
   onClose,
   onComplete,
   onOpenSettings: _onOpenSettings,
 }: {
   file: File;
+  transcriptOnly?: boolean;
   onClose: () => void;
   onComplete: (recordingId: string) => void;
   onOpenSettings?: () => void;
@@ -65,6 +68,8 @@ export function UploadFlowModal({
   const [isDragging, setIsDragging] = useState(false);
   const queryClient = useQueryClient();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
+  const titleHintId = useId();
 
   // Note/Link input form state
   const [showAddMode, setShowAddMode] = useState<null | "text" | "url">(null);
@@ -199,7 +204,7 @@ export function UploadFlowModal({
           title: title.trim() || undefined,
           deferred: true,
           transcriptionProvider: engines.transcription?.id,
-          llmProvider: engines.generation?.id,
+          llmProvider: transcriptOnly ? "none" : engines.generation?.id,
           language: languageOverride ?? currentLanguage,
           audioPreprocessing,
           whisperModel: engines.transcription?.model,
@@ -232,7 +237,7 @@ export function UploadFlowModal({
           id, language: languageOverride ?? currentLanguage,
           transcriptionProvider: engines.transcription?.id,
           whisperModel: engines.transcription?.model,
-          llmProvider: engines.generation?.id,
+          llmProvider: transcriptOnly ? "none" : engines.generation?.id,
           audioPreprocessing,
         }),
       });
@@ -251,6 +256,304 @@ export function UploadFlowModal({
 
   const totalAttachments = attachedFiles.length + attachedNotes.length;
 
+  const titleField = (
+    <div className="space-y-1.5">
+      <label htmlFor={titleId} className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-ink">
+        <span>{tr("Título / Nome da Transcrição:")}</span>
+        {!transcriptOnly && (
+          <span id={titleHintId} className="text-[11px] font-normal text-ink-faint">
+            {tr("Ajuda a IA a compreender o contexto")}
+          </span>
+        )}
+      </label>
+      <input
+        id={titleId}
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        aria-describedby={!transcriptOnly ? titleHintId : undefined}
+        placeholder={tr("Ex.: Reunião de produto, entrevista ou palestra")}
+        className="min-h-11 w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs sm:text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
+        disabled={isUploading}
+      />
+    </div>
+  );
+
+  const fileCard = (
+    <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-3">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+        <FileAudio className="h-4 w-4" aria-hidden="true" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-semibold text-ink">{file.name}</p>
+        <p className="font-mono text-[10px] text-ink-faint">{formatBytes(file.size)}</p>
+      </div>
+    </div>
+  );
+
+  const engineFieldsSection = (
+    <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
+      <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />
+      <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isUploading} />
+      <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isUploading} />
+    </section>
+  );
+
+  const supportingDocumentsCard = (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hasSavedRecording) return;
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragging(false);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleFilesBatch(e.dataTransfer.files);
+        }
+      }}
+      className={cn(
+        "relative rounded-2xl border p-3.5 space-y-3 transition-all",
+        isDragging ? "border-accent bg-accent/5 ring-2 ring-accent/30" : "border-line bg-surface",
+      )}
+    >
+      {isDragging && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 border-2 border-dashed border-accent p-4 text-center">
+          <UploadCloud className="h-6 w-6 text-accent-ink animate-pulse-soft motion-reduce:animate-none mb-1" />
+          <p className="text-xs font-bold text-ink">{tr("Solte os documentos aqui para anexar")}</p>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+          <Paperclip className="h-3.5 w-3.5 text-accent-ink" />
+          <span>{tr("Documentos de Apoio & Contexto")}</span>
+          {totalAttachments > 0 && (
+            <span className="rounded-full bg-accent text-white px-2 py-0.5 font-mono text-[10px] font-bold">
+              {totalAttachments}
+            </span>
+          )}
+          <span className="text-[10px] font-normal text-ink-faint">{tr("(Opcional)")}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCameraModalOpen(true)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap"
+            title={tr("Tirar foto da lousa ou slide com a câmera")}
+          >
+            <Camera className="h-3 w-3 text-accent-ink" />
+            <span>{tr("Foto")}</span>
+          </button>
+          <label className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap">
+            <UploadCloud className="h-3 w-3 text-accent-ink" />
+            <span>{tr("Anexar")}</span>
+            <input
+              type="file"
+              multiple
+              className="sr-only"
+              onChange={handleAddFiles}
+              accept="*/*"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowAddMode((m) => (m === "url" ? null : "url"))}
+            className={cn(
+              "inline-flex min-h-9 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors touch-tap",
+              showAddMode === "url"
+                ? "bg-sky-600 text-white border-sky-600"
+                : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
+            )}
+            title={tr("Adicionar Link ou Vídeo do YouTube")}
+          >
+            <Link2 className="h-3 w-3" />
+            <span>{tr("+ Link")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddMode((m) => (m === "text" ? null : "text"))}
+            className={cn(
+              "inline-flex min-h-9 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors touch-tap",
+              showAddMode === "text"
+                ? "bg-accent text-white border-accent"
+                : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
+            )}
+            title={tr("Adicionar Nota de Texto ou Observação")}
+          >
+            <Plus className="h-3 w-3" />
+            <span>{tr("+ Nota")}</span>
+          </button>
+        </div>
+      </div>
+
+      {!transcriptOnly && (
+        <p className="text-[11px] text-ink-faint leading-relaxed">
+          {tr("A IA usará a")}{" "}<strong>{tr("transcrição da fala como foco principal")}</strong>{" "}{tr("e os anexos (arquivos, múltiplos links e notas) como contexto e material de apoio.")}
+        </p>
+      )}
+
+      {showAddMode && (
+        <div className="space-y-2 rounded-2xl border border-accent/30 bg-accent/5 p-3 animate-fade-in text-xs">
+          <div className="flex items-center justify-between border-b border-line/50 pb-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddMode("text")}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg text-xs font-semibold transition-all",
+                  showAddMode === "text"
+                    ? "bg-accent text-white shadow-xs"
+                    : "text-ink-soft hover:text-ink",
+                )}
+              >
+                {tr("Nota de Texto")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddMode("url")}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg text-xs font-semibold transition-all",
+                  showAddMode === "url"
+                    ? "bg-sky-600 text-white shadow-xs"
+                    : "text-ink-soft hover:text-ink",
+                )}
+              >
+                {tr("Link / Web / YouTube")}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddMode(null);
+                setInputTitle("");
+                setInputContent("");
+              }}
+              aria-label={tr("Fechar formulário de anexo")}
+              className="text-ink-faint hover:text-ink p-1 rounded-md"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <input
+            type="text"
+            value={inputTitle}
+            onChange={(e) => setInputTitle(e.target.value)}
+            aria-label={showAddMode === "url" ? tr("Título ou descrição do link (opcional)") : tr("Título da nota ou tema (opcional)")}
+            placeholder={showAddMode === "url" ? tr("Título ou descrição do link (opcional)") : tr("Título da nota ou tema (opcional)")}
+            className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
+          />
+
+          {showAddMode === "url" ? (
+            <input
+              type="url"
+              value={inputContent}
+              onChange={(e) => setInputContent(e.target.value)}
+              aria-label={tr("Link ou URL")}
+              placeholder="https://exemplo.com/artigo ou link do YouTube…"
+              className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent font-mono text-[11px]"
+            />
+          ) : (
+            <textarea
+              rows={3}
+              value={inputContent}
+              onChange={(e) => setInputContent(e.target.value)}
+              aria-label={tr("Conteúdo da nota")}
+              placeholder={tr("Digite observações importantes, termos técnicos ou resumo de tópicos…")}
+              className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent resize-y"
+            />
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={handleAddNoteOrLink}
+              disabled={!inputContent.trim()}
+              className="h-8 text-xs font-semibold"
+            >
+              <Plus className="h-3 w-3 mr-1" />
+              <span>{showAddMode === "url" ? tr("Adicionar Link") : tr("Adicionar Nota")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {totalAttachments > 0 && (
+        <div className="space-y-1.5 pt-1 max-h-48 overflow-y-auto">
+          {attachedFiles.map((af, i) => (
+            <div
+              key={`file-${i}`}
+              className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
+            >
+              <div className="flex items-center gap-2 truncate min-w-0">
+                <FileText className="h-3.5 w-3.5 text-accent-ink shrink-0" />
+                <span className="truncate font-medium">{af.name}</span>
+                <span className="text-[10px] font-mono text-ink-faint shrink-0">
+                  {formatBytes(af.size)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRemoveFile(i)}
+                className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
+                title={tr("Remover anexo")}
+                aria-label={tr("Remover anexo {0}", { 0: af.name })}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+
+          {attachedNotes.map((n) => {
+            const isUrl = n.type === "url";
+            return (
+              <div
+                key={n.id}
+                className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
+              >
+                <div className="flex items-center gap-2 truncate min-w-0">
+                  {isUrl ? (
+                    <Link2 className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                  )}
+                  <span className="truncate font-medium">{n.title}</span>
+                  <span className={cn(
+                    "text-[10px] font-semibold px-1.5 py-0.2 rounded shrink-0",
+                    isUrl ? "bg-sky-500/15 text-sky-600 dark:text-sky-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  )}>
+                    {isUrl ? "Link" : tr("Nota")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveNote(n.id)}
+                  className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
+                  title={tr("Remover")}
+                  aria-label={tr("Remover {0}", { 0: n.title || "nota" })}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return createPortal(
     <div
       role="dialog"
@@ -268,7 +571,7 @@ export function UploadFlowModal({
             </span>
             <div>
               <h2 id="modal-title" className="text-sm sm:text-base font-semibold text-ink">
-                {tr("Importar e Configurar Transcrição")}
+                {tr(transcriptOnly ? "Só transcrever" : "Importar e Configurar Transcrição")}
               </h2>
               <p className="text-xs text-ink-soft">{tr("Escolha o idioma e como transcrever.")}</p>
             </div>
@@ -301,294 +604,38 @@ export function UploadFlowModal({
             {tr("O áudio já está salvo. Tentar novamente retoma a etapa que falhou e preserva os materiais enviados.")}
           </p>}
           <fieldset disabled={isUploading || hasSavedRecording} className="min-w-0 space-y-4">
-          {/* Title Input */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-ink flex items-center justify-between">
-              <span>{tr("Título / Nome da Transcrição:")}</span>
-              <span className="text-[11px] text-ink-faint">{tr("Ajuda a IA a compreender o contexto")}</span>
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={tr("Ex.: Reunião de produto, entrevista ou palestra")}
-              className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs sm:text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
-              disabled={isUploading}
-            />
-          </div>
-
-          {/* File Card */}
-          <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
-              <FileAudio className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-ink">{file.name}</p>
-              <p className="font-mono text-[10px] text-ink-faint">{formatBytes(file.size)}</p>
-            </div>
-          </div>
-
           {!isUploading ? (
-            <>
-              {/* Supporting Documents & Notes Section */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (hasSavedRecording) return;
-                  setIsDragging(true);
-                }}
-                onDragLeave={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setIsDragging(false);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setIsDragging(false);
-                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                    handleFilesBatch(e.dataTransfer.files);
-                  }
-                }}
-                className={cn(
-                  "relative rounded-2xl border p-3.5 space-y-3 transition-all",
-                  isDragging ? "border-accent bg-accent/5 ring-2 ring-accent/30" : "border-line bg-surface",
-                )}
-              >
-                {isDragging && (
-                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl bg-paper/95 border-2 border-dashed border-accent p-4 text-center">
-                    <UploadCloud className="h-6 w-6 text-accent-ink animate-pulse-soft motion-reduce:animate-none mb-1" />
-                    <p className="text-xs font-bold text-ink">{tr("Solte os documentos aqui para anexar")}</p>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                    <Paperclip className="h-3.5 w-3.5 text-accent-ink" />
-                    <span>{tr("Documentos de Apoio & Contexto")}</span>
-                    {totalAttachments > 0 && (
-                      <span className="rounded-full bg-accent text-white px-2 py-0.5 font-mono text-[10px] font-bold">
-                        {totalAttachments}
-                      </span>
-                    )}
-                    <span className="text-[10px] font-normal text-ink-faint">{tr("(Opcional)")}</span>
-                  </div>
-
-                  {/* Actions buttons */}
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setCameraModalOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap"
-                      title={tr("Tirar foto da lousa ou slide com a câmera")}
-                    >
-                      <Camera className="h-3 w-3 text-accent-ink" />
-                      <span>{tr("Foto")}</span>
-                    </button>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface2 px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-surface2/80 touch-tap">
-                      <UploadCloud className="h-3 w-3 text-accent-ink" />
-                      <span>{tr("Anexar")}</span>
-                      <input
-                        type="file"
-                        multiple
-                        className="sr-only"
-                        onChange={handleAddFiles}
-                        accept="*/*"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddMode((m) => (m === "url" ? null : "url"))}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors touch-tap",
-                        showAddMode === "url"
-                          ? "bg-sky-600 text-white border-sky-600"
-                          : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
+            transcriptOnly ? (
+              <>
+                {fileCard}
+                {engineFieldsSection}
+                {titleField}
+                <details className="group rounded-2xl border border-line bg-surface overflow-hidden">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-ink-soft hover:bg-surface2 hover:text-ink [&::-webkit-details-marker]:hidden">
+                    <span className="flex items-center gap-1.5">
+                      <Paperclip className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                      <span>{tr("Anexar notas ou arquivos de referência (opcional)")}</span>
+                      {totalAttachments > 0 && (
+                        <span className="rounded-full bg-accent px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                          {totalAttachments}
+                        </span>
                       )}
-                      title={tr("Adicionar Link ou Vídeo do YouTube")}
-                    >
-                      <Link2 className="h-3 w-3" />
-                      <span>{tr("+ Link")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddMode((m) => (m === "text" ? null : "text"))}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors touch-tap",
-                        showAddMode === "text"
-                          ? "bg-accent text-white border-accent"
-                          : "border-line bg-surface2 text-ink-soft hover:bg-surface2/80",
-                      )}
-                      title={tr("Adicionar Nota de Texto ou Observação")}
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{tr("+ Nota")}</span>
-                    </button>
+                    </span>
+                    <ChevronDown className="h-4 w-4 shrink-0 text-ink-faint transition-transform group-open:rotate-180" aria-hidden="true" />
+                  </summary>
+                  <div className="border-t border-line p-2.5">
+                    {supportingDocumentsCard}
                   </div>
-                </div>
-
-                <p className="text-[11px] text-ink-faint leading-relaxed">
-                  {tr("A IA usará a")}{" "}<strong>{tr("transcrição da fala como foco principal")}</strong>{" "}{tr("e os anexos (arquivos, múltiplos links e notas) como contexto e material de apoio.")}
-                </p>
-
-                {/* Form to Add Note or Link */}
-                {showAddMode && (
-                  <div className="space-y-2 rounded-2xl border border-accent/30 bg-accent/5 p-3 animate-fade-in text-xs">
-                    <div className="flex items-center justify-between border-b border-line/50 pb-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowAddMode("text")}
-                          className={cn(
-                            "px-2.5 py-1 rounded-lg text-xs font-semibold transition-all",
-                            showAddMode === "text"
-                              ? "bg-accent text-white shadow-xs"
-                              : "text-ink-soft hover:text-ink",
-                          )}
-                        >
-                          {tr("Nota de Texto")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowAddMode("url")}
-                          className={cn(
-                            "px-2.5 py-1 rounded-lg text-xs font-semibold transition-all",
-                            showAddMode === "url"
-                              ? "bg-sky-600 text-white shadow-xs"
-                              : "text-ink-soft hover:text-ink",
-                          )}
-                        >
-                          {tr("Link / Web / YouTube")}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowAddMode(null);
-                          setInputTitle("");
-                          setInputContent("");
-                        }}
-                        className="text-ink-faint hover:text-ink p-1 rounded-md"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={inputTitle}
-                      onChange={(e) => setInputTitle(e.target.value)}
-                      placeholder={showAddMode === "url" ? tr("Título ou descrição do link (opcional)") : tr("Título da nota ou tema (opcional)")}
-                      className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent"
-                    />
-
-                    {showAddMode === "url" ? (
-                      <input
-                        type="url"
-                        value={inputContent}
-                        onChange={(e) => setInputContent(e.target.value)}
-                        placeholder="https://exemplo.com/artigo ou link do YouTube…"
-                        className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent font-mono text-[11px]"
-                      />
-                    ) : (
-                      <textarea
-                        rows={3}
-                        value={inputContent}
-                        onChange={(e) => setInputContent(e.target.value)}
-                        placeholder={tr("Digite observações importantes, termos técnicos ou resumo de tópicos…")}
-                        className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-accent resize-y"
-                      />
-                    )}
-
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        onClick={handleAddNoteOrLink}
-                        disabled={!inputContent.trim()}
-                        className="h-7 text-xs font-semibold"
-                      >
-                        <Plus className="h-3 w-3 mr-1" />
-                        <span>{showAddMode === "url" ? tr("Adicionar Link") : tr("Adicionar Nota")}</span>
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Attached Items List (Files, Notes, Links) */}
-                {totalAttachments > 0 && (
-                  <div className="space-y-1.5 pt-1 max-h-48 overflow-y-auto">
-                    {/* Files */}
-                    {attachedFiles.map((af, i) => (
-                      <div
-                        key={`file-${i}`}
-                        className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
-                      >
-                        <div className="flex items-center gap-2 truncate min-w-0">
-                          <FileText className="h-3.5 w-3.5 text-accent-ink shrink-0" />
-                          <span className="truncate font-medium">{af.name}</span>
-                          <span className="text-[10px] font-mono text-ink-faint shrink-0">
-                            {formatBytes(af.size)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFile(i)}
-                          className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
-                          title={tr("Remover anexo")}
-                          aria-label={tr("Remover anexo {0}", { 0: af.name })}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-
-                    {/* Notes & Links */}
-                    {attachedNotes.map((n) => {
-                      const isUrl = n.type === "url";
-                      return (
-                        <div
-                          key={n.id}
-                          className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
-                        >
-                          <div className="flex items-center gap-2 truncate min-w-0">
-                            {isUrl ? (
-                              <Link2 className="h-3.5 w-3.5 text-sky-500 shrink-0" />
-                            ) : (
-                              <FileText className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                            )}
-                            <span className="truncate font-medium">{n.title}</span>
-                            <span className={cn(
-                              "text-[10px] font-semibold px-1.5 py-0.2 rounded shrink-0",
-                              isUrl ? "bg-sky-500/15 text-sky-600 dark:text-sky-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                            )}>
-                              {isUrl ? "Link" : tr("Nota")}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveNote(n.id)}
-                            className="text-ink-faint hover:text-danger-fg p-1 transition-colors"
-                            title={tr("Remover")}
-                            aria-label={tr("Remover {0}", { 0: n.title || "nota" })}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
-                <ProcessingEngineFields engines={engines} />
-                <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isUploading} />
-                <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isUploading} />
-              </section>
-            </>
+                </details>
+              </>
+            ) : (
+              <>
+                {titleField}
+                {fileCard}
+                {supportingDocumentsCard}
+                {engineFieldsSection}
+              </>
+            )
           ) : (
             <div className="space-y-3 py-4 text-center">
               <div className="flex items-center justify-between text-xs text-ink-soft">

@@ -1,4 +1,4 @@
-const { openAppSettings } = require('./fixture.cjs');
+const { openAppSettings, chooseOption } = require('./fixture.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -69,7 +69,7 @@ const server=http.createServer(async(req,res)=>{
     await page.goto(base+'/#/recording/draft');
     await page.getByRole('button',{name:'Processar Agora',exact:true}).waitFor();
     const identity=await page.evaluate(()=>window.documentIdentity);
-    await page.getByLabel('Idioma do áudio',{exact:true}).selectOption('es');
+    await chooseOption(page.getByLabel('Idioma do áudio',{exact:true}), 'es');
     await page.getByRole('button',{name:'Processar Agora',exact:true}).click();
     await page.getByText('Transcrição concluída sem recarregar a página.',{exact:true}).waitFor({timeout:5000});
     assert.equal(JSON.parse(calls.find(call=>call.path==='/api/recordings/draft/process').body).language,'es');
@@ -89,9 +89,9 @@ const server=http.createServer(async(req,res)=>{
     await openAppSettings(page);
     const dialog=page.getByRole('dialog',{name:'Configurações',exact:true});await dialog.waitFor();
     await page.waitForTimeout(450);
-    await dialog.getByLabel('Padrão de geração com IA', {exact:true}).selectOption('custom');
+    await chooseOption(dialog.getByLabel('Padrão de geração com IA', {exact:true}), 'custom');
     await page.getByText('Lista atualizada pela API',{exact:true}).waitFor();
-    await dialog.getByRole('button',{name:/llama3\.2/}).click();
+    await dialog.getByRole('combobox',{name:/Modelo de Linguagem/}).click();
     await page.getByRole('option',{name:/Modelo custom atualizado/}).click();
     await dialog.getByRole('button',{name:'Salvar Configurações'}).click();
     await page.getByText('Configurações salvas com sucesso.',{exact:true}).waitFor();
@@ -121,7 +121,7 @@ const server=http.createServer(async(req,res)=>{
     await page.evaluate(()=>{window.location.hash='';});
     await page.locator('input[type="file"]').first().setInputFiles({name:'importacao-teste.wav',mimeType:'audio/wav',buffer:Buffer.from('test audio')});
     await page.getByRole('button',{name:'Iniciar Transcrição',exact:true}).waitFor();
-    await page.getByLabel('Idioma do áudio',{exact:true}).selectOption('fr');
+    await chooseOption(page.getByLabel('Idioma do áudio',{exact:true}), 'fr');
     await page.getByRole('button',{name:'Iniciar Transcrição',exact:true}).click();
     await page.getByText('Transcrição concluída sem recarregar a página.',{exact:true}).waitFor({timeout:6000});
     const uploaded=calls.find(call=>call.path==='/api/recordings/upload');

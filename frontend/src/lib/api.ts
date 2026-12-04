@@ -95,7 +95,8 @@ class ApiError extends Error {
 async function http<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${resolveApiBase()}${url}`, mergeAuthHeaders(init));
   if (resp.status === 401) {
-    window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
+    const interruptedUpload = init?.method === "POST" && init.body instanceof FormData && url.startsWith("/api/recordings/");
+    window.dispatchEvent(new CustomEvent("hinoter:unauthorized", { detail: { interruptedUpload } }));
   }
   if (resp.status === 204) return undefined as T;
   const contentType = resp.headers.get("content-type") ?? "";
@@ -216,7 +217,7 @@ export const api = {
       };
       xhr.onload = () => {
         if (xhr.status === 401) {
-          window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
+          window.dispatchEvent(new CustomEvent("hinoter:unauthorized", { detail: { interruptedUpload: true } }));
         }
         if (xhr.status >= 200 && xhr.status < 300) {
           onProgress(100, file.size, file.size);

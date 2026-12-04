@@ -1,6 +1,7 @@
 package com.hianoter.app;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
@@ -9,7 +10,6 @@ import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.play.core.appupdate.AppUpdateInfo;
@@ -38,8 +38,8 @@ final class AppUpdateController {
     private boolean updateFlowActive;
     private boolean restartDeferredThisSession;
     private int activeUpdateType = -1;
-    private AlertDialog mandatoryDialog;
-    private AlertDialog restartDialog;
+    private Dialog mandatoryDialog;
+    private Dialog restartDialog;
 
     AppUpdateController(AppCompatActivity activity) {
         this.activity = activity;
@@ -172,55 +172,47 @@ final class AppUpdateController {
         if (activity.isFinishing() || activity.isDestroyed() || isShowingDialog(mandatoryDialog)) return;
 
         boolean english = InterfaceLanguagePlugin.isEnglish(activity);
-        mandatoryDialog = new AlertDialog.Builder(activity)
-                .setTitle(english ? "Update required" : "Atualização obrigatória")
-                .setMessage(english
+        mandatoryDialog = AppUpdateDialog.show(activity,
+                english ? "Update required" : "Atualização obrigatória",
+                english
                         ? "A new version of HiAnoter has been available for over 7 days. Update now to continue using the app."
-                        : "Há uma nova versão do HiAnoter disponível há mais de 7 dias. Atualize agora para continuar usando o aplicativo.")
-                .setCancelable(false)
-                .setPositiveButton(english ? "Update now" : "Atualizar agora", (dialog, which) -> {
+                        : "Há uma nova versão do HiAnoter disponível há mais de 7 dias. Atualize agora para continuar usando o aplicativo.",
+                english ? "Update now" : "Atualizar agora",
+                english ? "Exit" : "Sair",
+                () -> {
                     mandatoryDialog = null;
                     checkForUpdates();
-                })
-                .setNegativeButton(english ? "Exit" : "Sair", (dialog, which) -> {
+                },
+                () -> {
                     mandatoryDialog = null;
                     activity.finish();
-                })
-                .show();
+                }, null);
     }
 
     private void showRestartDialog(boolean mandatory) {
         if (activity.isFinishing() || activity.isDestroyed() || isShowingDialog(restartDialog)) return;
 
         boolean english = InterfaceLanguagePlugin.isEnglish(activity);
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle(english ? "Update ready" : "Atualização pronta")
-                .setMessage(english
+        Runnable defer = () -> {
+            restartDialog = null;
+            restartDeferredThisSession = true;
+        };
+        restartDialog = AppUpdateDialog.show(activity,
+                english ? "Update ready" : "Atualização pronta",
+                english
                         ? "The new version of HiAnoter has been downloaded. Restart the app to finish installing."
-                        : "A nova versão do HiAnoter foi baixada. Reinicie o aplicativo para concluir a instalação.")
-                .setCancelable(!mandatory)
-                .setPositiveButton(english ? "Restart now" : "Reiniciar agora", (dialog, which) -> {
+                        : "A nova versão do HiAnoter foi baixada. Reinicie o aplicativo para concluir a instalação.",
+                english ? "Restart now" : "Reiniciar agora",
+                mandatory ? (english ? "Exit" : "Sair") : (english ? "Later" : "Depois"),
+                () -> {
                     restartDialog = null;
                     appUpdateManager.completeUpdate();
-                });
-
-        if (mandatory) {
-            builder.setNegativeButton(english ? "Exit" : "Sair", (dialog, which) -> {
-                restartDialog = null;
-                activity.finish();
-            });
-        } else {
-            builder.setNegativeButton(english ? "Later" : "Depois", (dialog, which) -> {
-                restartDialog = null;
-                restartDeferredThisSession = true;
-            });
-            builder.setOnCancelListener(dialog -> {
-                restartDialog = null;
-                restartDeferredThisSession = true;
-            });
-        }
-
-        restartDialog = builder.show();
+                },
+                mandatory ? () -> {
+                    restartDialog = null;
+                    activity.finish();
+                } : defer,
+                mandatory ? null : defer);
     }
 
     private void syncInstalledVersion() {
@@ -252,11 +244,11 @@ final class AppUpdateController {
         activeUpdateType = -1;
     }
 
-    private static boolean isShowingDialog(AlertDialog dialog) {
+    private static boolean isShowingDialog(Dialog dialog) {
         return dialog != null && dialog.isShowing();
     }
 
-    private static void dismissDialog(AlertDialog dialog) {
+    private static void dismissDialog(Dialog dialog) {
         if (isShowingDialog(dialog)) {
             dialog.dismiss();
         }

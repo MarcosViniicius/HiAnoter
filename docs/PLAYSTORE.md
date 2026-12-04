@@ -10,7 +10,7 @@ Guia unificado de lançamento e manutenção do **HiAnoter (`com.hianoter.app`)*
 |---|---|
 | **Nome do app** | HiAnoter |
 | **Pacote Android** | `com.hianoter.app` |
-| **Versão atual (`VERSION` / `build.gradle`)** | `versionName "1.2.9"` (lido de `VERSION`) · `versionCode 12` |
+| **Versão atual (`VERSION` / `build.gradle`)** | `versionName "1.3.0"` (lido de `VERSION`) · `versionCode 13` |
 | **API de destino** | `targetSdk 36` (Android 16) · ABIs `arm64-v8a`, `x86_64` (16 KB page size) |
 | **Idioma padrão** | Português (Brasil) — `pt-BR` (suporte também a `en`) |
 | **Categoria / Preço** | Produtividade · Gratuito (contém anúncios) |

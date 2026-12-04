@@ -9,13 +9,13 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from . import device as device_mod
 from .config import get_settings
 from .database import async_session
 from .events import hub
-from .models import Recording, RecordingStatus
+from .models import NotionExportStatus, Recording, RecordingStatus
 from .services.ffmpeg import FfmpegError, audio_extension, transcode_audio
 from .services.transcription import ensure_model, transcribe_sync
 
@@ -117,6 +117,14 @@ async def recover_stale_recordings() -> list[str]:
     from .models import RecordingStatus as _RS
 
     async with async_session() as db:
+        await db.execute(
+            update(Recording)
+            .where(Recording.notion_export_status == NotionExportStatus.EXPORTING.value)
+            .values(
+                notion_export_status=NotionExportStatus.FAILED.value,
+                notion_error_message="O envio para o Notion foi interrompido. Tente novamente.",
+            )
+        )
         result = await db.execute(
             select(Recording).where(
                 Recording.status.in_([_RS.TRANSCRIBING.value, _RS.SUMMARIZING.value, _RS.QUEUED.value])

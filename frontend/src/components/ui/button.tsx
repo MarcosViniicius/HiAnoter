@@ -12,7 +12,7 @@ const buttonVariants = cva(
         surface:
           "border border-line bg-surface text-ink hover:border-ink/25 hover:bg-surface2",
         ghost: "text-ink-soft hover:bg-ink/5 hover:text-ink",
-        danger: "bg-danger-fg text-white shadow-soft hover:opacity-90",
+        danger: "bg-danger text-white shadow-soft hover:bg-danger-hover",
         "danger-ghost": "text-danger-fg hover:bg-danger-bg",
       },
       size: {

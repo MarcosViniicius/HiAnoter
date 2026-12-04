@@ -149,25 +149,25 @@ export const MindmapPanel = memo(function MindmapPanel({
             {tr("Mapa mental")}
           </h2>
 
-          <div aria-label={tr("Modo do mapa")} role="group" className="col-span-2 row-start-2 grid min-w-0 grid-cols-5 gap-1 rounded-lg border border-line bg-surface2 p-1 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-max">
+          <div aria-label={tr("Modo do mapa")} role="group" className="col-span-2 row-start-2 flex min-w-0 flex-wrap gap-1 rounded-xl border border-line bg-surface2 p-1 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-max">
             <button
               type="button"
               onClick={() => setViewMode("radial")}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "radial"
                   ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
               )}
             >
               <Compass className="hidden size-3.5 sm:block" aria-hidden="true" />
-              <span className="truncate">Radial 360°</span>
+              <span>Radial 360°</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("horizontal")}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "horizontal"
                   ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
@@ -180,7 +180,7 @@ export const MindmapPanel = memo(function MindmapPanel({
               type="button"
               onClick={() => setViewMode("chart")}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "chart"
                   ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
@@ -193,7 +193,7 @@ export const MindmapPanel = memo(function MindmapPanel({
               type="button"
               onClick={() => setViewMode("outline")}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "outline"
                   ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",
@@ -206,7 +206,7 @@ export const MindmapPanel = memo(function MindmapPanel({
               type="button"
               onClick={() => setViewMode("mermaid")}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold transition-colors xs:px-2 xs:text-xs",
+                "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "mermaid"
                   ? "bg-accent-soft text-accent-ink"
                   : "text-ink-soft hover:text-ink",

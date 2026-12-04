@@ -71,7 +71,11 @@ async function runCase(options, test) {
       rec.llm_provider = url.searchParams.get('llm_provider');
       records.unshift(rec); return json(res, rec, 201);
     }
-    if (url.pathname === '/api/recordings') return json(res, records.map(({ documents, raw_transcript, transcript_segments, ...metadata }) => metadata));
+    if (url.pathname === '/api/recordings') {
+      const offset = Number(url.searchParams.get('offset')) || 0;
+      const limit = Number(url.searchParams.get('limit')) || 200;
+      return json(res, records.slice(offset, offset + limit).map(({ documents, raw_transcript, transcript_segments, ...metadata }) => metadata));
+    }
     const match = url.pathname.match(/^\/api\/recordings\/([^/]+)(?:\/(.*))?$/);
     if (match) {
       const rec = records.find(record => record.id === match[1]), action = match[2];
@@ -105,6 +109,10 @@ async function runCase(options, test) {
         return;
       }
       if (action === 'summarize' || action === 'mindmap') return json(res, rec);
+      if (action === 'export-notion') {
+        Object.assign(rec, { notion_export_status: 'EXPORTED', notion_page_url: 'https://www.notion.so/test-page', notion_error_message: null });
+        return json(res, rec);
+      }
       if (action === 'documents') return json(res, rec.documents);
       if (action === 'history') return json(res, { transcriptions: [], summaries: [] });
       if (action === 'audio') { res.writeHead(204); res.end(); return; }
@@ -170,4 +178,11 @@ async function openRecordingStudio(page) {
     .getByRole('button', { name: /^Gravar Áudio ao Vivo/ }).click();
 }
 
-module.exports = { runCase, openImport, openMenu, openAppSettings, openRecordingStudio, detail };
+async function chooseOption(control, value) {
+  await control.click();
+  const listboxId = await control.getAttribute('aria-controls');
+  const option = control.page().locator(`[id=${JSON.stringify(listboxId)}] [data-option-value=${JSON.stringify(value)}]`);
+  await option.click();
+}
+
+module.exports = { runCase, openImport, openMenu, openAppSettings, openRecordingStudio, detail, chooseOption };

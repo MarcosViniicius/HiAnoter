@@ -56,9 +56,25 @@ export default {
           faint: "#A29A88",
           line: "#3B362B",
         },
-        warn: { fg: "#D97706", bg: "rgb(var(--bg-subtle) / <alpha-value>)", line: "rgb(var(--border-line) / <alpha-value>)" },
-        danger: { fg: "#DC2626", bg: "rgb(var(--bg-subtle) / <alpha-value>)", line: "rgb(var(--border-line) / <alpha-value>)" },
-        success: { fg: "#16A34A", bg: "rgb(var(--bg-subtle) / <alpha-value>)", line: "rgb(var(--border-line) / <alpha-value>)" },
+        warn: {
+          DEFAULT: "#D97706",
+          fg: "rgb(var(--warn-fg) / <alpha-value>)",
+          bg: "rgb(var(--warn-bg) / <alpha-value>)",
+          line: "rgb(var(--warn-line) / <alpha-value>)",
+        },
+        danger: {
+          DEFAULT: "#B91C1C",
+          hover: "#991B1B",
+          fg: "rgb(var(--danger-fg) / <alpha-value>)",
+          bg: "rgb(var(--danger-bg) / <alpha-value>)",
+          line: "rgb(var(--danger-line) / <alpha-value>)",
+        },
+        success: {
+          DEFAULT: "rgb(var(--success-fg) / <alpha-value>)",
+          fg: "rgb(var(--success-fg) / <alpha-value>)",
+          bg: "rgb(var(--success-bg) / <alpha-value>)",
+          line: "rgb(var(--success-line) / <alpha-value>)",
+        },
       },
       fontFamily: {
         sans: [

@@ -286,6 +286,7 @@ export function SecurityConfigCard({
               <div className="relative">
                 <input
                   type={revealPw ? "text" : "password"}
+                  aria-label={tr("Nova senha")}
                   value={pw1}
                   onChange={(e) => setPw1(e.target.value)}
                   placeholder={tr("Nova senha (mín. 8)")}
@@ -303,6 +304,7 @@ export function SecurityConfigCard({
               </div>
               <input
                 type={revealPw ? "text" : "password"}
+                aria-label={tr("Confirmar senha")}
                 value={pw2}
                 onChange={(e) => setPw2(e.target.value)}
                 onKeyDown={(e) => {
@@ -387,7 +389,7 @@ export function SecurityConfigCard({
         {showTokenField && (
           <div className="space-y-2 rounded-xl border border-line/80 bg-surface2/50 p-3">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+              <label htmlFor="security-api-token" className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
                 {tr("Token de acesso")}
               </label>
               <div className="flex items-center gap-3">
@@ -416,6 +418,7 @@ export function SecurityConfigCard({
             </div>
             <div className="relative">
               <input
+                id="security-api-token"
                 type={revealToken ? "text" : "password"}
                 value={tokenCleared ? "" : rawToken}
                 onChange={(e) => onChange("auth_token", e.target.value)}
@@ -449,6 +452,8 @@ export function SecurityConfigCard({
             </p>
           </div>
           <input
+            id="security-webhook-url"
+            aria-label={tr("Webhook de integração")}
             type="url"
             value={values["webhook_url"] || ""}
             onChange={(e) => onChange("webhook_url", e.target.value)}
@@ -457,6 +462,8 @@ export function SecurityConfigCard({
           />
           <div className="relative">
             <input
+              id="security-webhook-secret"
+              aria-label={tr("Segredo HMAC do webhook")}
               type={revealWebhookSecret ? "text" : "password"}
               value={values["webhook_secret"] || ""}
               onChange={(e) => onChange("webhook_secret", e.target.value)}

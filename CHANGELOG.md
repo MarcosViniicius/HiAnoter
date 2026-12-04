@@ -5,7 +5,27 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ---
 
-## [Não publicado]
+## [1.3.0] — 2026-12-04
+
+### Adicionado
+
+- Modo “Só transcrever” para gravações e arquivos de áudio ou vídeo.
+- Exportação e atualização de sessões no Notion com transcrição, resumo, tarefas, notas de texto, mapas e gráficos.
+
+### Alterado
+
+- Seletores Liquid com busca de idioma, opções destacadas e navegação por teclado. Avisos do aplicativo para microfone, notificações, atualização e reinício acompanham o tema e o idioma.
+- Cabeçalho, estúdio ao vivo, menus e configurações adaptados a telas estreitas e áreas seguras. Campos acessíveis, alvos de toque maiores e movimento reduzido nos controles afetados.
+- Detalhe abre no resultado relevante, com player compacto, ação de exportar e controles de mapa mais fáceis de tocar.
+- Biblioteca preserva busca, filtro, rolagem e foco ao voltar do detalhe, com filtro de falhas e renderização adiada dos cartões fora da tela.
+- Primeira configuração oferece transcrição offline. O fluxo por documentos começa pelos materiais, e a importação no modo Só transcrever prioriza arquivo e idioma.
+- Configurações oferecem atalhos para motores e integrações. O backup distingue preferências e sessões e avisa quando o JSON inclui chaves de API.
+
+### Corrigido
+
+- Anexos, anotações com marcador de tempo e opções da gravação ao vivo são salvos no aparelho ou navegador e recuperados junto com o áudio após uma interrupção.
+- Falhas no envio de materiais retomam o mesmo rascunho. Se a síntese falhar ao entrar na fila, a interface oferece uma nova tentativa e acesso ao rascunho salvo.
+- Sessão expirada durante o envio identifica o servidor e orienta a retomar o envio após entrar. Erros de processamento são mais legíveis nos dois temas e levam à configuração pertinente quando disponível.
 
 ## [1.2.9] — 2026-12-04
 

@@ -1,5 +1,6 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { TranscriptionLanguageSelect } from "./TranscriptionLanguageSelect";
 import { AudioPreprocessingOption } from "./AudioPreprocessingOption";
 import { useProcessRecording } from "@/hooks/queries";
@@ -32,20 +33,22 @@ import { isNativeApp, nativeAudioRecorder } from "@/lib/platform";
 import { getRecordingProfile, RECORDING_PROFILES } from "@/lib/recording-profiles";
 import { cn } from "@/lib/utils";
 import { createUploadSession, runUploadSession } from "@/lib/upload-session";
+import { PermissionPrompt } from "./PermissionPrompt";
 
 export function LiveRecordingStudio({
+  transcriptOnly = false,
   onCompleted,
   onOpenSettings: _onOpenSettings,
 }: {
+  transcriptOnly?: boolean;
   onCompleted: (recordingId: string) => void;
   onOpenSettings?: () => void;
 }) {
   useUiLanguage();
+  const queryClient = useQueryClient();
   const engines = useProcessingEngines();
   const { data: settingsData } = engines.settings;
   const currentLanguage = (settingsData?.settings.find((s) => s.key === "whisper_language")?.value as string) || "";
-  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
-  const [audioPreprocessing, setAudioPreprocessing] = useState(false);
   const processRecording = useProcessRecording();
   const volumeLevel = useLiveVolume();
 
@@ -54,7 +57,10 @@ export function LiveRecordingStudio({
     durationSeconds,
     attachedDocuments,
     sessionNotes,
+    customTitle,
     selectedStyle,
+    languageOverride,
+    audioPreprocessing,
     recordingProfile,
     isNativeRecorder,
     isStudioOpen,
@@ -66,20 +72,22 @@ export function LiveRecordingStudio({
     pauseRecording,
     resumeRecording,
     stopAndFinalize,
+    draftBackupFailed,
     cancelRecording,
     acknowledgeRecording,
     addLiveNote,
     removeLiveNote,
     attachLiveDocument,
     removeLiveDocument,
+    setCustomTitle,
     setSelectedStyle,
+    setLanguageOverride,
+    setAudioPreprocessing,
     closeStudio,
     clearError,
   } = useLiveRecording();
 
-  useEffect(() => {
-    if (!isStudioOpen && status === "idle") setAudioPreprocessing(false);
-  }, [isStudioOpen, status]);
+  const generationProvider = transcriptOnly ? "none" : settingsData ? engines.generation?.id : undefined;
 
   useEffect(() => {
     if (!isStudioOpen || !isNativeApp()) return;
@@ -101,10 +109,36 @@ export function LiveRecordingStudio({
   }, [isStudioOpen]);
 
   const [activeTab, setActiveTab] = useState<"notes" | "docs" | "style" | "motor">("notes");
-  const [customTitle, setCustomTitle] = useState("");
+  const wasStudioOpenRef = useRef(false);
+  const autoSwitchedHydratedDocsRef = useRef(false);
+  useEffect(() => {
+    if (transcriptOnly) setActiveTab((tab) => (tab === "style" ? "notes" : tab));
+  }, [transcriptOnly]);
+  useEffect(() => {
+    if (isStudioOpen && !wasStudioOpenRef.current) {
+      if (attachedDocuments.length > 0 && sessionNotes.length === 0) {
+        setActiveTab("docs");
+      } else if (sessionNotes.length > 0 && attachedDocuments.length === 0) {
+        setActiveTab("notes");
+      }
+    }
+    wasStudioOpenRef.current = isStudioOpen;
+  }, [isStudioOpen, attachedDocuments.length, sessionNotes.length]);
+  useEffect(() => {
+    if (
+      !autoSwitchedHydratedDocsRef.current &&
+      attachedDocuments.length > 0 &&
+      sessionNotes.length === 0 &&
+      activeTab === "notes"
+    ) {
+      autoSwitchedHydratedDocsRef.current = true;
+      setActiveTab("docs");
+    }
+  }, [attachedDocuments.length, sessionNotes.length, activeTab]);
   const [noteInput, setNoteInput] = useState("");
   const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [enablingNotifications, setEnablingNotifications] = useState(false);
+  const [permissionPrompt, setPermissionPrompt] = useState<"microphone" | "notifications" | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
   const [finishStep, setFinishStep] = useState<string>("");
   const [pendingSession, setPendingSession] = useState<Awaited<ReturnType<typeof stopAndFinalize>>>(null);
@@ -138,7 +172,7 @@ export function LiveRecordingStudio({
         uploadSessionRef.current = createUploadSession();
         attemptRef.current = null;
         setFinishError(null);
-        setAudioPreprocessing(false);
+        autoSwitchedHydratedDocsRef.current = false;
         engines.setAudio(undefined);
         engines.setGeneration(undefined);
         cancelRecording();
@@ -156,14 +190,29 @@ export function LiveRecordingStudio({
   const isCompiling = status === "finishing";
   const activeProfileOption = getRecordingProfile(recordingProfile);
 
-  const handleStart = async () => {
+  const handleStart = async (permissionConfirmed = false) => {
     if (finishingRef.current || pendingSession) return;
+    if (isNativeRecorder && !permissionConfirmed) {
+      const needsPrompt = await nativeAudioRecorder.requiresMicrophonePermission().catch(() => false);
+      if (!studioRef.current) return;
+      if (needsPrompt) {
+        setPermissionPrompt("microphone");
+        return;
+      }
+    }
     setFinishError(null);
     try {
       await startRecording();
     } catch {
       // Error handled in context
     }
+  };
+
+  const allowRecordingNotifications = () => {
+    setEnablingNotifications(true);
+    void enableNotifications().catch(error => toast.error(tr("Não foi possível ativar as notificações"), {
+      description: error?.message,
+    })).finally(() => setEnablingNotifications(false));
   };
 
   const handleAddNote = (e: React.FormEvent) => {
@@ -207,13 +256,13 @@ export function LiveRecordingStudio({
         }] : [],
         uploadAudio: () => uploadRecording.mutateAsync({
           file: sessionData.audioFile,
-          title: customTitle.trim() || undefined,
+          title: sessionData.title.trim() || undefined,
           deferred: true,
           summaryStyle: sessionData.summaryStyle,
           transcriptionProvider: engines.transcription?.id,
-          llmProvider: settingsData ? engines.generation?.id : undefined,
-          language: languageOverride ?? currentLanguage,
-          audioPreprocessing,
+          llmProvider: generationProvider,
+          language: sessionData.languageOverride ?? currentLanguage,
+          audioPreprocessing: sessionData.audioPreprocessing,
           whisperModel: engines.transcription?.model,
         }),
         uploadFile: (recordingId, file) => uploadDocument.mutateAsync({ recordingId, file }),
@@ -225,20 +274,22 @@ export function LiveRecordingStudio({
       const recordingId = await runUploadSession(uploadSessionRef.current, {
         ...attemptRef.current,
         process: attemptRef.current.processImmediately ? (id) => processRecording.mutateAsync({
-          id, summaryStyle: sessionData.summaryStyle, language: languageOverride ?? currentLanguage,
+          id, summaryStyle: sessionData.summaryStyle, language: sessionData.languageOverride ?? currentLanguage,
           transcriptionProvider: settingsData ? engines.transcription?.id : undefined,
           whisperModel: settingsData ? engines.transcription?.model : undefined,
-          llmProvider: settingsData ? engines.generation?.id : undefined,
-          audioPreprocessing,
+          llmProvider: generationProvider,
+          audioPreprocessing: sessionData.audioPreprocessing,
         }) : undefined,
       });
       await acknowledgeRecording();
+      await queryClient.invalidateQueries({ queryKey: ["recording", recordingId] });
+      await queryClient.invalidateQueries({ queryKey: ["recording_documents", recordingId] });
+      await queryClient.invalidateQueries({ queryKey: ["recordings"] });
       setPendingSession(null);
       uploadSessionRef.current = createUploadSession();
       attemptRef.current = null;
-      setCustomTitle("");
+      autoSwitchedHydratedDocsRef.current = false;
       setNoteInput("");
-      setAudioPreprocessing(false);
       engines.setAudio(undefined);
       engines.setGeneration(undefined);
       closeStudio();
@@ -259,14 +310,14 @@ export function LiveRecordingStudio({
       role="dialog"
       aria-modal="true"
       aria-labelledby="studio-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 sm:p-4"
+      className="liquid-fullscreen-dialog fixed inset-0 z-50 flex items-center justify-center bg-black/55"
     >
       <div
         ref={studioRef}
         className="liquid-sheet relative flex h-full w-full max-w-3xl flex-col overflow-hidden rounded-none border-0 border-line bg-paper sm:h-[min(90dvh,780px)] sm:rounded-3xl sm:border"
       >
         {/* Header */}
-        <div className="app-header flex shrink-0 items-center justify-between border-b border-line bg-surface">
+        <div className="liquid-dialog-header flex shrink-0 items-center justify-between border-b border-line">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <span
               className={cn(
@@ -285,7 +336,7 @@ export function LiveRecordingStudio({
             <div className="min-w-0">
               <h2 id="studio-title" className="text-sm font-semibold leading-snug text-ink sm:text-base">
                 {isIdle || isReady
-                  ? tr("Estúdio de Gravação ao Vivo")
+                  ? tr(transcriptOnly ? "Só transcrever" : "Estúdio de Gravação ao Vivo")
                   : isCompiling
                   ? tr("Finalizando Gravação…")
                   : isStarting
@@ -349,20 +400,33 @@ export function LiveRecordingStudio({
           {finishError && <div role="alert" className="rounded-xl border border-danger-line bg-danger-bg p-3.5 text-xs text-danger-fg">
             {finishError}
           </div>}
+          {draftBackupFailed && (
+            <p role="alert" className="rounded-xl border border-warn-line bg-warn-bg p-3.5 text-xs text-warn-fg">
+              {tr("Não foi possível salvar a cópia local dos anexos e das anotações. Mantenha o aplicativo aberto e salve a gravação ao finalizar.")}
+            </p>
+          )}
 
           {/* Setup Card: Ready to Start */}
-          {(pendingSession || isFinishing || isReady || isCompiling) && (
+          {(pendingSession || isFinishing || isReady || isCompiling) && (() => {
+            const readyDocsCount = pendingSession ? pendingSession.documents.length : attachedDocuments.length;
+            const readyNotesCount = pendingSession ? pendingSession.notes.length : sessionNotes.length;
+            return (
             <section className="rounded-2xl border border-line bg-surface p-5 space-y-3" role="status">
               <h3 className="font-semibold text-ink">{tr("Áudio gravado")}</h3>
               <p className="text-sm text-ink-soft">{isFinishing || isCompiling ? finishStep || "Finalizando a captura de áudio…" : pendingSession ? tr("O áudio e os materiais continuam disponíveis nesta sessão. Tentar novamente retoma a etapa que falhou.") : tr("Gravação de {0} pronta para salvar. O microfone foi desligado.", { 0: formatDuration(durationSeconds) })}</p>
-              {pendingSession && <p className="text-xs text-ink-faint">{pendingSession.documents.length}{" "}{tr("documento(s) ·")}{" "}{pendingSession.notes.length}{" "}{tr("anotação(ões)")}</p>}
-              {!isFinishing && !isCompiling && <ProcessingEngineFields engines={engines} />}
+              {(Boolean(pendingSession) || readyDocsCount > 0 || readyNotesCount > 0) && (
+                <p className="text-xs font-medium text-accent-ink">
+                  {readyDocsCount}{" "}{tr("documento(s) ·")}{" "}{readyNotesCount}{" "}{tr("anotação(ões)")}
+                </p>
+              )}
+              {!isFinishing && !isCompiling && <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />}
               {!isFinishing && !isCompiling && (pendingSession ? <Button onClick={() => void handleFinalize(true)}>{tr("Tentar enviar novamente")}</Button> : <div className="flex flex-wrap gap-3">
-                <Button onClick={() => void handleFinalize(true)}>{tr("Salvar e Processar")}</Button>
+                <Button onClick={() => void handleFinalize(true)}>{tr(transcriptOnly ? "Salvar e transcrever" : "Salvar e Processar")}</Button>
                 <Button variant="surface" onClick={() => void handleFinalize(false)}>{tr("Salvar como Rascunho")}</Button>
               </div>)}
             </section>
-          )}
+            );
+          })()}
           {isIdle && !pendingSession && !isFinishing && (
             <div className="space-y-3">
               <section className="flex flex-wrap items-center gap-3 rounded-xl border border-accent-line bg-accent-soft p-3.5 sm:p-4">
@@ -373,14 +437,14 @@ export function LiveRecordingStudio({
                   <h3 className="font-semibold text-ink">{tr("Pronto para gravar")}</h3>
                   <p className="text-xs text-ink-soft">{tr("Faça anotações e anexe arquivos durante a gravação.")}</p>
                 </div>
-                <Button size="lg" onClick={handleStart} className="w-full sm:w-auto">
+                <Button size="lg" onClick={() => void handleStart()} className="w-full sm:w-auto">
                   <Play className="size-4 fill-current" />
                   {tr("Iniciar Gravação Agora")}
                 </Button>
               </section>
 
               <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
-                <ProcessingEngineFields engines={engines} />
+                <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />
                 <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} />
               </section>
 
@@ -487,13 +551,13 @@ export function LiveRecordingStudio({
               </div>
 
               {/* Controls */}
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2.5">
                 {isStarting ? (
                   <Button
                     variant="surface"
-                    size="sm"
+                    size="md"
                     onClick={cancelRecording}
-                    className="rounded-xl"
+                    className="min-h-11 rounded-xl sm:min-h-10"
                   >
                     <X className="h-4 w-4 mr-1 text-danger-fg" />
                     {tr("Cancelar")}
@@ -501,10 +565,10 @@ export function LiveRecordingStudio({
                 ) : isRecording ? (
                   <Button
                     variant="surface"
-                    size="sm"
+                    size="md"
                     onClick={pauseRecording}
                     disabled={isFinishing}
-                    className="rounded-xl"
+                    className="min-h-11 flex-1 rounded-xl sm:min-h-10 sm:flex-initial"
                   >
                     <Pause className="h-4 w-4 mr-1 text-amber-600 dark:text-amber-400" />
                     {tr("Pausar Gravação")}
@@ -512,10 +576,10 @@ export function LiveRecordingStudio({
                 ) : isPaused ? (
                   <Button
                     variant="surface"
-                    size="sm"
+                    size="md"
                     onClick={resumeRecording}
                     disabled={isFinishing}
-                    className="rounded-xl"
+                    className="min-h-11 flex-1 rounded-xl sm:min-h-10 sm:flex-initial"
                   >
                     <Play className="h-4 w-4 mr-1 text-emerald-600 dark:text-emerald-400 fill-current" />
                     {tr("Retomar Gravação")}
@@ -526,35 +590,24 @@ export function LiveRecordingStudio({
                   <>
                     <Button
                       variant="primary"
-                      size="sm"
+                      size="md"
                       onClick={() => handleFinalize(true)}
                       disabled={isFinishing}
-                      className="rounded-xl shadow-soft"
+                      className="min-h-11 flex-1 rounded-xl shadow-soft sm:min-h-10 sm:flex-initial"
                     >
                       <Square className="h-4 w-4 mr-1 fill-current" />
-                      {tr("Finalizar e Processar")}
+                      {tr(transcriptOnly ? "Salvar e transcrever" : "Finalizar e Processar")}
                     </Button>
 
                     <Button
                       variant="surface"
-                      size="sm"
+                      size="md"
                       onClick={() => handleFinalize(false)}
                       disabled={isFinishing}
-                      className="rounded-xl text-xs"
+                      className="min-h-11 w-full rounded-xl text-xs sm:min-h-10 sm:w-auto"
                       title={tr("Salva o áudio como rascunho para processar depois")}
                     >
                       {tr("Salvar como Rascunho")}
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={discardRecording}
-                      disabled={isFinishing}
-                      className="rounded-xl text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
-                    >
-                      <Trash2 className="h-4 w-4 mr-1" />
-                      {tr("Descartar")}
                     </Button>
                   </>
                 )}
@@ -611,12 +664,12 @@ export function LiveRecordingStudio({
                 </div>
               )}
             </div>
-          ) : <div className="space-y-2 text-xs text-ink-soft">
+          ) : <div className="liquid-surface space-y-2 rounded-2xl border border-line bg-surface p-3 text-xs text-ink-soft sm:p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-ink">{tr("Notificações de gravação")}</span>
               <Button variant="surface" size="sm" className="min-h-11 sm:min-h-0" disabled={enablingNotifications || notificationPermission === "unsupported" || notificationPermission === "denied"} onClick={() => {
-                setEnablingNotifications(true);
-                void enableNotifications().catch(error => toast.error(tr("Não foi possível ativar as notificações"), { description: error?.message })).finally(() => setEnablingNotifications(false));
+                if (notificationPermission === "default") setPermissionPrompt("notifications");
+                else allowRecordingNotifications();
               }}>
                 <Bell className="mr-1.5 h-4 w-4" />
                 {enablingNotifications ? tr("Aguardando permissão…") : notificationPermission === "granted" ? tr("Atualizar notificações") : notificationPermission === "denied" ? tr("Notificações bloqueadas") : notificationPermission === "unsupported" ? tr("Indisponíveis neste navegador") : tr("Ativar notificações")}
@@ -628,14 +681,15 @@ export function LiveRecordingStudio({
           <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isFinishing || Boolean(pendingSession)} />
 
           {/* Multimodal Context Tabs During Recording */}
-          <fieldset disabled={isFinishing || Boolean(pendingSession)} className="min-w-0 space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="border-b border-line pb-2">
               <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                 <button
                   type="button"
+                  disabled={isFinishing}
                   onClick={() => setActiveTab("notes")}
                   className={cn(
-                    "min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
+                    "min-h-11 sm:min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
                     activeTab === "notes"
                       ? "bg-accent text-white"
                       : "bg-surface text-ink-soft hover:text-ink",
@@ -645,9 +699,10 @@ export function LiveRecordingStudio({
                 </button>
                 <button
                   type="button"
+                  disabled={isFinishing}
                   onClick={() => setActiveTab("docs")}
                   className={cn(
-                    "min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
+                    "min-h-11 sm:min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
                     activeTab === "docs"
                       ? "bg-accent text-white"
                       : "bg-surface text-ink-soft hover:text-ink",
@@ -657,9 +712,10 @@ export function LiveRecordingStudio({
                 </button>
                 {!isIdle && !pendingSession && !isReady && <button
                   type="button"
+                  disabled={isFinishing}
                   onClick={() => setActiveTab("motor")}
                   className={cn(
-                    "min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3 flex items-center gap-1.5",
+                    "min-h-11 sm:min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3 flex items-center gap-1.5",
                     activeTab === "motor"
                       ? "bg-accent text-white"
                       : "bg-surface text-ink-soft hover:text-ink",
@@ -668,21 +724,23 @@ export function LiveRecordingStudio({
                   <Sparkles className="h-3.5 w-3.5" />
                   {tr("Motores")}
                 </button>}
-                <button
+                {!transcriptOnly && <button
                   type="button"
+                  disabled={isFinishing}
                   onClick={() => setActiveTab("style")}
                   className={cn(
-                    "min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
+                    "min-h-11 sm:min-h-10 min-w-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-3",
                     activeTab === "style"
                       ? "bg-accent text-white"
                       : "bg-surface text-ink-soft hover:text-ink",
                   )}
                 >
                   {tr("Estilo do Resumo")}
-                </button>
+                </button>}
               </div>
             </div>
 
+            <fieldset disabled={isFinishing || Boolean(pendingSession)} className="min-w-0 space-y-3">
             {/* TAB 1: NOTES */}
             {activeTab === "notes" && (
               <div className="space-y-3 animate-fade-in">
@@ -694,11 +752,12 @@ export function LiveRecordingStudio({
                     <input
                       value={noteInput}
                       onChange={(e) => setNoteInput(e.target.value)}
+                      aria-label={tr("Anotação com marcador de tempo")}
                       placeholder={tr("Pontos importantes ou decisões…")}
-                      className="flex-1 min-w-0 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                      className="flex-1 min-w-0 min-h-11 sm:min-h-9 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                     />
                   </div>
-                  <Button type="submit" variant="primary" size="sm" className="w-full sm:w-auto shrink-0 justify-center">
+                  <Button type="submit" variant="primary" size="sm" className="min-h-11 sm:min-h-9 w-full sm:w-auto shrink-0 justify-center">
                     <Plus className="h-3.5 w-3.5" />
                     {tr("Anotar")}
                   </Button>
@@ -782,18 +841,19 @@ export function LiveRecordingStudio({
 
             {activeTab === "motor" && !isIdle && !pendingSession && !isReady && (
               <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
-                <ProcessingEngineFields engines={engines} disabled={isFinishing} />
+                <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} disabled={isFinishing} />
                 <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isFinishing} />
               </section>
             )}
 
           {/* TAB 4: SUMMARY STYLE */}
-          {activeTab === "style" && (
+          {!transcriptOnly && activeTab === "style" && (
             <div className="animate-fade-in pt-1">
               <SummaryStyleSelector value={selectedStyle} onChange={setSelectedStyle} />
             </div>
           )}
-        </fieldset>
+            </fieldset>
+          </div>
       </div>
 
       {!isIdle && (
@@ -803,6 +863,20 @@ export function LiveRecordingStudio({
       )}
 
       <EngineConfigurationDialog engines={engines} />
+      {permissionPrompt === "microphone" && (
+        <PermissionPrompt icon={<Mic className="size-6" />} title={tr("Acesso ao microfone")}
+          description={tr("O microfone é usado para gravar o áudio desta sessão. A gravação começa após sua autorização.")}
+          confirmLabel={tr("Permitir microfone")}
+          onClose={() => setPermissionPrompt(null)}
+          onConfirm={() => { setPermissionPrompt(null); void handleStart(true); }} />
+      )}
+      {permissionPrompt === "notifications" && (
+        <PermissionPrompt icon={<Bell className="size-6" />} title={tr("Ativar notificações")}
+          description={tr("Nos navegadores compatíveis, pause, retome ou finalize pela notificação.")}
+          confirmLabel={tr("Permitir notificações")}
+          onClose={() => setPermissionPrompt(null)}
+          onConfirm={() => { setPermissionPrompt(null); allowRecordingNotifications(); }} />
+      )}
     </div>
   </div>
 );

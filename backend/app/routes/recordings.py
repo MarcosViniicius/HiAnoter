@@ -13,7 +13,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import device as device_mod
@@ -1547,15 +1547,17 @@ async def export_notion(recording_id: str, db: DbSession) -> RecordingDetail:
     if rec.status != RecordingStatus.COMPLETED.value:
         raise HTTPException(status_code=409, detail="A gravação precisa estar COMPLETED para exportar.")
 
-    if rec.notion_export_status == NotionExportStatus.EXPORTING.value:
-        raise HTTPException(status_code=409, detail="Exportação em andamento — aguarde (evita páginas duplicadas).")
-    if rec.notion_export_status == NotionExportStatus.EXPORTED.value:
-        if rec.notion_page_url:
-            return RecordingDetail.model_validate(rec)
-        raise HTTPException(status_code=409, detail="Exportação já concluída anteriormente.")
-
-    rec.notion_export_status = NotionExportStatus.EXPORTING.value
-    rec.notion_error_message = None
+    claimed = await db.execute(
+        update(Recording)
+        .where(
+            Recording.id == recording_id,
+            Recording.status == RecordingStatus.COMPLETED.value,
+            Recording.notion_export_status.is_distinct_from(NotionExportStatus.EXPORTING.value),
+        )
+        .values(notion_export_status=NotionExportStatus.EXPORTING.value, notion_error_message=None)
+    )
+    if not claimed.rowcount:
+        raise HTTPException(status_code=409, detail="A sessão está em processamento ou já está sendo exportada.")
     await db.commit()
     await publish_event(recording_id, "notion_updated", {
         "title": rec.title,

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Check, FileAudio, ListChecks, Loader2, Search, X } from "lucide-react";
 import { AdPlacement } from "@/components/AdPlacement";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useToast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
@@ -26,10 +27,60 @@ const filters = {
   ALL: () => true,
   COMPLETED: (rec: Recording) => rec.status === "COMPLETED",
   ACTIVE: (rec: Recording) => isActive(rec.status),
+  FAILED: (rec: Recording) => rec.status === "FAILED",
   MATERIALS: (rec: Recording) => rec.execution_mode === "MATERIALS",
   DRAFT: (rec: Recording) => rec.status === "DRAFT",
 };
-type LibraryFilter = keyof typeof filters;
+export type LibraryFilter = keyof typeof filters;
+
+const LIBRARY_STATE_KEY = "hianoter_library_state";
+
+interface PersistedLibraryState {
+  search: string;
+  filter: LibraryFilter;
+  scrollTop: number;
+  lastSelectedId: string | null;
+}
+
+let memoryLibraryState: PersistedLibraryState = (() => {
+  try {
+    const raw = sessionStorage.getItem(LIBRARY_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedLibraryState>;
+      const validFilter = parsed.filter && parsed.filter in filters ? parsed.filter : "ALL";
+      return {
+        search: typeof parsed.search === "string" ? parsed.search : "",
+        filter: validFilter,
+        scrollTop: typeof parsed.scrollTop === "number" ? parsed.scrollTop : 0,
+        lastSelectedId: typeof parsed.lastSelectedId === "string" ? parsed.lastSelectedId : null,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { search: "", filter: "ALL", scrollTop: 0, lastSelectedId: null };
+})();
+
+function persistLibraryState(patch: Partial<PersistedLibraryState>) {
+  memoryLibraryState = { ...memoryLibraryState, ...patch };
+  try {
+    sessionStorage.setItem(LIBRARY_STATE_KEY, JSON.stringify(memoryLibraryState));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getLibraryViewState(): PersistedLibraryState {
+  return memoryLibraryState;
+}
+
+export function updateLibraryScroll(scrollTop: number) {
+  persistLibraryState({ scrollTop });
+}
+
+export function presetLibraryFilter(filter: LibraryFilter) {
+  persistLibraryState({ filter, search: "", scrollTop: 0, lastSelectedId: null });
+}
 
 export function RecordingLibrary({
   onSelect,
@@ -42,10 +93,24 @@ export function RecordingLibrary({
   const queryClient = useQueryClient();
   const recordingsQuery = useRecordings();
   const recordings = recordingsQuery.data ?? emptyRecordings;
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<LibraryFilter>("ALL");
+  const [search, setSearchState] = useState(() => memoryLibraryState.search);
+  const [filter, setFilterState] = useState<LibraryFilter>(() => memoryLibraryState.filter);
   const [managing, setManaging] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
+
+  const setSearch = (next: string) => {
+    setSearchState(next);
+    persistLibraryState({ search: next, scrollTop: 0 });
+  };
+  const setFilter = (next: LibraryFilter) => {
+    setFilterState(next);
+    persistLibraryState({ filter: next, scrollTop: 0 });
+  };
+
+  useEffect(() => {
+    setSearchState(memoryLibraryState.search);
+    setFilterState(memoryLibraryState.filter);
+  }, []);
   const term = search.trim().toLowerCase();
   const debouncedSearch = useDebouncedValue(search.trim(), 300);
   const searchResults = useRecordingSearch(debouncedSearch);
@@ -60,9 +125,8 @@ export function RecordingLibrary({
   const deleteAll = useDeleteAllRecordings();
   const loadMore = useLoadMoreRecordings();
   const deleting = deleteSelected.isPending || deleteAll.isPending;
-  const canLoadMore =
-    !term && recordings.length >= RECORDINGS_PAGE_SIZE &&
-    (loadMore.data?.length ?? RECORDINGS_PAGE_SIZE) >= RECORDINGS_PAGE_SIZE;
+  const countMayBePartial = recordings.length >= RECORDINGS_PAGE_SIZE && (loadMore.data?.length ?? RECORDINGS_PAGE_SIZE) >= RECORDINGS_PAGE_SIZE;
+  const canLoadMore = !term && countMayBePartial;
 
   const stopManaging = () => {
     setManaging(false);
@@ -112,7 +176,7 @@ export function RecordingLibrary({
           {tr("Biblioteca")}
           {recordings.length > 0 && (
             <span className="rounded-full bg-accent-soft px-2.5 py-1 font-sans text-xs font-semibold tabular-nums text-accent-ink">
-              {recordings.length}
+              {countMayBePartial ? tr("{0} carregadas", { 0: recordings.length }) : recordings.length}
             </span>
           )}
         </h1>
@@ -155,18 +219,20 @@ export function RecordingLibrary({
           )}
         </div>
         {recordings.length > 0 && (
-          <select
-            aria-label={tr("Filtrar gravações")}
+          <Select<LibraryFilter>
+            ariaLabel={tr("Filtrar gravações")}
             value={filter}
-            onChange={(e) => setFilter(e.target.value as LibraryFilter)}
-            className="min-h-11 max-w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink"
-          >
-            <option value="ALL">{tr("Todas")}</option>
-            <option value="COMPLETED">{tr("Concluídas")}</option>
-            <option value="ACTIVE">{tr("Em andamento")}</option>
-            <option value="MATERIALS">{tr("Documentos")}</option>
-            <option value="DRAFT">{tr("Rascunhos")}</option>
-          </select>
+            onChange={setFilter}
+            className="sm:w-48"
+            options={[
+              { value: "ALL", label: tr("Todas") },
+              { value: "COMPLETED", label: tr("Concluídas") },
+              { value: "ACTIVE", label: tr("Em andamento") },
+              { value: "FAILED", label: tr("Falhas") },
+              { value: "MATERIALS", label: tr("Documentos") },
+              { value: "DRAFT", label: tr("Rascunhos") },
+            ]}
+          />
         )}
       </div>
 
@@ -206,8 +272,16 @@ export function RecordingLibrary({
             <button
               key={rec.id}
               type="button"
+              data-recording-id={rec.id}
               aria-pressed={managing ? checked.has(rec.id) : undefined}
-              onClick={() => managing ? toggleChecked(rec.id) : onSelect(rec.id)}
+              onClick={() => {
+                if (managing) {
+                  toggleChecked(rec.id);
+                } else {
+                  persistLibraryState({ lastSelectedId: rec.id });
+                  onSelect(rec.id);
+                }
+              }}
               className="liquid-surface liquid-control liquid-library-card group flex min-w-0 flex-col justify-between rounded-2xl border border-line bg-surface p-4 text-left hover:border-accent/45 touch-tap"
             >
               <div className="space-y-2.5">

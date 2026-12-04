@@ -2,6 +2,12 @@
 
 Este arquivo define a arquitetura, os limites de modificação, os contratos críticos e os comandos exatos para qualquer agente de IA (ou desenvolvedor) desenvolver, testar, compilar e fazer deploy do **HiAnoter** nas versões **Desktop/Web** e **Mobile/Android**.
 
+### Regras de interface
+
+- Leia o [sistema de design do HiAnoter](DESIGN.md) antes de criar ou alterar telas, estilos, textos de interface ou diálogos Android. Consulte também as [regras de design para agentes](.agents/rules/design-rules.md).
+- Reutilize os tokens e componentes Liquid. Preserve a navegação, os dados e os recursos existentes fora do escopo solicitado. Atualize o documento de design quando mudar um padrão compartilhado.
+- Revise as telas afetadas no claro e no escuro, em celular, tablet e desktop. Use teclado e toque, confira textos longos, movimento reduzido, áreas seguras e Voltar. Para diálogos, permissões e fluxos de atualização Android, valide também no emulador ou aparelho.
+
 ---
 
 ## 1. Visão Geral da Arquitetura Compartilhada

@@ -41,7 +41,7 @@ export function Tabs({
       aria-label="Seções da gravação"
       onKeyDown={handleKeyDown}
       className={cn(
-        "liquid-tabbar grid grid-cols-3 gap-1 rounded-2xl border border-line bg-surface p-1 md:flex md:flex-wrap md:items-center",
+        "liquid-tabbar flex max-w-full min-w-0 items-center gap-1 overflow-x-auto no-scrollbar rounded-2xl border border-line bg-surface p-1 md:flex-wrap",
         className,
       )}
     >
@@ -58,9 +58,12 @@ export function Tabs({
             aria-controls="recording-tab-panel"
             aria-selected={active}
             tabIndex={active ? 0 : -1}
-            onClick={() => onChange(tab.id)}
+            onClick={(e) => {
+              onChange(tab.id);
+              e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }}
             className={cn(
-              "liquid-control relative flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 text-xs font-medium focus-visible:ring-inset md:gap-2 md:px-3 md:text-[13px]",
+              "liquid-control relative flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium focus-visible:ring-inset md:gap-2 md:px-3 md:text-[13px]",
               active
                 ? "bg-accent-soft font-semibold text-accent-ink"
                 : "text-ink-soft hover:bg-subtle/80 hover:text-ink",

@@ -88,6 +88,11 @@ export function LiveRecordingBar({ onFinalize }: { onFinalize?: () => void }) {
                 {formatDuration(durationSeconds)}
               </span>
               <span className="sm:hidden text-xs text-ink-soft">{isRecording ? tr("Gravando") : isPaused ? tr("Pausada") : isReady ? tr("Áudio gravado") : tr("Aguarde…")}</span>
+              {(attachedDocuments.length > 0 || sessionNotes.length > 0) && (
+                <span className="md:hidden rounded-full bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-ink">
+                  +{attachedDocuments.length + sessionNotes.length}
+                </span>
+              )}
             </button>
 
             {/* Live Audio Visualizer Bars */}

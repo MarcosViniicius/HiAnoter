@@ -151,6 +151,7 @@ def check_markdown_links() -> None:
     md_files = [
         ROOT / "README.md",
         ROOT / "AGENTS.md",
+        ROOT / "DESIGN.md",
         ROOT / "llms.txt",
         ROOT / "CHANGELOG.md",
         *sorted((ROOT / "docs").glob("*.md")),

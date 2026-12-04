@@ -74,7 +74,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  mask: url("./assets/hianoter-mark.png") center / contain no-repeat;
+  mask: url("./assets/hianoter-mark.webp") center / contain no-repeat;
   pointer-events: none;
 }
 

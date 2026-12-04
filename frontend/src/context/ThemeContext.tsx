@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { syncNativeUiTheme } from "@/lib/platform";
 
 export type Theme = "system" | "dark" | "light";
 
@@ -36,6 +37,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const resolvedTheme: "dark" | "light" = theme === "system" ? (systemDark ? "dark" : "light") : theme;
+
+  useEffect(() => { syncNativeUiTheme(theme); }, [theme]);
 
   // Atualiza classes do DOM
   useEffect(() => {

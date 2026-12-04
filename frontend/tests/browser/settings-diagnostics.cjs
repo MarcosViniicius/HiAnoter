@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { runCase, openAppSettings } = require('./fixture.cjs');
+const { runCase, openAppSettings, chooseOption } = require('./fixture.cjs');
 const { artifacts } = require('./runtime.cjs');
 const path = require('node:path');
 
@@ -14,7 +14,7 @@ async function openSettings(page) {
 (async () => {
   await runCase({ diagnostics: ({ res, json }) => json(res, success) }, async ({ page, calls }) => {
     const dialog = await openSettings(page);
-    await dialog.getByLabel('Padrão de geração com IA').selectOption('openai');
+    await chooseOption(dialog.getByLabel('Padrão de geração com IA'), 'openai');
     await dialog.locator('input[type="password"]').first().fill('test-unsaved-credential');
     await dialog.getByRole('button', { name: 'Testar', exact: true }).click();
     await dialog.getByText('Modelo testado com sucesso', { exact: true }).waitFor();

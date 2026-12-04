@@ -18,7 +18,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useCancelTranscription, useDeleteRecordings, useProcessRecording, useRecording, useRetryRecording } from "@/hooks/queries";
+import { useCancelTranscription, useDeleteRecordings, useProcessRecording, useRecording, useRetryRecording, useSummarizeRecording } from "@/hooks/queries";
 import { CancelSummaryButton, ElapsedClock, IndeterminateBar } from "./SummarizingIndicator";
 import { StatusBadge } from "./StatusBadge";
 import { Player } from "./Player";
@@ -43,6 +43,7 @@ import { buildDefaultSummaryAiPatch, buildDefaultTranscriptionPatch } from "@/li
 import { EngineConfigurationDialog, ProcessingEngineFields, useProcessingEngines } from "./ProcessingEngineFields";
 import { AudioDownloadButton } from "./AudioDownloadButton";
 import { useToast } from "./ui/toast";
+import { NotionExportCard } from "./NotionExportCard";
 
 const SummaryPanel = lazy(() => import("./SummaryPanel").then((m) => ({ default: m.SummaryPanel })));
 const MindmapPanel = lazy(() => import("./MindmapPanel").then((m) => ({ default: m.MindmapPanel })));
@@ -135,10 +136,14 @@ export function DetailView({
   const hasAudio = Boolean(recording.duration_seconds > 0 && !isMaterialsSession);
 
   return (
-    <div className="liquid-detail mx-auto w-full max-w-5xl space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6 lg:px-8">
+    <div className="liquid-detail mx-auto w-full max-w-5xl space-y-3 px-3 pb-24 pt-3 sm:space-y-5 sm:px-6 sm:pb-16 sm:pt-6 lg:px-8">
       <DetailHeader recording={recording} onDelete={handleDelete} isDeleting={deleteMutation.isPending} />
 
-      <div className="space-y-4 sm:space-y-6">
+      <div className="space-y-3.5 sm:space-y-6">
+        {!isFailed && status !== "SUMMARIZING" && recording.summary_error_message && (
+          <SummaryErrorBanner recording={recording} />
+        )}
+
         {/* Rascunho / Deferido */}
         {isDraft && <DraftState key={recording.id} recording={recording} />}
 
@@ -151,7 +156,7 @@ export function DetailView({
 
         {/* Conteúdo Concluído ou em fase de Resumo (Player + Abas Completas) */}
         {!isDraft && !isInitialTranscribing && !isFailed && (
-          <div className="space-y-4 sm:space-y-6">
+          <div className="space-y-3 sm:space-y-5">
             {hasAudio && (
               <Player recordingId={recording.id} duration={recording.duration_seconds} />
             )}
@@ -215,6 +220,9 @@ export function DetailView({
               </Suspense>
             </ErrorBoundary>
             </div>
+            {status === "COMPLETED" && (hasSummary || recording.raw_transcript?.trim() || recording.mindmap_json ||
+              recording.action_items?.length || recording.notion_page_url ||
+              recording.documents?.some((doc) => doc.doc_type === "text")) && <NotionExportCard recording={recording} />}
           </div>
         )}
 
@@ -255,9 +263,13 @@ function DetailHeader({
     SUMMARY_STYLES.find((s) => s.id === (recording.summary_style || "ABSTRACT")) ??
     SUMMARY_STYLES[0];
 
+  const canDownloadAudio =
+    recording.execution_mode !== "MATERIALS" &&
+    Boolean(recording.original_file_path || recording.file_path || recording.original_filename);
+
   return (
-    <header className="liquid-surface space-y-2 rounded-3xl border border-line bg-surface p-3.5 sm:px-6 sm:py-4">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+    <header className="liquid-surface space-y-1.5 rounded-3xl border border-line bg-surface p-3 sm:space-y-2 sm:px-6 sm:py-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <StatusBadge status={recording.status} />
           <span className="hidden text-xs font-medium text-ink-soft sm:inline">
@@ -269,14 +281,15 @@ function DetailHeader({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <span className="font-mono text-[11px] sm:text-xs text-ink-faint">{formatDate(recording.created_at)}</span>
           {onDelete && (
             <button
               type="button"
               onClick={onDelete}
               disabled={isDeleting}
-              className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium text-ink-faint transition-colors hover:bg-danger-bg hover:text-danger-fg"
+              aria-label={tr("Excluir gravação")}
+              className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium text-ink-faint transition-colors hover:bg-danger-bg hover:text-danger-fg touch-tap"
               title={tr("Excluir gravação")}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -286,46 +299,46 @@ function DetailHeader({
         </div>
       </div>
 
-      <h1 className="flex items-start gap-2 break-words font-serif text-[1.375rem] font-semibold leading-tight tracking-tight text-ink sm:items-center sm:text-[2rem]">
-        {recording.icon && <span className="shrink-0 text-xl sm:text-2xl mt-0.5 sm:mt-0">{recording.icon}</span>}
+      <h1 className="flex items-start gap-2 break-words font-serif text-lg font-semibold leading-snug tracking-tight text-ink sm:items-center sm:text-[2rem] sm:leading-tight">
+        {recording.icon && <span className="shrink-0 text-lg sm:text-2xl mt-0.5 sm:mt-0">{recording.icon}</span>}
         <span className="flex-1 min-w-0">{recording.title}</span>
       </h1>
 
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 text-xs text-ink-soft pt-0.5">
-        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs">
-          {recording.execution_mode === "MATERIALS" ? (
-            <>
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
-              <span className="truncate">{tr("Sessão por Documentos")}</span>
-            </>
-          ) : (
-            <>
-              <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
-              <span className="truncate">{recording.original_filename}</span>
-            </>
+      <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 text-xs text-ink-soft">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 min-w-0">
+          <span className="inline-flex max-w-[13rem] sm:max-w-full min-w-0 items-center gap-1.5 text-xs">
+            {recording.execution_mode === "MATERIALS" ? (
+              <>
+                <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
+                <span className="truncate">{tr("Sessão por Documentos")}</span>
+              </>
+            ) : (
+              <>
+                <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
+                <span className="truncate">{recording.original_filename}</span>
+              </>
+            )}
+          </span>
+          {recording.duration_seconds > 0 && (
+            <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-ink-soft">
+              <Clock className="h-3 w-3 text-ink-faint" />
+              {formatDuration(recording.duration_seconds)}
+            </span>
           )}
-        </span>
-        {recording.duration_seconds > 0 && (
-          <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-ink-soft">
-            <Clock className="h-3 w-3 text-ink-faint" />
-            {formatDuration(recording.duration_seconds)}
-          </span>
-        )}
-        {(recording.documents?.length ?? recording.documents_count ?? 0) > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-lg sm:rounded-xl border border-accent/20 bg-accent/5 px-2 py-1 font-medium text-accent-ink text-[11px] sm:text-xs">
-            <Sparkles className="h-3 w-3" />
-            {recording.documents?.length ?? recording.documents_count}{" "}{tr("anexo(s)")}
-          </span>
-        )}
-        {recording.llm_cost_usd != null && (
-          <span className="rounded-xl border border-line bg-surface2 px-2.5 py-1 font-mono text-[11px] tabular-nums text-ink-faint">
-            LLM ≈ US$ {recording.llm_cost_usd.toFixed(4)}
-          </span>
-        )}
+          {(recording.documents?.length ?? recording.documents_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-accent/20 bg-accent-soft/60 px-2 py-0.5 font-medium text-accent-ink text-[11px] sm:text-xs">
+              <Sparkles className="h-3 w-3" />
+              {recording.documents?.length ?? recording.documents_count}{" "}{tr("anexo(s)")}
+            </span>
+          )}
+          {recording.llm_cost_usd != null && (
+            <span className="rounded-xl border border-line bg-surface2 px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-faint">
+              LLM ≈ US$ {recording.llm_cost_usd.toFixed(4)}
+            </span>
+          )}
+        </div>
+        {canDownloadAudio && <AudioDownloadButton recordingId={recording.id} />}
       </div>
-      {recording.execution_mode !== "MATERIALS" && (recording.original_file_path || recording.file_path || recording.original_filename) && (
-        <AudioDownloadButton recordingId={recording.id} />
-      )}
     </header>
   );
 }
@@ -590,27 +603,81 @@ function Summarizing({ recording }: { recording?: Recording }) {
   );
 }
 
+function SummaryErrorBanner({ recording }: { recording: Recording }) {
+  useUiLanguage();
+  const summarize = useSummarizeRecording();
+  const msg = recording.summary_error_message || "";
+  const looksLikeConfig = /chave|configur|api|modelo|provider|cota|autentic/i.test(msg);
+
+  return (
+    <section role="alert" className="rounded-2xl border border-danger-line bg-danger-bg p-4 sm:p-5 shadow-soft">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-danger-fg/15 text-danger-fg">
+          <AlertIcon />
+        </span>
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold text-danger-fg">
+            {tr("Não foi possível gerar a síntese com IA")}
+          </p>
+          <p className="mt-1 text-xs sm:text-sm leading-relaxed text-ink">
+            {msg}
+          </p>
+          <div className="mt-3 flex flex-col xs:flex-row flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              className="min-h-11 sm:min-h-9"
+              loading={summarize.isPending}
+              onClick={() =>
+                summarize.mutate({
+                  id: recording.id,
+                  style: recording.summary_style || "ABSTRACT",
+                  llm_provider: recording.llm_provider === "none" ? undefined : (recording.llm_provider ?? undefined),
+                })
+              }
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {tr("Tentar síntese novamente")}
+            </Button>
+            {looksLikeConfig && (
+              <Button
+                size="sm"
+                variant="surface"
+                className="min-h-11 sm:min-h-9"
+                onClick={() => window.dispatchEvent(new CustomEvent("hinoter:open-settings", { detail: { focus: "engines" } }))}
+              >
+                <SettingsIcon className="h-3.5 w-3.5" />
+                {tr("Abrir Configurações")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Failed({ recording }: { recording: Recording }) {
   useUiLanguage();
   const retry = useRetryRecording();
   const msg = (recording.error_message || "").toLowerCase();
-  const looksLikeConfig = /chave|configur|api|ffmpeg|modelo|provider/.test(msg);
+  const looksLikeConfig = /chave|configur|api|ffmpeg|modelo|provider|cota|autentic/.test(msg);
   return (
-    <section className="rounded-2xl border border-danger-line bg-danger-bg p-5 sm:p-6 shadow-soft">
+    <section role="alert" className="rounded-2xl border border-danger-line bg-danger-bg p-5 sm:p-6 shadow-soft">
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-danger-fg/10 text-danger-fg">
+        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-danger-fg/15 text-danger-fg">
           <AlertIcon />
         </span>
         <div className="flex-1 min-w-0">
           <p className="text-sm sm:text-[15px] font-semibold text-danger-fg">
             {tr("A gravação não pôde ser processada")}
           </p>
-          <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-danger-fg/90">
-            {recording.error_message || "Erro desconhecido durante o processamento."}
+          <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-ink">
+            {recording.error_message || tr("Erro desconhecido durante o processamento.")}
           </p>
           <div className="mt-4 flex flex-col sm:flex-row gap-2">
             <Button
-              className="w-full sm:w-auto"
+              className="min-h-11 sm:min-h-9 w-full sm:w-auto"
               variant="danger"
               onClick={() => retry.mutate(recording.id)}
               loading={retry.isPending}
@@ -620,9 +687,9 @@ function Failed({ recording }: { recording: Recording }) {
             </Button>
             {looksLikeConfig && (
               <Button
-                className="w-full sm:w-auto"
+                className="min-h-11 sm:min-h-9 w-full sm:w-auto"
                 variant="surface"
-                onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
+                onClick={() => window.dispatchEvent(new CustomEvent("hinoter:open-settings", { detail: { focus: "engines" } }))}
               >
                 <SettingsIcon className="h-4 w-4" />
                 {tr("Abrir Configurações")}

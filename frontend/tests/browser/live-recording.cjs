@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { runCase: fixtureRunCase, openRecordingStudio } = require('./fixture.cjs');
+const { runCase: fixtureRunCase, openRecordingStudio, chooseOption } = require('./fixture.cjs');
 const runCase = (options, test) => process.argv.includes('--recovery-only') && !options.allowReload ? Promise.resolve() : fixtureRunCase(options, test);
 const { artifacts } = require('./runtime.cjs');
 
@@ -63,8 +63,8 @@ async function verifyAudio(page) {
 (async () => {
   for (const mobile of [false, true]) await runCase({ mobile, sponsoredAvailable: true, configure: setup() }, async ({ page, calls, records }) => {
     let studio = await openStudio(page);
-    await studio.getByLabel('Motor de transcrição', { exact: true }).selectOption('local');
-    await studio.getByLabel('IA para resumos e mapas', { exact: true }).selectOption('hianoter');
+    await chooseOption(studio.getByLabel('Motor de transcrição', { exact: true }), 'local');
+    await chooseOption(studio.getByLabel('IA para resumos e mapas', { exact: true }), 'hianoter');
     await start(page, studio, mobile);
     await page.waitForFunction(() => window.capturedChunks.length > 0);
     await page.getByRole('button', { name: 'Pausar Gravação', exact: true }).click();
@@ -186,6 +186,46 @@ async function verifyAudio(page) {
     });
     assert.equal(remaining, 0, 'successful upload must remove local audio backup');
     console.log('PASS: real IndexedDB recovery preserves microphone chunks after reload and cleans them only after saving');
+  });
+
+  await runCase({ mobile: true, configure: setup(), allowReload: true }, async ({ page, calls, records }) => {
+    const studio = await openStudio(page); await start(page, studio, true);
+    const active = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Gravando Áudio ao Vivo', exact: true }) });
+    await active.getByPlaceholder('Pontos importantes ou decisões…').fill('Anotação que deve sobreviver');
+    await active.getByRole('button', { name: 'Anotar', exact: true }).click();
+    await active.getByRole('button', { name: 'Documentos (0)', exact: true }).click();
+    await active.locator('input[type="file"]').setInputFiles({ name: 'slide.pdf', mimeType: 'application/pdf', buffer: Buffer.from('test slide') });
+    await active.getByText('slide.pdf', { exact: false }).first().waitFor();
+    await pollPage(page, async () => {
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('hianoter-live-session', 1); request.onsuccess = () => resolve(request.result); request.onerror = reject; });
+      try {
+        const draft = await new Promise(resolve => { const request = db.transaction('drafts').objectStore('drafts').get('active'); request.onsuccess = () => resolve(request.result); });
+        return Boolean(draft) && draft.documents?.length === 1 && draft.notes?.length === 1;
+      } finally { db.close(); }
+    });
+    await pollPage(page, async () => {
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('hianoter-recording-backup', 1); request.onsuccess = () => resolve(request.result); request.onerror = reject; });
+      try { return await new Promise(resolve => { const request = db.transaction('chunks').objectStore('chunks').count(); request.onsuccess = () => resolve(request.result >= 2); }); }
+      finally { db.close(); }
+    });
+    await page.reload();
+    await page.getByText('Áudio gravado', { exact: true }).waitFor();
+    await page.getByText('1 documento(s) · 1 anotação(ões)', { exact: true }).waitFor();
+    assert.equal(calls.filter(call => call.path === '/api/recordings/upload').length, 0);
+    await page.getByRole('button', { name: 'Documentos (1)', exact: true }).click();
+    await page.getByText('slide.pdf', { exact: false }).first().waitFor();
+    await page.getByRole('button', { name: 'Salvar como Rascunho', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-labelledby="studio-title"]') === null);
+    assert.equal(calls.filter(call => call.path.endsWith('/documents/upload')).length, 1);
+    assert.equal(calls.filter(call => call.path.endsWith('/documents/note')).length, 1);
+    assert.equal(records[0].documents_count, 2);
+    const leftover = await page.evaluate(async () => {
+      const db = await new Promise(resolve => { const request = indexedDB.open('hianoter-live-session', 1); request.onsuccess = () => resolve(request.result); });
+      try { return await new Promise(resolve => { const request = db.transaction('drafts').objectStore('drafts').count(); request.onsuccess = () => resolve(request.result); }); }
+      finally { db.close(); }
+    });
+    assert.equal(leftover, 0, 'confirmed upload must clear the live session draft');
+    console.log('PASS: attachments and timestamped notes survive a reload during recording and reach the saved draft');
   });
 
   await runCase({ mobile: true, configure: setup() }, async ({ page }) => {

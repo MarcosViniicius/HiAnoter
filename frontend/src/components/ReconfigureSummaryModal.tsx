@@ -20,6 +20,7 @@ import {
 import { SUMMARY_STYLES } from "./SummaryStyleSelector";
 import { CameraCaptureModal } from "./CameraCaptureModal";
 import { Button } from "./ui/button";
+import { Select } from "./ui/select";
 import {
   useSummarizeRecording,
   useUploadDocumentsBatch,
@@ -337,20 +338,19 @@ export function ReconfigureSummaryModal({
               <div className="space-y-4 border-t border-line/70 p-4">
                 {transcriptions.length > 1 && (
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-ink-faint">
+                    <label htmlFor="summary-base-transcription" className="text-[11px] font-bold uppercase tracking-wider text-ink-faint">
                       {tr("Transcrição base")}
                     </label>
-                    <select
+                    <Select
+                      id="summary-base-transcription"
                       value={selectedTvId}
-                      onChange={(e) => setSelectedTvId(e.target.value)}
-                      className="w-full rounded-xl border border-line bg-paper px-3 py-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                    >
-                      {transcriptions.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {tr("Versão")} {t.version_number} ({transcriptionEngineLabel(t.engine)} · {formatDate(t.created_at)})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setSelectedTvId}
+                      options={transcriptions.map((t) => ({
+                        value: t.id,
+                        label: `${tr("Versão")} ${t.version_number}`,
+                        description: `${transcriptionEngineLabel(t.engine)} · ${formatDate(t.created_at)}`,
+                      }))}
+                    />
                   </div>
                 )}
 

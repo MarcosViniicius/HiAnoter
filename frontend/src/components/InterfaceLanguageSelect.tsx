@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { setUiLanguage, tr, useUiLanguage } from "@/lib/ui-language";
+import { Select } from "./ui/select";
 
 export function InterfaceLanguageSelect() {
   const id = useId();
@@ -7,12 +8,10 @@ export function InterfaceLanguageSelect() {
   return (
     <div className="space-y-1">
       <label htmlFor={id} className="block text-sm font-semibold text-ink">{tr("Idioma da interface")}</label>
-      <select id={id} value={language}
-        onChange={event => setUiLanguage(event.target.value === "en" ? "en" : "pt-BR")}
-        className="min-h-11 w-full rounded-lg border border-line bg-surface2 px-3 text-base text-ink">
-        <option value="pt-BR">Português (Brasil)</option>
-        <option value="en">English</option>
-      </select>
+      <Select id={id} value={language} onChange={setUiLanguage} options={[
+        { value: "pt-BR", label: "Português (Brasil)" },
+        { value: "en", label: "English" },
+      ]} />
     </div>
   );
 }

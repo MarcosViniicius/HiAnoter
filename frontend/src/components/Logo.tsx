@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import mark from "@/assets/hianoter-mark.png";
+import mark from "@/assets/hianoter-mark.webp";
 
 export function Logomark({ className }: { className?: string }) {
   return (

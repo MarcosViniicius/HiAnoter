@@ -42,10 +42,18 @@ export function OnboardingModal({ open, onClose, isReview = false }: {
   const ownAudio = getTranscriptionChoices(data).choices.find((choice) => choice.id === stored.transcription_provider && choice.configured)?.id ?? "local";
   const ownAiChoices = getSummaryAiChoices(data).choices.filter((choice) => choice.id !== "hianoter" && choice.configured);
   const ownAi = ownAiChoices.find((choice) => choice.id === stored.llm_provider)?.id ?? ownAiChoices[0]?.id ?? "openrouter";
-  const presetValues = applyPreset ? {
-    default_transcription_provider: mode === "sponsored" ? "hianoter" : ownAudio,
-    default_llm_provider: mode === "sponsored" ? "hianoter" : ownAi,
-  } : {};
+  const presetValues: Record<string, string> = applyPreset
+    ? mode === "offline"
+      ? {
+          default_transcription_provider: "local",
+          default_llm_provider: ownAi,
+          auto_summarize: "false",
+        }
+      : {
+          default_transcription_provider: mode === "sponsored" ? "hianoter" : ownAudio,
+          default_llm_provider: mode === "sponsored" ? "hianoter" : ownAi,
+        }
+    : {};
   const values = { ...stored, ...presetValues, ...changes } as Record<string, string>;
   const setValue = (name: string, value: string) => setChanges((previous) => ({ ...previous, [name]: value }));
 
@@ -154,13 +162,27 @@ export function OnboardingModal({ open, onClose, isReview = false }: {
                     const updated = { ...previous };
                     delete updated.default_transcription_provider;
                     delete updated.default_llm_provider;
+                    delete updated.auto_summarize;
                     return updated;
                   });
                 }} sponsoredAvailable={available} disabled={busy} />
               </>
             )}
             {data && step === "preferences" && (
-              <DefaultEngineSettings values={values} settings={data} onChange={setValue} disabled={busy} preset={mode} />
+              <>
+                {mode === "offline" && (
+                  <p className="rounded-xl border border-accent-line bg-accent-soft px-3.5 py-2.5 text-xs leading-relaxed text-ink">
+                    {tr("Modo offline ativo: o Whisper local transcreve no aparelho sem enviar o áudio para a nuvem. Resumos automáticos ficam desativados até você pedir.")}
+                  </p>
+                )}
+                <DefaultEngineSettings
+                  values={values}
+                  settings={data}
+                  onChange={setValue}
+                  disabled={busy}
+                  preset={mode === "sponsored" ? "sponsored" : "own"}
+                />
+              </>
             )}
             {error && <p role="alert" className="text-sm text-danger-fg">{error}</p>}
           </div>

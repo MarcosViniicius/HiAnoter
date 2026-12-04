@@ -21,29 +21,26 @@ export function NotionConfigCard({
   const isConfigured = Boolean(keyStatus?.configured || notionApiKey);
 
   return (
-    <div className="space-y-4 rounded-xl border border-line bg-surface p-4 sm:p-5 relative focus-within:z-30">
+    <div className="liquid-surface relative space-y-4 rounded-3xl border border-line bg-surface p-4 focus-within:z-30 sm:p-5">
       {/* Header do Card */}
       <div className="flex items-center gap-2.5 pb-2 border-b border-line">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+        <div className="liquid-icon flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
           <FileText className="h-4 w-4" />
         </div>
         <div>
-          <h3 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
-            <span>{tr("Integração Notion (Exportação Direta)")}</span>
-            <span className="rounded bg-accent/15 px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-accent-ink">
-              Workspace
-            </span>
+          <h3 className="text-sm font-bold text-ink">
+            {tr("Integração com o Notion")}
           </h3>
           <p className="text-[11px] text-ink-soft">
-            {tr("Exporte transcrições, resumos, notas e tarefas direto para seu banco de dados do Notion.")}
+            {tr("Envie transcrição, resumo, mapa, gráfico e notas disponíveis.")}
           </p>
         </div>
       </div>
 
       {/* 1. Integration Token */}
       <div className="space-y-1.5 animate-fade-in">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="notion-token" className="flex items-center gap-1 text-xs font-semibold text-ink">
             <Lock className="h-3.5 w-3.5 text-accent-ink" />
             <span>{tr("Token Secreto de Integração (Internal Secret):")}</span>
           </label>
@@ -78,6 +75,7 @@ export function NotionConfigCard({
 
         <div className="relative">
           <input
+            id="notion-token"
             type={revealToken ? "text" : "password"}
             value={notionApiKey}
             onChange={(e) => onChange("notion_api_key", e.target.value)}
@@ -88,7 +86,7 @@ export function NotionConfigCard({
             type="button"
             onClick={() => setRevealToken((v) => !v)}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-ink-faint hover:text-ink transition-colors"
-            title={revealToken ? tr("Ocultar token") : tr("Mostrar token")}
+            aria-label={revealToken ? tr("Ocultar token") : tr("Mostrar token")}
           >
             {revealToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
@@ -97,14 +95,15 @@ export function NotionConfigCard({
 
       {/* 2. Database ID */}
       <div className="space-y-1.5 animate-fade-in">
-        <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-          {tr("ID da Database (Banco de Dados do Notion):")}
+        <label htmlFor="notion-destination" className="text-xs font-semibold text-ink">
+          {tr("Banco de dados do Notion")}
         </label>
         <input
+          id="notion-destination"
           type="text"
           value={notionDatabaseId}
           onChange={(e) => onChange("notion_database_id", e.target.value)}
-          placeholder={tr("Ex: 32 caracteres hexadecimais da URL da sua tabela")}
+          placeholder={tr("Cole o link do banco ou o ID da fonte de dados")}
           className="w-full rounded-xl border border-line bg-surface2 px-3.5 py-2.5 text-xs font-mono text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
         />
         <p className="text-[10px] text-ink-faint">

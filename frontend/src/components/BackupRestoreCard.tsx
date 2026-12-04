@@ -208,12 +208,12 @@ export function BackupRestoreCard() {
         <div className="flex items-center gap-2.5 border-b border-line pb-3">
           <FileCode className="h-4 w-4 text-accent" />
           <h4 className="font-serif text-sm sm:text-base font-bold text-ink">
-            {tr("Configurações da Plataforma (JSON)")}
+            {tr("Configurações (JSON)")}
           </h4>
         </div>
 
         <p className="text-xs text-ink-soft leading-relaxed">
-          {tr("Exporte apenas suas preferências (aparência, provedores de IA, knobs de hardware do Whisper, integrações e limites) em um arquivo estruturado e versionado.")}
+          {tr("Leve suas preferências de aparência, motores de IA e integrações para outra instalação.")}
         </p>
 
         {settingsSuccess && (
@@ -239,12 +239,10 @@ export function BackupRestoreCard() {
                 <Download className="h-4 w-4 text-ink-soft" />
                 <span className="text-xs font-semibold text-ink">{tr("Exportar Configurações")}</span>
               </div>
-              <p className="text-[11px] text-ink-faint mt-1">
-                {tr("Gera um arquivo JSON para backup das suas opções atuais.")}
-              </p>
               <label className="flex items-center gap-2 mt-3 cursor-pointer select-none">
                 <input
                   type="checkbox"
+                  aria-describedby={includeSecrets ? "settings-backup-secrets" : undefined}
                   checked={includeSecrets}
                   onChange={(e) => setIncludeSecrets(e.target.checked)}
                   className="rounded border-line text-accent focus:ring-accent h-3.5 w-3.5"
@@ -253,6 +251,11 @@ export function BackupRestoreCard() {
                   {tr("Incluir chaves de API secretas")}
                 </span>
               </label>
+              {includeSecrets && (
+                <p id="settings-backup-secrets" role="status" className="mt-2 rounded-lg border border-warn-line bg-warn-bg p-2 text-xs text-warn-fg">
+                  {tr("O arquivo vai incluir suas chaves de API. Guarde-o em um local privado e evite compartilhá-lo.")}
+                </p>
+              )}
             </div>
             <Button
               variant="surface"
@@ -261,7 +264,7 @@ export function BackupRestoreCard() {
               className="w-full text-xs font-medium"
             >
               <Download className="h-3.5 w-3.5 mr-1.5" />
-              {tr("Baixar settings.json")}
+              {tr("Baixar configurações (.json)")}
             </Button>
           </div>
 
@@ -304,12 +307,12 @@ export function BackupRestoreCard() {
         <div className="flex items-center gap-2.5 border-b border-line pb-3">
           <HardDrive className="h-4 w-4 text-accent" />
           <h4 className="font-serif text-sm sm:text-base font-bold text-ink">
-            {tr("Backup Completo da Conta (ZIP Estruturado)")}
+            {tr("Backup das sessões (ZIP)")}
           </h4>
         </div>
 
         <p className="text-xs text-ink-soft leading-relaxed">
-          {tr("Gera um pacote compactado completo contendo o banco de dados lógico com seus relacionamentos, arquivos de áudio originais/normalizados, imagens, PDFs e anexos.")}
+          {tr("Migre suas sessões com gravações, transcrições, resumos e anexos.")}
         </p>
 
         {fullSuccess && (
@@ -333,11 +336,8 @@ export function BackupRestoreCard() {
             <div>
               <div className="flex items-center gap-2">
                 <Archive className="h-4 w-4 text-ink-soft" />
-                <span className="text-xs font-semibold text-ink">{tr("Exportar Todos os Dados")}</span>
+                <span className="text-xs font-semibold text-ink">{tr("Exportar sessões")}</span>
               </div>
-              <p className="text-[11px] text-ink-faint mt-1">
-                {tr("Gera um pacote ZIP determinístico com manifest.json, banco relacional e todos os arquivos binários.")}
-              </p>
             </div>
             <Button
               variant="surface"
@@ -355,10 +355,10 @@ export function BackupRestoreCard() {
             <div>
               <div className="flex items-center gap-2">
                 <Upload className="h-4 w-4 text-ink-soft" />
-                <span className="text-xs font-semibold text-ink">{tr("Restaurar Backup Completo")}</span>
+                <span className="text-xs font-semibold text-ink">{tr("Restaurar sessões")}</span>
               </div>
               <p className="text-[11px] text-ink-faint mt-1">
-                {tr("Inspeciona, valida a integridade e restaura todo o conteúdo da conta de forma transacional.")}
+                {tr("Confira o conteúdo do backup antes de restaurar.")}
               </p>
             </div>
             <div>

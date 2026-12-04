@@ -19,11 +19,20 @@ import { BackupRestoreCard } from "./BackupRestoreCard";
 import { OnboardingModal } from "./OnboardingModal";
 import { DefaultEngineSettings } from "./DefaultEngineSettings";
 import { TranscriptionNotifications } from "./TranscriptionNotifications";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { AdPrivacyOptions } from "./AdPrivacyOptions";
 import { InterfaceLanguageSelect } from "./InterfaceLanguageSelect";
 import type { SettingsTestResult } from "@/types";
 
-export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function SettingsPanel({
+  open,
+  onClose,
+  initialFocusSection = null,
+}: {
+  open: boolean;
+  onClose: () => void;
+  initialFocusSection?: "engines" | "notion" | null;
+}) {
   useUiLanguage();
   const { data, isLoading, error: settingsError, refetch: reloadSettings } = useSettings();
   const update = useUpdateSettings();
@@ -75,6 +84,27 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     return () => { testRequestRef.current?.abort(); testRequestRef.current = null; };
   }, [open]);
 
+  useEffect(() => {
+    if (open && initialFocusSection) {
+      setActiveTab("principais");
+    }
+  }, [open, initialFocusSection]);
+
+  useEffect(() => {
+    if (!open || isLoading || !initialFocusSection || activeTab !== "principais") return;
+    const targetId = initialFocusSection === "notion" ? "settings-notion-section" : "settings-engines-section";
+    const timer = window.setTimeout(() => {
+      const section = panelRef.current?.querySelector<HTMLElement>(`#${targetId}`);
+      if (!section) return;
+      section.scrollIntoView?.({ block: "start", behavior: "auto" });
+      const focusable = section.querySelector<HTMLElement>(
+        "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex='0']",
+      );
+      focusable?.focus({ preventScroll: true });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [open, isLoading, initialFocusSection, activeTab]);
+
   const dirty = touched.size > 0;
 
   // Saída segura: nunca descarta alterações silenciosamente.
@@ -96,9 +126,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   const items = data?.settings ?? [];
   const panelRef = useRef<HTMLElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = requestClose;
+  useFocusTrap(open && !onboardingOpen, panelRef, requestClose);
 
   useEffect(() => {
     if (open && items.length > 0) {
@@ -108,41 +136,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       ])));
     }
   }, [open, items, touched]);
-
-  // Focus trap + Escape + retorno de foco (acessibilidade)
-  useEffect(() => {
-    if (!open || onboardingOpen) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    const panel = panelRef.current;
-    const closeBtn = panel?.querySelector<HTMLElement>("[data-settings-close]");
-    (closeBtn ?? panel)?.focus?.();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== "Tab" || !panel) return;
-      const focusables = Array.from(
-        panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
-      ).filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null);
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      prevFocusRef.current?.focus?.();
-    };
-  }, [open, onboardingOpen]);
 
   useEffect(() => {
     if (!open) {
@@ -210,10 +203,10 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           role="dialog"
           aria-modal="true"
           aria-label={tr("Configurações")}
-          className="liquid-sheet liquid-settings absolute inset-y-0 right-0 flex w-full max-w-full flex-col bg-paper outline-none sm:inset-y-3 sm:right-3 sm:max-w-[min(600px,calc(100%-1.5rem))] sm:rounded-3xl sm:border sm:border-line"
+          className="liquid-sheet liquid-settings absolute flex min-w-0 flex-col overflow-hidden border border-line bg-paper outline-none"
         >
           {/* Header */}
-          <header className="app-header flex shrink-0 items-center justify-between gap-3 px-4">
+          <header className="liquid-dialog-header flex shrink-0 items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
                 <SettingsIcon className="h-4 w-4" />
@@ -229,7 +222,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
               onClick={requestClose}
               className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
               aria-label={tr("Fechar configurações")}
-              data-settings-close
+              data-autofocus={!initialFocusSection ? true : undefined}
             >
               <X className="h-4 w-4" />
             </button>
@@ -293,30 +286,16 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
             {!isLoading && activeTab === "principais" && (
               <div className="space-y-4">
-                <section className="rounded-xl border border-line bg-surface p-3.5">
-                  <InterfaceLanguageSelect />
-                </section>
-                {/* Botão Abrir assistente */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface p-3.5">
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-white shadow-soft">
-                      <Sparkles className="h-4 w-4" />
-                    </span>
-                    <div>
-                      <h4 className="text-xs sm:text-sm font-bold text-ink">{tr("Configuração Guiada")}</h4>
-                      <p className="text-[11px] text-ink-soft">{tr("Revise as opções passo a passo.")}</p>
-                    </div>
+                {data && (
+                  <div id="settings-engines-section" className="scroll-mt-3 space-y-2">
+                    <DefaultEngineSettings
+                      values={values}
+                      settings={data}
+                      onChange={setValue}
+                      disabled={Boolean(settingsError) || update.isPending}
+                    />
                   </div>
-                  <Button
-                    size="sm"
-                    variant="surface"
-                    onClick={() => setOnboardingOpen(true)}
-                    className="border border-accent/40 text-accent-ink font-semibold hover:bg-accent hover:text-white text-xs h-8 shadow-sm"
-                  >
-                    <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                    {tr("Abrir assistente")}
-                  </Button>
-                </div>
+                )}
 
                 {/* Testar configuração */}
                 <section aria-labelledby="configuration-test-title" className="space-y-3 rounded-xl border border-line bg-surface p-3.5">
@@ -364,16 +343,41 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
                   )}
                 </section>
 
+                {/* Botão Abrir assistente */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface p-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-white shadow-soft">
+                      <Sparkles className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-ink">{tr("Configuração Guiada")}</h4>
+                      <p className="text-[11px] text-ink-soft">{tr("Revise as opções passo a passo.")}</p>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="surface"
+                    onClick={() => setOnboardingOpen(true)}
+                    className="border border-accent/40 text-accent-ink font-semibold hover:bg-accent hover:text-white text-xs min-h-9 shadow-sm"
+                  >
+                    <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                    {tr("Abrir assistente")}
+                  </Button>
+                </div>
+
                 <AppearanceConfigCard
                   onChange={setValue}
                 />
-                {data && <DefaultEngineSettings values={values} settings={data} onChange={setValue}
-                  disabled={Boolean(settingsError) || update.isPending} />}
-                <NotionConfigCard
-                  values={values}
-                  onChange={setValue}
-                  settings={data}
-                />
+                <section className="rounded-xl border border-line bg-surface p-3.5">
+                  <InterfaceLanguageSelect />
+                </section>
+                <div id="settings-notion-section" className="scroll-mt-3">
+                  <NotionConfigCard
+                    values={values}
+                    onChange={setValue}
+                    settings={data}
+                  />
+                </div>
                 <SecurityConfigCard
                   values={values}
                   onChange={setValue}

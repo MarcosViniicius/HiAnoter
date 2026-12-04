@@ -20,7 +20,7 @@ export function QuickScrollWidget() {
       const scrollEl = document.getElementById("conteudo") || document.scrollingElement || document.documentElement;
       const scrollTop = scrollEl.scrollTop;
       const scrollHeight = scrollEl.scrollHeight - scrollEl.clientHeight;
-      if (scrollHeight > 120) {
+      if (scrollHeight > 340) {
         setIsScrollable(true);
         const pct = Math.min(100, Math.max(0, Math.round((scrollTop / scrollHeight) * 100)));
         setScrollProgress(pct);
@@ -126,9 +126,9 @@ export function QuickScrollWidget() {
             <button
               onClick={() => setTocOpen(false)}
               aria-label="Fechar índice"
-              className="flex h-6 w-6 items-center justify-center rounded-lg text-ink-faint hover:bg-surface2 hover:text-ink transition-colors"
+              className="flex min-h-9 min-w-9 items-center justify-center rounded-lg text-ink-faint hover:bg-surface2 hover:text-ink transition-colors touch-tap"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
 
@@ -159,12 +159,12 @@ export function QuickScrollWidget() {
       )}
 
       {/* Floating Travel / Scroll Pill */}
-      <div className="flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-soft">
+      <div className="flex items-center gap-1 rounded-2xl border border-line bg-surface/95 backdrop-blur-md p-1 shadow-raise">
         {/* Top Button */}
         <button
           type="button"
           onClick={scrollToTop}
-          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
+          className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
           title="Ir para o topo da página"
           aria-label="Ir para o topo"
         >
@@ -178,7 +178,7 @@ export function QuickScrollWidget() {
           aria-expanded={tocOpen}
           aria-label="Índice de seções"
           className={cn(
-            "flex h-8 sm:h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-mono font-bold transition-all touch-tap",
+            "flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-mono font-bold transition-all touch-tap",
             tocOpen
               ? "bg-accent text-white"
               : "bg-surface2 text-ink hover:bg-accent-soft hover:text-accent-ink",
@@ -193,7 +193,7 @@ export function QuickScrollWidget() {
         <button
           type="button"
           onClick={scrollToBottom}
-          className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
+          className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-xl text-ink-soft hover:bg-accent-soft hover:text-accent-ink active:scale-95 transition-all touch-tap"
           title="Ir para o final da página"
           aria-label="Ir para o final"
         >

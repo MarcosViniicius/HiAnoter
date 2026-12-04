@@ -2,6 +2,7 @@ import { tr, useUiLanguage } from "@/lib/ui-language";
 import { AsyncView } from "@/components/ui/async-view";
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -17,7 +18,12 @@ import {
   User,
 } from "lucide-react";
 import { WorkspaceMenu } from "@/components/WorkspaceMenu";
-import { RecordingLibrary } from "@/components/RecordingLibrary";
+import {
+  RecordingLibrary,
+  getLibraryViewState,
+  presetLibraryFilter,
+  updateLibraryScroll,
+} from "@/components/RecordingLibrary";
 import { LiquidLogomark, Logomark } from "@/components/Logo";
 import { GettingStarted } from "@/components/GettingStarted";
 import { AdPlacement } from "@/components/AdPlacement";
@@ -25,13 +31,14 @@ import { GuidedTour } from "@/components/GuidedTour";
 import { AuthGate } from "@/components/AuthGate";
 import { LiveRecordingBar } from "@/components/LiveRecordingBar";
 import { NewSessionModal } from "@/components/NewSessionModal";
+import { StartupNotifications } from "@/components/TranscriptionNotifications";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/components/ui/confirm-dialog";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { QuickScrollWidget } from "@/components/QuickScrollWidget";
-import { useHealth, useRecordings } from "@/hooks/queries";
+import { RECORDINGS_PAGE_SIZE, useHealth, useRecordings } from "@/hooks/queries";
 import { useGlobalLiveEvents } from "@/hooks/useRecordingLive";
 import { LiveRecordingProvider, useLiveRecording } from "@/context/LiveRecordingContext";
 import { ThemeProvider } from "@/context/ThemeContext";
@@ -97,20 +104,25 @@ function AppContent() {
   const selectedId = recordingFromHash(hash);
   const libraryOpen = hash === LIBRARY_HASH;
   const recordingOrigin = useRef("");
+  const previousHashRef = useRef(hash);
   const mainRef = useRef<HTMLElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocusTarget, setSettingsFocusTarget] = useState<"engines" | "notion" | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(() => {
     return localStorage.getItem("hinoter_onboarding_completed") !== "true";
   });
   const [windowDragging, setWindowDragging] = useState(false);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [uploadedAudio, setUploadedAudio] = useState<{ file: File; transcriptOnly: boolean } | null>(null);
+  const [recordTranscriptOnly, setRecordTranscriptOnly] = useState(
+    () => localStorage.getItem("hianoter_record_transcript_only") === "true",
+  );
   const [materialsFiles, setMaterialsFiles] = useState<File[] | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const dragCounter = useRef(0);
   const { openStudio, closeStudio, isStudioOpen, status: liveRecordingStatus } = useLiveRecording();
-  const showAdPlacements = liveRecordingStatus === "idle" && !isStudioOpen && !settingsOpen && !uploadedFile && !materialsFiles && !onboardingOpen && !tourOpen && !menuOpen && !newSessionOpen;
+  const showAdPlacements = liveRecordingStatus === "idle" && !isStudioOpen && !settingsOpen && !uploadedAudio && !materialsFiles && !onboardingOpen && !tourOpen && !menuOpen && !newSessionOpen;
   const [studioLoaded, setStudioLoaded] = useState(false);
   useEffect(() => { if (isStudioOpen) setStudioLoaded(true); }, [isStudioOpen]);
 
@@ -121,6 +133,9 @@ function AppContent() {
   }, []);
 
   const select = (id: string) => {
+    if (libraryOpen && mainRef.current) {
+      updateLibraryScroll(mainRef.current.scrollTop);
+    }
     if (!selectedId) recordingOrigin.current = libraryOpen ? LIBRARY_HASH : "";
     navigate("#/recording/" + encodeURIComponent(id));
   };
@@ -149,20 +164,49 @@ function AppContent() {
     };
   }, [navigate]);
 
+  const returningToLibraryRef = useRef(false);
+
   useLayoutEffect(() => {
     const main = mainRef.current;
+    const prevHash = previousHashRef.current;
+    previousHashRef.current = hash;
+    returningToLibraryRef.current = hash === LIBRARY_HASH && Boolean(recordingFromHash(prevHash));
     if (!main) return;
-    main.scrollTop = 0;
+    main.scrollTop = returningToLibraryRef.current ? getLibraryViewState().scrollTop : 0;
   }, [hash]);
 
+  // O foco vai em efeito passivo: roda depois de o menu devolver o foco ao gatilho.
   useEffect(() => {
-    if (libraryOpen) document.getElementById("library-title")?.focus({ preventScroll: true });
-  }, [libraryOpen]);
+    if (hash !== LIBRARY_HASH) return;
+    const main = mainRef.current;
+    const saved = getLibraryViewState();
+    if (returningToLibraryRef.current && saved.lastSelectedId && main) {
+      const frame = requestAnimationFrame(() => {
+        const card = main.querySelector<HTMLButtonElement>(
+          `[data-recording-id="${CSS.escape(saved.lastSelectedId as string)}"]`,
+        );
+        if (card) {
+          card.focus({ preventScroll: true });
+          const cardBounds = card.getBoundingClientRect();
+          const viewport = main.getBoundingClientRect();
+          if (cardBounds.top < viewport.top || cardBounds.bottom > viewport.bottom) {
+            card.scrollIntoView({ block: "nearest" });
+          }
+        } else {
+          document.getElementById("library-title")?.focus({ preventScroll: true });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    document.getElementById("library-title")?.focus({ preventScroll: true });
+  }, [hash]);
 
-  // Permite que qualquer erro/toast abra as Configurações diretamente
+  // Permite que qualquer erro/toast abra as Configurações diretamente na seção correspondente
   useEffect(() => {
-    const openSettings = () => {
+    const openSettings = (event: Event) => {
+      const custom = event as CustomEvent<{ focus?: "engines" | "notion" } | undefined>;
       setMenuOpen(false);
+      setSettingsFocusTarget(custom.detail?.focus ?? null);
       setSettingsOpen(true);
     };
     window.addEventListener("hinoter:open-settings", openSettings);
@@ -187,8 +231,8 @@ function AppContent() {
         CapApp.addListener("backButton", () => {
           if (disposed) return;
           // Overlays podem capturar o evento (cancelable) para se fecharem sozinhos.
-          const backEvent = new CustomEvent("hinoter:back", { cancelable: true });
-          const handled = !window.dispatchEvent(backEvent);
+          const backEvent = new CustomEvent("hinoter:back", { bubbles: true, cancelable: true });
+          const handled = !document.dispatchEvent(backEvent);
           if (handled) return;
           void (async () => {
             if (settingsOpen) {
@@ -238,14 +282,16 @@ function AppContent() {
 
   const maxUploadMb = useHealth().data?.max_upload_mb ?? 300;
   const toast = useToast();
-  const pickFiles = useCallback((files: File[]) => {
+  const pickFiles = useCallback((files: File[], transcriptOnly = false) => {
     if (files.length === 0) return;
     if (files.length === 1 && isAudioOrVideo(files[0])) {
       if (files[0].size > maxUploadMb * 1024 * 1024) {
         toast.error(tr("Arquivo acima do limite de {0} MB.", { 0: maxUploadMb }));
         return;
       }
-      setUploadedFile(files[0]);
+      setUploadedAudio({ file: files[0], transcriptOnly });
+    } else if (transcriptOnly) {
+      toast.error(tr("Selecione um arquivo de áudio ou vídeo."));
     } else {
       setMaterialsFiles(files);
     }
@@ -303,13 +349,23 @@ function AppContent() {
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const openImportPicker = (allFiles = false) => {
+  const importTranscriptOnly = useRef(false);
+  const openImportPicker = (allFiles = false, transcriptOnly = false) => {
     const input = fileInputRef.current;
     if (!input) return;
+    importTranscriptOnly.current = transcriptOnly;
     input.accept = allFiles ? "*/*" : ACCEPT;
-    input.multiple = allFiles;
+    input.multiple = allFiles && !transcriptOnly;
     input.value = "";
     input.click();
+  };
+
+  const openRecording = (transcriptOnly = false) => {
+    if (liveRecordingStatus === "idle") {
+      setRecordTranscriptOnly(transcriptOnly);
+      localStorage.setItem("hianoter_record_transcript_only", String(transcriptOnly));
+    }
+    openStudio();
   };
 
   return (
@@ -338,14 +394,15 @@ function AppContent() {
       )}
 
       {/* Upload Flow Modal */}
-      {uploadedFile && (
-        <AsyncView modal onDismiss={() => setUploadedFile(null)} fallback={loadingView}>
+      {uploadedAudio && (
+        <AsyncView modal onDismiss={() => setUploadedAudio(null)} fallback={loadingView}>
         <UploadFlowModal
-          file={uploadedFile}
-          onClose={() => setUploadedFile(null)}
+          file={uploadedAudio.file}
+          transcriptOnly={uploadedAudio.transcriptOnly}
+          onClose={() => setUploadedAudio(null)}
           onOpenSettings={() => setSettingsOpen(true)}
           onComplete={(id) => {
-            setUploadedFile(null);
+            setUploadedAudio(null);
             select(id);
           }}
         />
@@ -371,12 +428,14 @@ function AppContent() {
 
       {/* Dedicated Live Recording Studio (Modal/Drawer) */}
       {(studioLoaded || isStudioOpen) && <AsyncView modal active={isStudioOpen} onDismiss={closeStudio} fallback={loadingView}><LiveRecordingStudio
+        transcriptOnly={recordTranscriptOnly}
         onCompleted={(id) => select(id)}
         onOpenSettings={() => setSettingsOpen(true)}
       /></AsyncView>}
 
       {/* Guided Tour (spotlight) */}
       <GuidedTour open={tourOpen} onClose={closeTour} />
+      <StartupNotifications ready={showAdPlacements} />
 
       <input
         ref={fileInputRef}
@@ -388,14 +447,14 @@ function AppContent() {
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? []);
           event.currentTarget.value = "";
-          pickFiles(files);
+          pickFiles(files, importTranscriptOnly.current);
         }}
       />
       <NewSessionModal
         open={newSessionOpen}
         onClose={() => setNewSessionOpen(false)}
         maxUploadMb={maxUploadMb}
-        onRecord={openStudio}
+        onRecord={openRecording}
         onImport={openImportPicker}
         onCreateMaterials={() => setMaterialsFiles([])}
       />
@@ -415,7 +474,7 @@ function AppContent() {
       )}
 
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="app-header liquid-topbar z-10 flex shrink-0 items-center gap-3 border border-line bg-surface">
+        <header className="liquid-topbar z-10 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border border-line">
           <button
             type="button"
             data-tour="menu"
@@ -444,7 +503,7 @@ function AppContent() {
 
         {/* Content Body */}
         {liveState === "closed" && <p role="status" className="px-4 py-2 text-xs text-ink-soft">{tr("Reconectando ao servidor. Os dados serão atualizados automaticamente.")}</p>}
-        <main id="conteudo" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto">
+        <main id="conteudo" ref={mainRef} tabIndex={-1} className="liquid-workspace min-w-0 flex-1 overflow-y-auto">
           {selectedId ? (
             <AsyncView fallback={loadingView}>
               <DetailView
@@ -462,6 +521,10 @@ function AppContent() {
             <Welcome
               onSelectRecording={select}
               onOpenLibrary={() => navigate(LIBRARY_HASH)}
+              onOpenFailedInLibrary={() => {
+                presetLibraryFilter("FAILED");
+                navigate(LIBRARY_HASH);
+              }}
               onNewSession={openNewSession}
               showAdPlacement={showAdPlacements}
             />
@@ -471,7 +534,25 @@ function AppContent() {
 
       {selectedId && <QuickScrollWidget />}
 
-      {settingsOpen && <AsyncView modal onDismiss={() => setSettingsOpen(false)} fallback={loadingView}><SettingsPanel open onClose={() => setSettingsOpen(false)} /></AsyncView>}
+      {settingsOpen && (
+        <AsyncView
+          modal
+          onDismiss={() => {
+            setSettingsOpen(false);
+            setSettingsFocusTarget(null);
+          }}
+          fallback={loadingView}
+        >
+          <SettingsPanel
+            open
+            initialFocusSection={settingsFocusTarget}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsFocusTarget(null);
+            }}
+          />
+        </AsyncView>
+      )}
 
       {/* Onboarding Automático na Primeira Utilização */}
       {onboardingOpen && <AsyncView modal onDismiss={handleOnboardingClose} fallback={loadingView}><OnboardingModal
@@ -486,11 +567,13 @@ function AppContent() {
 function Welcome({
   onSelectRecording,
   onOpenLibrary,
+  onOpenFailedInLibrary,
   onNewSession,
   showAdPlacement,
 }: {
   onSelectRecording: (id: string) => void;
   onOpenLibrary: () => void;
+  onOpenFailedInLibrary: () => void;
   onNewSession: () => void;
   showAdPlacement: boolean;
 }) {
@@ -518,6 +601,7 @@ function Welcome({
   const totalCount = recordings?.length ?? 0;
   const summarizedCount = (recordings ?? []).filter((r) => Boolean(r.summary_preview?.trim())).length;
   const activeCount = (recordings ?? []).filter((r) => isActive(r.status)).length;
+  const failedCount = (recordings ?? []).filter((r) => r.status === "FAILED").length;
   const totalDurationSeconds = useMemo(
     () => (recordings ?? []).reduce((acc, r) => acc + (r.duration_seconds > 0 ? r.duration_seconds : 0), 0),
     [recordings],
@@ -551,7 +635,7 @@ function Welcome({
         <div className="liquid-hero-body relative">
           <div className="flex flex-col gap-4 sm:gap-6">
             <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex items-center gap-1.5">
+              <div className="liquid-hero-heading flex items-center gap-1.5">
                 <h1
                   id="welcome-title"
                   className="liquid-hero-title min-w-0 break-words font-serif font-semibold tracking-tight"
@@ -608,16 +692,32 @@ function Welcome({
             </div>
           </div>
 
-          {/* Clean inline name registration prompt when user has no name yet (or editing) */}
-          {(needsName || editingName) && (
+          {/* Compact invite when user has no name yet, expanding only on demand */}
+          {needsName && !editingName && (
+            <div className="mt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft("");
+                  setEditingName(true);
+                }}
+                className="liquid-hero-edit liquid-control inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium touch-tap"
+              >
+                <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{tr("Personalizar saudação")}</span>
+              </button>
+            </div>
+          )}
+          {editingName && (
             <form
               onSubmit={handleSaveName}
-              className="mt-4 flex max-w-md flex-col items-stretch gap-2 rounded-2xl border border-line bg-surface2 p-2.5 xs:flex-row xs:items-center sm:p-3"
+              className="mt-3 flex max-w-md flex-col items-stretch gap-2 rounded-2xl border border-line bg-surface2 p-2.5 xs:flex-row xs:items-center sm:p-3"
             >
               <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface border border-line/80 px-3 py-1.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25">
                 <User className="h-3.5 w-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
                 <input
                   type="text"
+                  autoFocus
                   maxLength={40}
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
@@ -637,20 +737,18 @@ function Welcome({
                   <Check className="h-3.5 w-3.5" />
                   {tr("Salvar")}
                 </Button>
-                {editingName && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setEditingName(false);
-                      setNameDraft("");
-                    }}
-                    className="min-h-9 px-2.5 text-xs"
-                  >
-                    {tr("Cancelar")}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setEditingName(false);
+                    setNameDraft("");
+                  }}
+                  className="min-h-9 px-2.5 text-xs"
+                >
+                  {tr("Cancelar")}
+                </Button>
               </div>
             </form>
           )}
@@ -659,6 +757,9 @@ function Welcome({
 
       {totalCount > 0 && (
         <div className="liquid-surface liquid-metrics flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-line bg-surface px-4 py-3 text-xs text-ink-soft sm:px-6">
+          {totalCount >= RECORDINGS_PAGE_SIZE && (
+            <span className="basis-full">{tr("Estatísticas das sessões carregadas")}</span>
+          )}
           <span className="inline-flex items-center gap-1.5">
             <FileAudio className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
             <strong className="font-semibold text-ink tabular-nums">{totalCount}</strong>{" "}
@@ -683,6 +784,16 @@ function Welcome({
               <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
               {activeCount} {tr("em andamento")}
             </span>
+          )}
+          {failedCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenFailedInLibrary}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-danger-line bg-danger-bg px-2.5 py-0.5 text-[11px] font-semibold text-danger-fg hover:opacity-90 transition-opacity touch-tap"
+            >
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              {failedCount} {failedCount === 1 ? tr("falha") : tr("falhas")}
+            </button>
           )}
         </div>
       )}

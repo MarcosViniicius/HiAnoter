@@ -184,11 +184,12 @@ export function StorageCard({
         </p>
 
         <div className="flex flex-wrap items-center gap-3 py-2 border-t border-line/60">
-          <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+          <label htmlFor="storage-model-retention-days" className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
             {tr("Remover modelos sem uso após")}
           </label>
           <div className="flex items-center gap-2">
             <input
+              id="storage-model-retention-days"
               type="number"
               min={0}
               max={3650}

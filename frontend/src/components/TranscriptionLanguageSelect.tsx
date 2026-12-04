@@ -1,6 +1,7 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useId } from "react";
 import { LANGUAGES } from "@/lib/languages";
+import { Select } from "./ui/select";
 
 export function TranscriptionLanguageSelect({ value, onChange, disabled = false, isDefault = false }: {
   value: string;
@@ -13,19 +14,19 @@ export function TranscriptionLanguageSelect({ value, onChange, disabled = false,
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium text-ink">{isDefault ? tr("Idioma padrão do áudio") : tr("Idioma do áudio")}</label>
-      <select
+      <Select
         id={id}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={onChange}
         disabled={disabled}
-        aria-describedby={`${id}-help`}
-        className="w-full rounded-xl border border-line bg-surface2 px-3 py-2.5 text-base text-ink focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
-      >
-        <option value="">{tr("Detectar automaticamente")}</option>
-        {LANGUAGES.map((language) => (
-          <option key={language.value} value={language.value}>{tr(language.label)}</option>
-        ))}
-      </select>
+        describedBy={`${id}-help`}
+        searchable
+        searchPlaceholder={tr("Buscar idioma…")}
+        options={[
+          { value: "", label: tr("Detectar automaticamente") },
+          ...LANGUAGES.map(({ value, label }) => ({ value, label: tr(label) })),
+        ]}
+      />
       <p id={`${id}-help`} className="text-xs leading-relaxed text-ink-soft">
         {isDefault ? tr("Você pode escolher outro idioma ao transcrever uma gravação.") : tr("Escolha o idioma falado neste áudio. Vale apenas para esta transcrição.")}
       </p>

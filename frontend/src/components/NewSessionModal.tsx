@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FolderSearch,
   Mic,
+  ScrollText,
   Sparkles,
   UploadCloud,
   X,
@@ -24,13 +25,18 @@ export function NewSessionModal({
   open: boolean;
   onClose: () => void;
   maxUploadMb: number;
-  onRecord: () => void;
-  onImport: (allFiles?: boolean) => void;
+  onRecord: (transcriptOnly: boolean) => void;
+  onImport: (allFiles?: boolean, transcriptOnly?: boolean) => void;
   onCreateMaterials: () => void;
 }) {
   useUiLanguage();
+  const [transcriptOnly, setTranscriptOnly] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(open, panelRef, onClose);
+  const close = () => {
+    setTranscriptOnly(false);
+    onClose();
+  };
+  useFocusTrap(open, panelRef, close);
 
   if (!open) return null;
 
@@ -43,16 +49,16 @@ export function NewSessionModal({
     >
       <div
         className="liquid-veil fixed inset-0"
-        onClick={onClose}
+        onClick={close}
         aria-hidden="true"
       />
 
       <div
         ref={panelRef}
-        className="liquid-sheet relative z-10 w-full max-w-md overflow-hidden rounded-3xl border border-line bg-paper"
+        className="app-modal-frame liquid-sheet relative z-10 flex w-full max-w-md flex-col overflow-hidden rounded-3xl border border-line bg-paper"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-line bg-surface px-5 py-4 sm:px-6">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-ink">
               <Sparkles className="h-5 w-5" aria-hidden="true" />
@@ -68,7 +74,7 @@ export function NewSessionModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label={tr("Fechar")}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
           >
@@ -76,15 +82,23 @@ export function NewSessionModal({
           </button>
         </div>
 
-        {/* 3 Organized Action Options */}
-        <div className="space-y-2.5 p-4 sm:p-5">
+        <div className="min-h-0 space-y-2.5 overflow-y-auto overscroll-contain p-4 sm:p-5">
+          <div role="group" aria-label={tr("Modo da sessão")} className="liquid-segmented grid grid-cols-2 gap-1">
+            <button type="button" aria-pressed={!transcriptOnly} onClick={() => setTranscriptOnly(false)}>
+              {tr("Sessão completa")}
+            </button>
+            <button type="button" aria-pressed={transcriptOnly} onClick={() => setTranscriptOnly(true)}>
+              <ScrollText className="size-4 shrink-0" aria-hidden="true" />
+              {tr("Só transcrever")}
+            </button>
+          </div>
           {/* 1. Gravar Áudio ao Vivo */}
           <button
             type="button"
             data-tour="record"
             onClick={() => {
-              onClose();
-              onRecord();
+              close();
+              onRecord(transcriptOnly);
             }}
             className="group flex w-full items-center gap-3.5 rounded-2xl border border-accent-line bg-accent-soft/75 p-4 text-left transition-all hover:border-accent hover:bg-accent-soft touch-tap"
           >
@@ -96,7 +110,7 @@ export function NewSessionModal({
                 {tr("Gravar Áudio ao Vivo")}
               </span>
               <span className="mt-0.5 block text-xs leading-relaxed text-ink-soft">
-                {tr("Grave pelo microfone e adicione notas.")}
+                {tr(transcriptOnly ? "Grave pelo microfone para obter o texto." : "Grave pelo microfone e adicione notas.")}
               </span>
             </span>
             <ArrowUpRight
@@ -111,8 +125,8 @@ export function NewSessionModal({
               type="button"
               data-tour="upload"
               onClick={() => {
-                onClose();
-                onImport(false);
+                close();
+                onImport(false, transcriptOnly);
               }}
               className="group flex w-full items-center gap-3.5 p-4 text-left transition-colors hover:bg-surface2/60 touch-tap"
             >
@@ -129,14 +143,14 @@ export function NewSessionModal({
               </span>
               <ChevronRight className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" />
             </button>
-            <div className="border-t border-line/60 bg-surface2/35 px-4 py-2">
+            <div className="border-t border-line/60 bg-surface2/35 px-4 py-1">
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
-                  onImport(true);
+                  close();
+                  onImport(true, transcriptOnly);
                 }}
-                className="inline-flex min-h-8 items-center gap-1.5 text-xs font-medium text-accent-ink hover:underline underline-offset-4"
+                className="inline-flex min-h-11 items-center gap-1.5 text-xs font-medium text-accent-ink hover:underline underline-offset-4"
               >
                 <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                 {tr("Procurar em todos os arquivos")}
@@ -145,11 +159,11 @@ export function NewSessionModal({
           </div>
 
           {/* 3. Sessão por Documentos */}
-          <button
+          {!transcriptOnly && <button
             type="button"
             data-tour="materials"
             onClick={() => {
-              onClose();
+              close();
               onCreateMaterials();
             }}
             className="group flex w-full items-center gap-3.5 rounded-2xl border border-line bg-surface p-4 text-left transition-all hover:border-accent/50 hover:bg-surface2/60 touch-tap"
@@ -166,7 +180,7 @@ export function NewSessionModal({
               </span>
             </span>
             <ChevronRight className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" />
-          </button>
+          </button>}
         </div>
       </div>
     </div>,

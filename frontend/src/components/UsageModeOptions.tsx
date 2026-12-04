@@ -1,9 +1,10 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useId } from "react";
-import { Cloud, KeyRound } from "lucide-react";
+import { Cloud, Cpu, KeyRound } from "lucide-react";
+import { isNativeApp } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
-export type UsageMode = "own" | "sponsored";
+export type UsageMode = "own" | "sponsored" | "offline";
 
 export function UsageModeOptions({ value, onChange, sponsoredAvailable, disabled }: {
   value: UsageMode;
@@ -13,20 +14,28 @@ export function UsageModeOptions({ value, onChange, sponsoredAvailable, disabled
 }) {
   useUiLanguage();
   const name = useId();
+  const nativeApp = isNativeApp();
   const options = [
     {
       mode: "sponsored",
       icon: Cloud,
       title: tr("Usar API do HiAnoter"),
       description: tr("Pronto para usar, sem precisar configurar chave de API. Transcrição, resumos e chat direto na nuvem do HiAnoter."),
-      ads: tr("Anúncios no início e na biblioteca"),
+      ads: nativeApp ? tr("Anúncios no início e na biblioteca") : tr("Pronto na nuvem · Sem chave própria"),
+    },
+    {
+      mode: "offline",
+      icon: Cpu,
+      title: tr("Transcrever offline"),
+      description: tr("Processa o áudio neste aparelho com Whisper local, sem enviar gravações para a nuvem."),
+      ads: nativeApp ? tr("Anúncios no início e na biblioteca") : tr("100% local · Sem conta ou chave de API"),
     },
     {
       mode: "own",
       icon: KeyRound,
       title: tr("Usar minhas chaves"),
       description: tr("Use sua conta de IA, com os limites e preços do provedor. Você também pode transcrever offline."),
-      ads: tr("Anúncios no início e na biblioteca"),
+      ads: nativeApp ? tr("Anúncios no início e na biblioteca") : tr("Suas chaves de API ou servidor próprio"),
     },
   ] as const;
 

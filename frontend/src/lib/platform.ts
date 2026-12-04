@@ -5,7 +5,7 @@
  * plugins do Capacitor ou ramificar lógica nativa diretamente.
  */
 
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PermissionState, type PluginListenerHandle } from "@capacitor/core";
 import {
   ForegroundService,
   Importance,
@@ -36,6 +36,7 @@ const audioDownloadPlugin = registerPlugin<{
 
 const interfaceLanguagePlugin = registerPlugin<{
   setLanguage(options: { language: "pt-BR" | "en" }): Promise<void>;
+  setTheme(options: { theme: "system" | "dark" | "light" }): Promise<void>;
 }>("HiAnoterInterfaceLanguage");
 
 export interface NativeRecorderStartResult {
@@ -57,6 +58,7 @@ export interface NativeRecorderStopResult {
 }
 
 interface NativeAudioRecorderPlugin {
+  checkPermissions(): Promise<{ microphone: PermissionState }>;
   start(options: { profile: RecordingProfileId; fileName: string }): Promise<NativeRecorderStartResult>;
   pause(): Promise<{ paused: boolean }>;
   resume(): Promise<{ resumed: boolean }>;
@@ -91,6 +93,12 @@ export function isAndroidPluginAvailable(pluginName: string): boolean {
 export function syncNativeUiLanguage(language: "pt-BR" | "en"): void {
   if (isPluginAvailable("HiAnoterInterfaceLanguage")) {
     void interfaceLanguagePlugin.setLanguage({ language }).catch(() => {});
+  }
+}
+
+export function syncNativeUiTheme(theme: "system" | "dark" | "light"): void {
+  if (isPluginAvailable("HiAnoterInterfaceLanguage")) {
+    void interfaceLanguagePlugin.setTheme({ theme }).catch(() => {});
   }
 }
 
@@ -179,6 +187,11 @@ export const recordingForeground = {
 export const nativeAudioRecorder = {
   isAvailable(): boolean {
     return isAndroidPluginAvailable("HiAnoterAudioRecorder");
+  },
+
+  async requiresMicrophonePermission(): Promise<boolean> {
+    const { microphone } = await audioRecorderPlugin.checkPermissions();
+    return microphone === "prompt" || microphone === "prompt-with-rationale";
   },
 
   start(profile: RecordingProfileId, fileName: string): Promise<NativeRecorderStartResult> {

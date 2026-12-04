@@ -82,7 +82,9 @@ As escolhas de transcrição e geração são independentes. No upload, use os p
 | `GET` | `/api/recordings/{id}/export/srt` | Exporta legendas sincronizadas `.srt` |
 | `GET` | `/api/recordings/{id}/export/vtt` | Exporta legendas sincronizadas `.vtt` |
 | `GET` | `/api/recordings/{id}/export/chat` | Exporta conversa do chat em Markdown |
-| `POST` | `/api/recordings/{id}/export-notion` | Cria página estruturada (blocos + checkboxes) no banco do Notion configurado |
+| `POST` | `/api/recordings/{id}/export-notion` | Cria a página da sessão no Notion ou atualiza sua seção de exportação com transcrição, resumo, tarefas, notas de texto, mapa e gráfico disponíveis |
+
+O destino do Notion aceita o ID ou a URL do banco. Em bancos com várias fontes de dados, informe o ID da fonte escolhida e conecte a integração ao banco. Os reenvios substituem a seção “Conteúdo do HiAnoter” criada pela integração na mesma página. Edite anotações manuais fora dessa seção para preservá-las em atualizações.
 
 Em `/summarize`, `/mindmap` e `/chat`, use `llm_provider` no JSON para escolher a IA da operação. Se omitido, o servidor usa o provedor de geração salvo na sessão ou o padrão global.
 

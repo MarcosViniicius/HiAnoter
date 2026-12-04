@@ -3,11 +3,9 @@ import { Children, cloneElement, isValidElement, memo, useEffect, useMemo, useSt
 import {
   BookOpen,
   Check,
-  CheckCircle2,
   CheckSquare,
   Clock,
   Download,
-  ExternalLink,
   FileCode,
   FileText,
   MessageSquareHeart,
@@ -19,7 +17,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { useExportNotion, useSummarizeRecording } from "@/hooks/queries";
+import { useSummarizeRecording } from "@/hooks/queries";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { CancelSummaryButton, ElapsedClock, IndeterminateBar } from "./SummarizingIndicator";
@@ -576,6 +574,7 @@ function SummaryMissing({
   isSummarizing?: boolean;
 }) {
   useUiLanguage();
+  const summarizeRetry = useSummarizeRecording();
   const msg = recording.summary_error_message;
 
   if (isSummarizing) {
@@ -610,19 +609,38 @@ function SummaryMissing({
           {tr("Configure os documentos de apoio, o modelo analítico e gere o resumo com suporte total a fórmulas matemáticas e códigos.")}
         </p>
         {msg && (
-          <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded-lg p-2.5">
-            {msg}
-          </p>
+          <div role="alert" className="mt-2 rounded-xl border border-danger-line bg-danger-bg p-3 text-left text-xs">
+            <p className="font-semibold text-danger-fg">{tr("A síntese não pôde ser concluída")}</p>
+            <p className="mt-1 leading-relaxed text-ink">{msg}</p>
+          </div>
         )}
       </div>
 
-      <div className="flex flex-col sm:flex-row justify-center gap-2">
+      <div className="flex flex-col sm:flex-row flex-wrap justify-center gap-2">
+        {msg && (
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={() =>
+              summarizeRetry.mutate({
+                id: recording.id,
+                style: recording.summary_style || "ABSTRACT",
+                llm_provider: recording.llm_provider === "none" ? undefined : (recording.llm_provider ?? undefined),
+              })
+            }
+            loading={summarizeRetry.isPending}
+            className="shadow-depth font-bold"
+          >
+            <Wand2 className="h-4 w-4 mr-2" />
+            {tr("Tentar síntese novamente")}
+          </Button>
+        )}
         <Button
-          variant="primary"
+          variant={msg ? "surface" : "primary"}
           size="lg"
           onClick={onOpenReconfigure}
           loading={isLoading}
-          className="shadow-depth font-bold"
+          className={cn("font-bold", !msg && "shadow-depth")}
         >
           <Wand2 className="h-4 w-4 mr-2" />
           {tr("Configurar e Gerar Resumo")}
@@ -631,7 +649,7 @@ function SummaryMissing({
           <Button
             variant="surface"
             size="lg"
-            onClick={() => window.dispatchEvent(new Event("hinoter:open-settings"))}
+            onClick={() => window.dispatchEvent(new CustomEvent("hinoter:open-settings", { detail: { focus: "engines" } }))}
             className="font-semibold"
           >
             {tr("Abrir Configurações")}
@@ -650,8 +668,6 @@ function ExportPanel({
   onPrintPdf: () => void;
 }) {
   useUiLanguage();
-  const exportMutation = useExportNotion();
-  const exporting = exportMutation.isPending;
 
   return (
     <div className="space-y-4 rounded-3xl border border-line bg-surface p-5 sm:p-6 shadow-soft no-print">
@@ -659,18 +675,6 @@ function ExportPanel({
         <h3 className="text-xs font-bold uppercase tracking-wider text-ink-soft">
           {tr("Exportações & Downloads")}
         </h3>
-        {recording.notion_page_url && (
-          <a
-            href={recording.notion_page_url}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-1 text-xs font-medium text-accent-ink hover:underline"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-            <span>{tr("Página no Notion")}</span>
-            <ExternalLink className="h-3 w-3" />
-          </a>
-        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
@@ -744,7 +748,7 @@ function ExportPanel({
           download
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
-          <Download className="h-4 w-4 text-violet-500 shrink-0" />
+          <Download className="h-4 w-4 text-accent-ink shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="font-bold">{tr("Pacote .MD")}</p>
             <p className="text-[10px] text-ink-faint">{tr("Resumo + tarefas + transcrição")}</p>
@@ -757,7 +761,7 @@ function ExportPanel({
           download
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
-          <Download className="h-4 w-4 text-indigo-500 shrink-0" />
+          <Download className="h-4 w-4 text-accent-ink shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="font-bold">{tr("Obsidian .MD")}</p>
             <p className="text-[10px] text-ink-faint">{tr("Com front-matter e tags")}</p>
@@ -778,28 +782,6 @@ function ExportPanel({
         </a>
       </div>
 
-      {/* Notion Export */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-line/60">
-        <div className="space-y-0.5">
-          <p className="text-xs font-semibold text-ink">
-            {tr("Sincronizar com Notion")}
-          </p>
-          <p className="text-[10px] sm:text-[11px] text-ink-faint">
-            {tr("Envia o resumo e tarefas para seu workspace no Notion.")}
-          </p>
-        </div>
-        <Button
-          variant="surface"
-          size="sm"
-          onClick={() => exportMutation.mutate(recording.id)}
-          loading={exporting}
-          disabled={exporting}
-          className="justify-center font-medium text-xs"
-        >
-          {!exporting && <ExternalLink className="h-3 w-3 mr-1" />}
-          {tr("Exportar para o Notion")}
-        </Button>
-      </div>
     </div>
   );
 }

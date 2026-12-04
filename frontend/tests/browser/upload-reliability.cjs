@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
-const { runCase, openImport, openRecordingStudio } = require('./fixture.cjs');
+const { runCase, openImport, openRecordingStudio, chooseOption } = require('./fixture.cjs');
 const { artifacts } = require('./runtime.cjs');
 const path = require('node:path');
 
 (async () => {
   await runCase({ failures: { process: 1 } }, async ({ page, calls, records }) => {
     const dialog = await openImport(page);
-    await dialog.getByLabel('Idioma do áudio', { exact: true }).selectOption('fr');
+    await chooseOption(dialog.getByLabel('Idioma do áudio', { exact: true }), 'fr');
     await dialog.getByRole('button', { name: 'Iniciar Transcrição', exact: true }).click();
     await dialog.getByRole('alert').filter({ hasText: 'Falha simulada: process' }).waitFor();
     await dialog.getByRole('button', { name: 'Fechar aviso', exact: true }).click();
@@ -53,6 +53,8 @@ const path = require('node:path');
     await dialog.getByRole('button', { name: 'Iniciar Transcrição', exact: true }).click();
     const auth = page.getByRole('dialog', { name: 'Acesso protegido', exact: true });
     await auth.waitFor();
+    await auth.getByText('O envio foi interrompido. Entre para voltar à sessão e tentar enviar novamente.', { exact: true }).waitFor();
+    await auth.getByText(`Servidor ${new URL(page.url()).origin}`, { exact: true }).waitFor();
     assert.ok(await auth.locator('input').evaluate(input => {
       const box = input.getBoundingClientRect();
       return input.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));

@@ -416,7 +416,7 @@ export function LLMConfigCard({
       {/* 3. Seleção do Modelo com Busca e Digitação Direta */}
       <div className="relative z-10 space-y-1.5 animate-fade-in">
         <div className="flex items-center justify-between">
-          <label className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+          <label htmlFor={`${providerId}-model`} className="text-xs font-bold uppercase tracking-wider text-ink-soft">
             {tr("3. Modelo de Linguagem (LLM):")}{" "}<FieldHelp k="llm_model" />
           </label>
           <button type="button" onClick={() => void handleFetchLiveModels(true)} disabled={isFetchingModels} className="inline-flex items-center gap-1 rounded-lg p-2 text-xs text-accent-ink disabled:opacity-50">
@@ -426,12 +426,13 @@ export function LLMConfigCard({
         </div>
 
         <Select
+          id={`${providerId}-model`}
           value={currentModel}
           onChange={handleModelChange}
           options={modelOptions}
           searchable={true}
           allowCustom={true}
-          searchPlaceholder="Digite para buscar ou adicionar modelo (ex: gpt-4o, claude, llama)..."
+          searchPlaceholder={tr("Buscar ou adicionar modelo…")}
           loading={isFetchingModels}
           onOpenChange={(isOpen) => {
             if (isOpen && fetchedModels.length === 0 && !isFetchingModels) {

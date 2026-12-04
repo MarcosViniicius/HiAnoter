@@ -1,8 +1,13 @@
-import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   liveRecordingService,
   type LiveRecordingStatus,
 } from "@/services/liveRecordingService";
+import {
+  clearLiveSessionDraft,
+  loadLiveSessionDraft,
+  saveLiveSessionDraft,
+} from "@/lib/live-session-storage";
 import type { SummaryStyle } from "@/types";
 import type { RecordingNotificationPermission } from "@/lib/recording-notifications";
 import type { RecordingProfileId } from "@/lib/recording-profiles";
@@ -25,11 +30,15 @@ interface LiveRecordingContextValue {
   durationSeconds: number;
   attachedDocuments: LiveAttachedDocument[];
   sessionNotes: LiveNote[];
+  customTitle: string;
   selectedStyle: SummaryStyle;
+  languageOverride: string | null;
+  audioPreprocessing: boolean;
   recordingProfile: RecordingProfileId;
   isNativeRecorder: boolean;
   isStudioOpen: boolean;
   errorMessage: string | null;
+  draftBackupFailed: boolean;
   notificationPermission: RecordingNotificationPermission;
   enableNotifications: () => Promise<RecordingNotificationPermission>;
 
@@ -42,6 +51,9 @@ interface LiveRecordingContextValue {
     documents: File[];
     notes: LiveNote[];
     summaryStyle: SummaryStyle;
+    title: string;
+    languageOverride: string | null;
+    audioPreprocessing: boolean;
   } | null>;
   cancelRecording: () => void;
   acknowledgeRecording: () => Promise<void>;
@@ -50,7 +62,10 @@ interface LiveRecordingContextValue {
   removeLiveNote: (id: string) => void;
   attachLiveDocument: (file: File) => void;
   removeLiveDocument: (id: string) => void;
+  setCustomTitle: (title: string) => void;
   setSelectedStyle: (style: SummaryStyle) => void;
+  setLanguageOverride: (language: string | null) => void;
+  setAudioPreprocessing: (enabled: boolean) => void;
   openStudio: () => void;
   closeStudio: () => void;
   clearError: () => void;
@@ -63,12 +78,88 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   const [durationSeconds, setDurationSeconds] = useState(liveRecordingService.getDuration());
   const [attachedDocuments, setAttachedDocuments] = useState<LiveAttachedDocument[]>([]);
   const [sessionNotes, setSessionNotes] = useState<LiveNote[]>([]);
+  const [customTitle, setCustomTitle] = useState("");
   const [selectedStyle, setSelectedStyle] = useState<SummaryStyle>("ABSTRACT");
+  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
+  const [audioPreprocessing, setAudioPreprocessing] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const [draftBackupFailed, setDraftBackupFailed] = useState(false);
   const [recordingProfile, setRecordingProfileState] = useState<RecordingProfileId>(liveRecordingService.getProfile());
   const isNativeRecorder = liveRecordingService.isUsingNativeRecorder();
   const [isStudioOpen, setIsStudioOpen] = useState(liveRecordingService.getStatus() === "ready");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notificationPermission, setNotificationPermission] = useState(liveRecordingService.getNotificationPermission());
+
+  const attachedDocumentsRef = useRef<LiveAttachedDocument[]>(attachedDocuments);
+  attachedDocumentsRef.current = attachedDocuments;
+  const sessionNotesRef = useRef<LiveNote[]>(sessionNotes);
+  sessionNotesRef.current = sessionNotes;
+  const selectedStyleRef = useRef<SummaryStyle>(selectedStyle);
+  selectedStyleRef.current = selectedStyle;
+  const sessionSettingsRef = useRef({ title: customTitle, languageOverride, audioPreprocessing });
+  sessionSettingsRef.current = { title: customTitle, languageOverride, audioPreprocessing };
+  const resetVersionRef = useRef(0);
+  const hydrationPromiseRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    const versionAtMount = resetVersionRef.current;
+    const p = loadLiveSessionDraft()
+      .then((restored) => {
+        if (!restored || resetVersionRef.current !== versionAtMount) return;
+        if (restored.documents.length > 0) {
+          setAttachedDocuments((prev) => {
+            const seen = new Set(prev.map((d) => d.id));
+            const merged = [...restored.documents.filter((d) => !seen.has(d.id)), ...prev];
+            attachedDocumentsRef.current = merged;
+            return merged;
+          });
+        }
+        if (restored.notes.length > 0) {
+          setSessionNotes((prev) => {
+            const seen = new Set(prev.map((n) => n.id));
+            const merged = [...restored.notes.filter((n) => !seen.has(n.id)), ...prev];
+            sessionNotesRef.current = merged;
+            return merged;
+          });
+        }
+        if (restored.customTitle) {
+          setCustomTitle((prev) => prev || restored.customTitle);
+        }
+        if (restored.selectedStyle && restored.selectedStyle !== "ABSTRACT") {
+          setSelectedStyle((prev) => {
+            const next = prev === "ABSTRACT" ? restored.selectedStyle : prev;
+            selectedStyleRef.current = next;
+            return next;
+          });
+        }
+        if (restored.languageOverride !== null) {
+          setLanguageOverride((prev) => prev ?? restored.languageOverride);
+        }
+        if (restored.audioPreprocessing) {
+          setAudioPreprocessing((prev) => prev || restored.audioPreprocessing);
+        }
+      })
+      .finally(() => {
+        setHydrated(true);
+      });
+    hydrationPromiseRef.current = p;
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    let current = true;
+    void saveLiveSessionDraft({
+      documents: attachedDocuments,
+      notes: sessionNotes,
+      customTitle,
+      selectedStyle,
+      languageOverride,
+      audioPreprocessing,
+    }).then((saved) => {
+      if (current) setDraftBackupFailed(!saved && (attachedDocuments.length > 0 || sessionNotes.length > 0));
+    });
+    return () => { current = false; };
+  }, [hydrated, attachedDocuments, sessionNotes, customTitle, selectedStyle, languageOverride, audioPreprocessing]);
 
   useEffect(() => {
     const unsubStatus = liveRecordingService.on("statusChange", (s) => {
@@ -82,7 +173,6 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
     const unsubDuration = liveRecordingService.on("durationChange", (d) => {
       setDurationSeconds(d);
     });
-
 
     const unsubError = liveRecordingService.on("error", (err) => {
       setErrorMessage(err);
@@ -130,23 +220,36 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   };
 
   const stopAndFinalize = async () => {
+    await hydrationPromiseRef.current;
     const audioFile = await liveRecordingService.stop();
     if (!audioFile) return null;
 
-    const result = {
+    return {
       audioFile,
-      documents: attachedDocuments.map((d) => d.file),
-      notes: [...sessionNotes],
-      summaryStyle: selectedStyle,
+      documents: attachedDocumentsRef.current.map((d) => d.file),
+      notes: [...sessionNotesRef.current],
+      summaryStyle: selectedStyleRef.current,
+      ...sessionSettingsRef.current,
     };
+  };
 
-    return result;
+  const clearContextDraft = async () => {
+    resetVersionRef.current += 1;
+    attachedDocumentsRef.current = [];
+    sessionNotesRef.current = [];
+    selectedStyleRef.current = "ABSTRACT";
+    setAttachedDocuments([]);
+    setSessionNotes([]);
+    setCustomTitle("");
+    setSelectedStyle("ABSTRACT");
+    setLanguageOverride(null);
+    setAudioPreprocessing(false);
+    await clearLiveSessionDraft();
   };
 
   const acknowledgeRecording = async () => {
     await liveRecordingService.acknowledge();
-    setAttachedDocuments([]);
-    setSessionNotes([]);
+    await clearContextDraft();
     setErrorMessage(null);
   };
 
@@ -157,8 +260,8 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   };
 
   const closeStudio = () => {
-    // Only cancel if we're in a non-active state (idle/starting)
-    // If recording or paused, just minimize (close the modal, keep recording)
+    // Only cancel if we're in a starting state (waiting for mic permission)
+    // If idle, recording, paused, or ready, keep attachments & recording intact
     const current = liveRecordingService.getStatus();
     if (current === "starting") {
       liveRecordingService.cancel();
@@ -168,8 +271,7 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
 
   const cancelRecording = () => {
     liveRecordingService.cancel();
-    setAttachedDocuments([]);
-    setSessionNotes([]);
+    void clearContextDraft();
     setStatus("idle");
     setIsStudioOpen(false);
   };
@@ -181,11 +283,19 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       timestamp: durationSeconds,
       text: text.trim(),
     };
-    setSessionNotes((prev) => [...prev, newNote]);
+    setSessionNotes((prev) => {
+      const next = [...prev, newNote];
+      sessionNotesRef.current = next;
+      return next;
+    });
   };
 
   const removeLiveNote = (id: string) => {
-    setSessionNotes((prev) => prev.filter((n) => n.id !== id));
+    setSessionNotes((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      sessionNotesRef.current = next;
+      return next;
+    });
   };
 
   const attachLiveDocument = (file: File) => {
@@ -196,11 +306,19 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       name: file.name,
       type: ext.toUpperCase(),
     };
-    setAttachedDocuments((prev) => [...prev, newDoc]);
+    setAttachedDocuments((prev) => {
+      const next = [...prev, newDoc];
+      attachedDocumentsRef.current = next;
+      return next;
+    });
   };
 
   const removeLiveDocument = (id: string) => {
-    setAttachedDocuments((prev) => prev.filter((d) => d.id !== id));
+    setAttachedDocuments((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      attachedDocumentsRef.current = next;
+      return next;
+    });
   };
 
   const clearError = () => setErrorMessage(null);
@@ -212,11 +330,15 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         durationSeconds,
         attachedDocuments,
         sessionNotes,
+        customTitle,
         selectedStyle,
+        languageOverride,
+        audioPreprocessing,
         recordingProfile,
         isNativeRecorder,
         isStudioOpen,
         errorMessage,
+        draftBackupFailed,
         notificationPermission,
         enableNotifications: () => liveRecordingService.enableNotifications(),
         startRecording,
@@ -230,7 +352,10 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         removeLiveNote,
         attachLiveDocument,
         removeLiveDocument,
+        setCustomTitle,
         setSelectedStyle,
+        setLanguageOverride,
+        setAudioPreprocessing,
         openStudio,
         closeStudio,
         clearError,

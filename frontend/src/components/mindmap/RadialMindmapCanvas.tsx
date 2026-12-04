@@ -163,54 +163,58 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
       }`}
     >
       {/* Floating Canvas Toolbar */}
-      <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
+      <div className="absolute top-2 left-2 sm:top-4 sm:left-4 z-20 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 sm:gap-1.5 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
         <div className="flex items-center gap-0.5 sm:gap-1 font-mono text-xs text-ink-soft">
           <button
             type="button"
             onClick={() => zoomBy(1 / 1.2)}
-            className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
+            aria-label={tr("Diminuir Zoom")}
+            className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg hover:bg-subtle transition-colors touch-tap"
             title="Diminuir Zoom"
           >
-            <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <ZoomOut className="h-4 w-4" />
           </button>
           <output
             ref={zoomLabelRef}
             aria-label="Nível de zoom"
-            className="px-1.5 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs tabular-nums"
+            className="px-1 sm:px-2 font-bold min-w-[38px] sm:min-w-[44px] text-center text-ink text-[11px] sm:text-xs tabular-nums"
           >
             100%
           </output>
           <button
             type="button"
             onClick={() => zoomBy(1.2)}
-            className="hover:bg-subtle rounded-lg p-1.5 transition-colors touch-tap"
+            aria-label={tr("Aumentar Zoom")}
+            className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg hover:bg-subtle transition-colors touch-tap"
             title="Aumentar Zoom"
           >
-            <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <ZoomIn className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={fitView}
-            className="hover:bg-subtle rounded-lg p-1.5 transition-colors text-ink-soft hover:text-ink touch-tap"
+            aria-label={tr("Ajustar mapa à tela")}
+            className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg hover:bg-subtle transition-colors text-ink-soft hover:text-ink touch-tap"
             title="Ajustar mapa à tela"
           >
-            <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <RotateCcw className="h-4 w-4" />
           </button>
         </div>
 
         {collapsibleIds.length > 0 && (
           <>
-            <div className="h-3.5 sm:h-4 w-px bg-line" />
+            <div className="h-4 w-px bg-line" />
             <button
               type="button"
               onClick={handleToggleAll}
-              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
+              aria-label={allCollapsed ? tr("Expandir todos os ramos") : tr("Recolher sub-ramos")}
+              className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-0 items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-medium text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
               title={allCollapsed ? tr("Expandir todos os ramos") : tr("Recolher sub-ramos")}
             >
               {allCollapsed ? (
-                <ChevronsUpDown className="h-3.5 w-3.5" />
+                <ChevronsUpDown className="h-4 w-4" />
               ) : (
-                <ChevronsDownUp className="h-3.5 w-3.5" />
+                <ChevronsDownUp className="h-4 w-4" />
               )}
               <span className="hidden md:inline">
                 {allCollapsed ? tr("Expandir") : tr("Recolher")}
@@ -219,7 +223,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
           </>
         )}
 
-        <div className="h-3.5 sm:h-4 w-px bg-line" />
+        <div className="h-4 w-px bg-line" />
 
         {/* Export Buttons */}
         <div className="flex items-center gap-1">
@@ -227,17 +231,17 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
             variant="surface"
             size="sm"
             onClick={handleExportPNG}
-            className="h-6 sm:h-7 text-[11px] sm:text-xs px-2 sm:px-2.5 font-medium rounded-lg"
+            className="min-h-11 sm:min-h-8 text-[11px] sm:text-xs px-2.5 font-medium rounded-lg"
             title="Exportar Imagem PNG em Alta Resolução"
           >
-            <Download className="h-3 w-3 sm:h-3.5 sm:w-3.5 mr-1" />
+            <Download className="h-3.5 w-3.5 mr-1" />
             <span>PNG</span>
           </Button>
           <Button
             variant="surface"
             size="sm"
             onClick={handleExportSVG}
-            className="h-6 sm:h-7 text-[11px] sm:text-xs px-2 sm:px-2.5 font-medium rounded-lg"
+            className="min-h-11 sm:min-h-8 text-[11px] sm:text-xs px-2.5 font-medium rounded-lg"
             title="Exportar Vetor SVG"
           >
             <span>SVG</span>

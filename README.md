@@ -1,14 +1,27 @@
 # 🎙️ HiAnoter
 
-> **Plataforma Open-Source Unificada (Desktop/Web + Android) para gravação de áudio, transcrição local/nuvem (Whisper), resumos científicos multimodais, mapas mentais interativos e chat contextual com IA.**
+Grave ou importe áudio, transcreva com Whisper no próprio dispositivo ou na nuvem e transforme suas sessões em resumos, mapas mentais e notas pesquisáveis.
 
+[![Versão 1.3.0](https://img.shields.io/badge/versão-1.3.0-168578.svg)](https://github.com/MarcosViniicius/HiAnoter/releases/tag/v1.3.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 [![React 18 + Vite](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-61dafb.svg)](https://react.dev/)
 [![Android API 36](https://img.shields.io/badge/Android-Capacitor%208%20%2B%20Chaquopy-3DDC84.svg)](docs/ANDROID.md)
 
-O **HiAnoter** transforma aulas, reuniões, entrevistas e materiais de estudo em transcrições pesquisáveis, resumos estruturados, mapas mentais e anotações acionáveis. A mesma base de código (`frontend/src` + `backend/app`) roda como **servidor web/desktop self-hosted** e como **aplicativo Android autossuficiente** (com Python e `whisper.cpp` embarcados).
+A mesma base de código atende ao **desktop e navegador com servidor próprio** e ao **app Android**, que inclui o backend em Python e o `whisper.cpp`. Use o HiAnoter para aulas, reuniões, entrevistas e sessões a partir de PDFs, imagens, links ou notas.
+
+[Começar](#-início-rápido) · [Release 1.3.0 no GitHub](https://github.com/MarcosViniicius/HiAnoter/releases/tag/v1.3.0) · [O que mudou](CHANGELOG.md)
+
+## HiAnoter em uso
+
+![Resumo de uma reunião no HiAnoter em desktop, com player de áudio e acesso à transcrição, ao mapa mental e ao assistente](docs/screenshots/1.3.0/desktop-resumo.png)
+
+| Início | Biblioteca | Só transcrever |
+| :--: | :--: | :--: |
+| <img src="docs/screenshots/1.3.0/mobile-inicio.png" width="250" alt="Tela inicial no tema escuro, com Nova sessão e resultados recentes"> | <img src="docs/screenshots/1.3.0/mobile-biblioteca.png" width="250" alt="Biblioteca no tema claro, com busca, filtros e cartões de sessões"> | <img src="docs/screenshots/1.3.0/mobile-so-transcrever.png" width="250" alt="Menu Nova sessão com Só transcrever selecionado e opções de gravar ou importar áudio"> |
+
+Capturas da versão 1.3.0 com dados de demonstração. O sistema visual Liquid, as regras de acessibilidade e as orientações de contribuição estão no [guia de design](DESIGN.md) e no [guia do projeto](AGENTS.md).
 
 ---
 
@@ -46,6 +59,8 @@ chmod +x run.sh scripts/desktop/*.sh
 
 ### 📱 Mobile / App Android (APK e Play Store)
 
+O AAB assinado da edição pública fica na [release do GitHub](https://github.com/MarcosViniicius/HiAnoter/releases/tag/v1.3.0). Para instalar diretamente em um aparelho com ADB, use o comando `install` abaixo.
+
 Pré-requisitos adicionais: **Node.js 22+**, **JDK 21–24** (Gradle 8.14 não suporta JDK 25), **Android SDK API 36**, **NDK 27.2.12479018 / CMake 3.22.1** e **Python 3.13**.
 
 ```cmd
@@ -70,6 +85,7 @@ Pré-requisitos adicionais: **Node.js 22+**, **JDK 21–24** (Gradle 8.14 não s
 ## ✨ Principais Recursos
 
 - **Transcrição Híbrida (Local e Nuvem)**:
+  - **Só transcrever** gera o texto de uma gravação ou de um arquivo de áudio ou vídeo. Resumos podem ser gerados depois.
   - **Local (100% offline)**: `faster-whisper` (NVIDIA CUDA / CPU `int8`), `pywhispercpp` (Vulkan / Metal) no desktop e `whisper.cpp` v1.9.5 nativo (JNI) no Android.
   - **Nuvem**: OpenRouter, OpenAI, Groq ou qualquer API compatível com OpenAI, com escolha independente de provedor, modelo e idioma por operação e retentativas resilientes.
   - **Melhoria de compreensão do áudio (opcional)**: eleva falas baixas e reduz eco preservando o áudio original e os timestamps (FFmpeg + Silero VAD/DNSMOS no desktop; ganho adaptativo offline no Android).
@@ -80,11 +96,12 @@ Pré-requisitos adicionais: **Node.js 22+**, **JDK 21–24** (Gradle 8.14 não s
   - **Estudos multimodais por documentos**: PDFs, Office, imagens e notas de texto sem precisar de áudio.
 - **Gravação Confiável & Experiência Multiplataforma**:
   - Estúdio web com recuperação local de blocos e notificações; no Android, Foreground Service dedicado para gravação e transcrição em segundo plano com tela bloqueada e download direto do áudio.
+  - Anexos e anotações com marcadores de tempo são mantidos ao pausar e reabrir o estúdio. Na biblioteca, busca, filtro e posição de leitura são restaurados ao voltar de um detalhe.
   - Idioma da interface em **Português (Brasil)** e **Inglês**, temas **Claro (Paper Warm)**, **Escuro (OLED)** e **Sistema**, e seleção independente de motores de transcrição e geração, com opções locais, chaves próprias e a API do HiAnoter.
 - **Privacidade, Armazenamento e Exportações**:
   - Senha de acesso (hash PBKDF2) e/ou token estático de API, segredos cifrados em repouso (`settings.json`) e backup/restauração completos.
   - Compressão de áudio em **FLAC** ou **Opus**, expiração automática de modelos Whisper sem uso e limpeza de órfãos.
-  - Exportação para **Notion**, **Markdown**, **Obsidian**, **Anki**, legendas **SRT/VTT**, histórico do chat, PDF e **Webhooks** assinados (HMAC).
+  - Exportação e atualização de páginas no **Notion** com transcrição, resumo, notas, tarefas, mapas mentais e gráficos disponíveis. Também há exportação para **Markdown**, **Obsidian**, **Anki**, legendas **SRT/VTT**, histórico do chat, PDF e **Webhooks** assinados (HMAC).
 
 ---
 

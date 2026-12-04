@@ -43,21 +43,22 @@ export function EngineConfigurationDialog({ engines }: { engines: ReturnType<typ
     onConfigured={configuration.stage === "transcription" ? setAudio : setGeneration} />;
 }
 
-export function ProcessingEngineFields({ engines, audio = true, disabled }: {
+export function ProcessingEngineFields({ engines, audio = true, transcriptOnly = false, disabled }: {
   engines: ReturnType<typeof useProcessingEngines>;
   audio?: boolean;
+  transcriptOnly?: boolean;
   disabled?: boolean;
 }) {
   const { settings, transcription, generation, transcriptionChoices, generationChoices, setAudio, setGeneration, setConfiguration } = engines;
   const blocked = disabled || settings.isPending || Boolean(settings.error);
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className={audio && !transcriptOnly ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
       {audio && <EnginePicker<TranscriptionProvider> label={tr("Motor de transcrição")} choices={transcriptionChoices}
         value={transcription?.id} onChange={setAudio} disabled={blocked}
         onConfigure={() => setConfiguration({ stage: "transcription", provider: transcription?.id })} />}
-      <EnginePicker<AudioAiProvider> label={tr("IA para resumos e mapas")} choices={generationChoices}
+      {!transcriptOnly && <EnginePicker<AudioAiProvider> label={tr("IA para resumos e mapas")} choices={generationChoices}
         value={generation?.id} onChange={setGeneration} disabled={blocked}
-        onConfigure={() => setConfiguration({ stage: "llm", provider: generation?.id })} />
+        onConfigure={() => setConfiguration({ stage: "llm", provider: generation?.id })} />}
       {settings.error && <p role="alert" className="text-xs text-danger-fg">
         {tr("Não foi possível carregar as configurações.")}{" "}
         <button type="button" className="underline" onClick={() => void settings.refetch()}>{tr("Tentar novamente")}</button>

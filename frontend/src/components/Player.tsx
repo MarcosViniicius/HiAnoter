@@ -150,7 +150,7 @@ export function Player({
   const progressPct = totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0;
 
   return (
-    <div className="liquid-surface flex flex-col gap-2 rounded-2xl border border-line bg-surface px-3 py-2.5 sm:px-5 sm:py-3">
+    <div className="liquid-surface flex flex-col gap-1.5 rounded-2xl border border-line bg-surface px-2.5 py-2 sm:gap-2 sm:px-5 sm:py-3">
       <audio
         ref={audioRef}
         preload="metadata"
@@ -159,8 +159,8 @@ export function Player({
       />
 
       {/* Scrubber track */}
-      <div className="flex items-center gap-3">
-        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-soft min-w-[42px]">
+      <div className="flex items-center gap-2.5 sm:gap-3">
+        <span className="shrink-0 font-mono text-[11px] sm:text-xs tabular-nums text-ink-soft min-w-[38px] sm:min-w-[42px]">
           {formatDuration(currentTime)}
         </span>
 
@@ -189,15 +189,15 @@ export function Player({
           />
         </div>
 
-        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-faint min-w-[42px] text-right">
+        <span className="shrink-0 font-mono text-[11px] sm:text-xs tabular-nums text-ink-faint min-w-[38px] sm:min-w-[42px] text-right">
           {formatDuration(totalDuration || duration)}
         </span>
       </div>
 
       {/* Control buttons */}
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <div className="flex items-center justify-between gap-2">
         {/* Left controls: Skip -10, Play/Pause, Skip +10 */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => skipSeconds(-10)}
@@ -211,7 +211,7 @@ export function Player({
           <button
             type="button"
             onClick={togglePlay}
-            className="flex h-11 w-11 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-accent text-white hover:bg-accent-deep active:scale-95 transition-all touch-tap"
+            className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent text-white hover:bg-accent-deep active:scale-95 transition-all touch-tap"
             title={isPlaying ? tr("Pausar (Espaço)") : tr("Reproduzir (Espaço)")}
             aria-label={isPlaying ? tr("Pausar") : tr("Reproduzir")}
           >
@@ -234,19 +234,19 @@ export function Player({
         </div>
 
         {/* Right controls: Speed, Mute / Volume */}
-        <div className="flex items-center gap-2 relative">
+        <div className="flex items-center gap-1.5 sm:gap-2 relative">
           {/* Speed Selector */}
           <div className="relative" ref={speedMenuRef}>
             <button
               type="button"
               onClick={() => setShowSpeedMenu((v) => !v)}
-              className="flex items-center gap-1 rounded-xl border border-line bg-surface2 px-2.5 py-1.5 font-mono text-xs font-semibold text-ink hover:bg-surface2/80 transition-colors touch-tap"
+              className="flex min-h-11 sm:min-h-9 items-center gap-1 rounded-xl border border-line bg-surface2 px-2.5 py-1.5 font-mono text-xs font-semibold text-ink hover:bg-surface2/80 transition-colors touch-tap"
               title={tr("Velocidade de reprodução")}
               aria-label={tr("Velocidade de reprodução: {0}x", { 0: playbackRate })}
               aria-haspopup="menu"
               aria-expanded={showSpeedMenu}
             >
-              <Gauge className="h-3.5 w-3.5 text-accent" />
+              <Gauge className="h-3.5 w-3.5 text-accent-ink" />
               <span>{playbackRate}x</span>
             </button>
 
@@ -271,12 +271,12 @@ export function Player({
             )}
           </div>
 
-          {/* Volume Control */}
-          <div className="flex items-center gap-1.5">
+          {/* Volume Control (desktop/tablet; mobile uses hardware volume) */}
+          <div className="hidden xs:flex items-center gap-1.5">
             <button
               type="button"
               onClick={toggleMute}
-              className="rounded-xl p-2 text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
+              className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-xl p-2 text-ink-soft hover:bg-subtle hover:text-ink transition-colors touch-tap"
               title={isMuted ? tr("Desmutar") : tr("Mutar")}
               aria-label={isMuted ? tr("Desmutar") : tr("Mutar")}
             >
@@ -301,7 +301,7 @@ export function Player({
                   audioRef.current.muted = newVol === 0;
                 }
               }}
-              className="h-1.5 w-12 cursor-pointer rounded-full bg-subtle accent-accent sm:w-20"
+              className="hidden sm:block h-1.5 w-20 cursor-pointer rounded-full bg-subtle accent-accent"
               title={tr("Volume")}
               aria-label={tr("Volume")}
             />

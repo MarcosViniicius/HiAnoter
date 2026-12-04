@@ -17,6 +17,15 @@
   --accent-soft: 225 242 238;
   --accent-line: 187 228 219;
   --accent-ink: 10 91 81;
+  --danger-fg: 185 28 28;
+  --danger-bg: 254 242 242;
+  --danger-line: 254 202 202;
+  --warn-fg: 146 64 14;
+  --warn-bg: 255 251 235;
+  --warn-line: 253 230 138;
+  --success-fg: 21 128 61;
+  --success-bg: 240 253 244;
+  --success-line: 187 247 208;
   --diagram-card: #ffffff;
   --diagram-card-sub: #fbf9f5;
   --diagram-border: #dbd4c5;
@@ -40,6 +49,15 @@
   --accent-soft: 20 53 47;
   --accent-line: 30 79 70;
   --accent-ink: 111 210 193;
+  --danger-fg: 252 165 165;
+  --danger-bg: 46 24 24;
+  --danger-line: 110 44 44;
+  --warn-fg: 252 211 77;
+  --warn-bg: 46 34 18;
+  --warn-line: 110 78 30;
+  --success-fg: 134 239 172;
+  --success-bg: 20 44 30;
+  --success-line: 38 92 58;
   --diagram-card: #28231c;
   --diagram-card-sub: #211d17;
   --diagram-border: #4a4235;
@@ -159,21 +177,6 @@ body,
 * {
   scrollbar-width: thin;
   scrollbar-color: rgb(var(--text-ink-soft) / 0.35) transparent;
-}
-
-/* Keep shell controls inside the visible WebView when system bars cover an edge. */
-.app-header {
-  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
-  padding-bottom: 0.5rem;
-  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
-  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
-}
-
-@media (min-width: 640px) {
-  .app-header {
-    padding-left: max(1.25rem, env(safe-area-inset-left, 0px));
-    padding-right: max(1.25rem, env(safe-area-inset-right, 0px));
-  }
 }
 
 .app-modal-overlay {

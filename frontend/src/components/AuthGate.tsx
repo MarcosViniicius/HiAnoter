@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Lock, LogIn } from "lucide-react";
 import { api, getAuthToken, setAuthToken } from "@/lib/api";
+import { resolveApiBase } from "@/lib/native";
 import { Button } from "./ui/button";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 
@@ -18,6 +19,7 @@ export function AuthGate() {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [interruptedUpload, setInterruptedUpload] = useState(false);
   const queryClient = useQueryClient();
   const panelRef = useRef<HTMLElement | null>(null);
   useFocusTrap(open, panelRef);
@@ -35,15 +37,20 @@ export function AuthGate() {
   }, [statusQuery.data]);
 
   useEffect(() => {
-    const onUnauthorized = () => {
-      setValue("");
-      setError(null);
-      void statusQuery.refetch();
-      setOpen(true);
+    const onUnauthorized = (event: Event) => {
+      if ((event as CustomEvent<{ interruptedUpload?: boolean }>).detail?.interruptedUpload) {
+        setInterruptedUpload(true);
+      }
+      if (!open) {
+        setValue("");
+        setError(null);
+        void statusQuery.refetch();
+        setOpen(true);
+      }
     };
     window.addEventListener("hinoter:unauthorized", onUnauthorized);
     return () => window.removeEventListener("hinoter:unauthorized", onUnauthorized);
-  }, [statusQuery]);
+  }, [open, statusQuery]);
 
   const submit = useCallback(async () => {
     if (!value.trim()) {
@@ -62,6 +69,7 @@ export function AuthGate() {
       // Valida o token antes de fechar a tela; mantém gravações locais em andamento.
       await api.settings();
       setOpen(false);
+      setInterruptedUpload(false);
       setValue("");
       await queryClient.resetQueries();
     } catch (err: any) {
@@ -74,6 +82,12 @@ export function AuthGate() {
   if (!open) return null;
 
   const isPassword = mode === "password";
+  let serverAddress = window.location.origin;
+  try {
+    serverAddress = new URL(resolveApiBase(), window.location.href).origin;
+  } catch {
+    // A malformed override should never keep the sign-in form from opening.
+  }
 
   return (
     <div className="app-modal-overlay fixed inset-0 z-[100000] flex items-center justify-center">
@@ -100,6 +114,13 @@ export function AuthGate() {
             </p>
           </div>
         </div>
+
+        {serverAddress && <p className="mb-3 break-all text-xs text-ink-soft">{tr("Servidor {0}", { 0: serverAddress })}</p>}
+        {interruptedUpload && (
+          <p className="mb-3 rounded-xl border border-accent-line bg-accent-soft p-3 text-xs text-ink">
+            {tr("O envio foi interrompido. Entre para voltar à sessão e tentar enviar novamente.")}
+          </p>
+        )}
 
         <label htmlFor="auth-credential" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
           {isPassword ? tr("Senha") : "Token"}
