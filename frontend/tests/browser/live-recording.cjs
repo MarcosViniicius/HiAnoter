@@ -121,10 +121,15 @@ async function verifyAudio(page) {
     await page.getByText('Áudio gravado', { exact: true }).waitFor();
     assert.equal(calls.filter(call => call.path === '/api/recordings/upload').length, 0);
     await verifyAudio(page);
-    await page.getByRole('button', { name: 'Salvar e Processar', exact: true }).click();
+    const previousChunks = await page.evaluate(() => window.capturedChunks.length);
+    await page.getByRole('button', { name: 'Retomar gravação', exact: true }).click();
+    await page.waitForFunction(() => window.capturedRecorders.length === 2 && window.capturedRecorders[1].state === 'recording');
+    await page.waitForFunction((count) => window.capturedChunks.length > count, previousChunks);
+    await page.getByRole('button', { name: 'Finalizar e Processar', exact: true }).click();
     await page.getByText('Concluído sem recarregar.', { exact: true }).waitFor();
     assert.equal(calls.filter(call => call.path === '/api/recordings/upload').length, 1);
-    console.log('PASS: unexpected capture stop preserves complete audio and offers explicit save/process');
+    assert.match(calls.find(call => call.path === '/api/recordings/upload').body, /name="audio_parts"/);
+    console.log('PASS: unexpected capture stop can resume and sends both recorded parts in one session');
   });
 
   await runCase({ mobile: true, configure: setup(), notifications: true }, async ({ page, calls }) => {

@@ -63,6 +63,22 @@ def default_title() -> str:
     return f"Gravação - {dt.datetime.now(dt.timezone.utc).strftime('%d/%m/%Y %H:%M UTC')}"
 
 
+class ProjectGroup(Base):
+    __tablename__ = "project_groups"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(100))
+    group_id: Mapped[str | None] = mapped_column(ForeignKey("project_groups.id", ondelete="SET NULL"), index=True)
+    glossary: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=lambda: dt.datetime.now(dt.timezone.utc), index=True)
+
+
 class Recording(Base):
     __tablename__ = "recordings"
 
@@ -113,6 +129,10 @@ class Recording(Base):
 
     icon: Mapped[str | None] = mapped_column(String(20), nullable=True)
     mindmap_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), index=True)
+    transcription_context: Mapped[str | None] = mapped_column(Text)
+    transcription_terms: Mapped[str | None] = mapped_column(Text)
+    visual_overrides: Mapped[dict | None] = mapped_column(JSON)
 
     active_transcription_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     active_summary_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -144,6 +164,16 @@ class Recording(Base):
         lazy="selectin",
         order_by="SummaryVersion.version_number.desc()",
     )
+
+
+class Flashcard(Base):
+    __tablename__ = "flashcards"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    recording_id: Mapped[str] = mapped_column(ForeignKey("recordings.id", ondelete="CASCADE"), index=True)
+    front: Mapped[str] = mapped_column(Text)
+    back: Mapped[str] = mapped_column(Text)
+    due_at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    interval_days: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class TranscriptionVersion(Base):
@@ -193,6 +223,7 @@ class SummaryVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, default=1)
     style: Mapped[str] = mapped_column(String(50), default=SummaryStyle.ABSTRACT.value)
     model_name: Mapped[str] = mapped_column(String(100), default="")
+    provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     summary_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
     mindmap_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     action_items: Mapped[list | None] = mapped_column(JSON, nullable=True)

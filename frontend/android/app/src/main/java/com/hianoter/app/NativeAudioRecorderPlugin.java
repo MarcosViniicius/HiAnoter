@@ -21,6 +21,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -30,12 +31,16 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -165,7 +170,7 @@ public final class NativeAudioRecorderPlugin extends Plugin {
                 if (res.file != null && res.file.exists() && res.file.length() > 0) {
                     payload.put("filePath", res.file.getAbsolutePath());
                     payload.put("fileName", res.file.getName());
-                    payload.put("mimeType", "audio/mp4");
+                    payload.put("mimeType", mimeType(res.file));
                     payload.put("sizeBytes", res.file.length());
                     payload.put("durationSeconds", res.durationSeconds);
                     if (res.errorMessage != null) {
@@ -216,6 +221,10 @@ public final class NativeAudioRecorderPlugin extends Plugin {
                 File target = new File(rawPath).getCanonicalFile();
                 if (target.getPath().startsWith(dir.getPath() + File.separator) && target.isFile()) {
                     deleted = target.delete();
+                    if (target.getName().endsWith(".m4a")) recoveryFile(target).delete();
+                    if (target.getName().endsWith(".aac")) {
+                        new File(dir, target.getName().replaceFirst("\\.aac$", ".m4a")).delete();
+                    }
                 }
             } catch (IOException ignored) {
                 deleted = false;
@@ -231,7 +240,7 @@ public final class NativeAudioRecorderPlugin extends Plugin {
             return;
         }
         File dir = recordingsDir();
-        File[] files = dir.exists() ? dir.listFiles((d, name) -> name.endsWith(".m4a")) : null;
+        File[] files = dir.exists() ? dir.listFiles((d, name) -> name.endsWith(".m4a") || name.endsWith(".aac")) : null;
         if (files == null || files.length == 0) {
             call.resolve(new JSObject().put("filePath", JSObject.NULL));
             return;
@@ -240,22 +249,84 @@ public final class NativeAudioRecorderPlugin extends Plugin {
         for (File candidate : files) {
             if (candidate.length() > 1024) {
                 double duration = AudioTools.durationSeconds(candidate.getAbsolutePath());
+                if (duration <= 0.2 && candidate.getName().endsWith(".aac")) duration = recoveryDuration(candidate);
                 if (duration > 0.2) {
                     JSObject res = new JSObject();
                     res.put("filePath", candidate.getAbsolutePath());
                     res.put("fileName", candidate.getName());
-                    res.put("mimeType", "audio/mp4");
+                    res.put("mimeType", mimeType(candidate));
                     res.put("sizeBytes", candidate.length());
-                    res.put("durationSeconds", Math.round(duration));
+                    res.put("durationSeconds", duration);
+                    String sessionName = sessionName(candidate);
+                    JSArray parts = new JSArray();
+                    Set<Integer> recovered = new HashSet<>();
+                    Arrays.sort(files, Comparator.comparingInt(NativeAudioRecorderPlugin::partNumber)
+                            .thenComparing(file -> file.getName().endsWith(".aac")));
+                    for (File part : files) {
+                        if (!sessionName.equals(sessionName(part)) || part.length() <= 1024) continue;
+                        int number = partNumber(part);
+                        if (recovered.contains(number)) continue;
+                        double seconds = AudioTools.durationSeconds(part.getAbsolutePath());
+                        if (seconds <= 0.2 && part.getName().endsWith(".aac")) seconds = recoveryDuration(part);
+                        if (seconds <= 0.2) continue;
+                        recovered.add(number);
+                        parts.put(new JSObject()
+                                .put("filePath", part.getAbsolutePath())
+                                .put("fileName", part.getName())
+                                .put("mimeType", mimeType(part))
+                                .put("sizeBytes", part.length())
+                                .put("durationSeconds", seconds));
+                    }
+                    res.put("parts", parts);
                     call.resolve(res);
                     return;
                 }
             }
-            // Remove arquivos vazios ou corrompidos antigos
-            //noinspection ResultOfMethodCallIgnored
-            candidate.delete();
         }
         call.resolve(new JSObject().put("filePath", JSObject.NULL));
+    }
+
+    private static String sessionName(File file) {
+        return file.getName().replaceFirst("(?:--parte-[0-9]+)?\\.(m4a|aac)$", "");
+    }
+
+    private static File recoveryFile(File file) {
+        return new File(file.getParentFile(), file.getName().replaceFirst("\\.m4a$", ".aac"));
+    }
+
+    private static String mimeType(File file) {
+        return file.getName().endsWith(".aac") ? "audio/aac" : "audio/mp4";
+    }
+
+    private static double recoveryDuration(File file) {
+        try (var input = new java.io.BufferedInputStream(new java.io.FileInputStream(file))) {
+            byte[] header = new byte[7];
+            int[] sampleRates = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000};
+            int frames = 0;
+            int rate = 0;
+            while (input.read(header) == header.length && (header[0] & 0xff) == 0xff) {
+                int index = (header[2] >> 2) & 15;
+                int length = ((header[3] & 3) << 11) | ((header[4] & 0xff) << 3) | ((header[5] & 0xff) >> 5);
+                if (index >= sampleRates.length || length <= header.length) break;
+                if (input.skip(length - header.length) != length - header.length) break;
+                rate = sampleRates[index];
+                frames++;
+            }
+            return rate == 0 ? 0 : frames * 1024.0 / rate;
+        } catch (IOException ignored) {
+            return 0;
+        }
+    }
+
+    private static int partNumber(File file) {
+        String name = file.getName();
+        int marker = name.lastIndexOf("--parte-");
+        if (marker < 0) return 0;
+        try {
+            return Integer.parseInt(name.substring(marker + 8, name.length() - 4));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     @PluginMethod
@@ -367,6 +438,10 @@ public final class NativeAudioRecorderPlugin extends Plugin {
         private NoiseSuppressor noiseSuppressor;
         private MediaCodec encoder;
         private MediaMuxer muxer;
+        private BufferedOutputStream recoveryStream;
+        private final byte[] recoveryHeader = new byte[7];
+        private byte[] recoveryBuffer = new byte[4096];
+        private long recoveryFlushedAt;
         private int muxerTrackIndex = -1;
         private boolean muxerStarted = false;
         private PowerManager.WakeLock wakeLock;
@@ -423,10 +498,16 @@ public final class NativeAudioRecorderPlugin extends Plugin {
             if (discard) {
                 return new StopResult(null, 0.0, null);
             }
-            if (outputFile.exists() && outputFile.length() > 0 && duration <= 0.1) {
-                duration = AudioTools.durationSeconds(outputFile.getAbsolutePath());
+            File valid = outputFile;
+            if (AudioTools.durationSeconds(outputFile.getAbsolutePath()) <= 0) {
+                File recovery = recoveryFile(outputFile);
+                double recovered = recoveryDuration(recovery);
+                if (recovered > 0) {
+                    valid = recovery;
+                    duration = recovered;
+                }
             }
-            return new StopResult(outputFile, duration, fatalError);
+            return new StopResult(valid, duration, fatalError);
         }
 
         @SuppressLint("MissingPermission")
@@ -501,6 +582,11 @@ public final class NativeAudioRecorderPlugin extends Plugin {
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             encoder.start();
+            try {
+                recoveryStream = new BufferedOutputStream(new FileOutputStream(recoveryFile(outputFile)), 32768);
+            } catch (IOException error) {
+                Log.w(TAG, "Cópia local de recuperação indisponível", error);
+            }
 
             muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             muxerTrackIndex = -1;
@@ -618,6 +704,7 @@ public final class NativeAudioRecorderPlugin extends Plugin {
                             && muxerStarted) {
                         encodedData.position(bufferInfo.offset);
                         encodedData.limit(bufferInfo.offset + bufferInfo.size);
+                        writeRecoveryFrame(encodedData, bufferInfo.size);
                         muxer.writeSampleData(muxerTrackIndex, encodedData, bufferInfo);
                     }
                     encoder.releaseOutputBuffer(outIndex, false);
@@ -626,6 +713,38 @@ public final class NativeAudioRecorderPlugin extends Plugin {
                     }
                 }
             }
+        }
+
+        private void writeRecoveryFrame(ByteBuffer data, int size) {
+            if (recoveryStream == null || size + 7 > 8191) return;
+            int rateIndex = sampleRate == 48000 ? 3 : sampleRate == 44100 ? 4 : 8;
+            int length = size + 7;
+            recoveryHeader[0] = (byte) 0xff;
+            recoveryHeader[1] = (byte) 0xf1;
+            recoveryHeader[2] = (byte) (0x40 | rateIndex << 2);
+            recoveryHeader[3] = (byte) (0x40 | length >> 11);
+            recoveryHeader[4] = (byte) (length >> 3);
+            recoveryHeader[5] = (byte) (((length & 7) << 5) | 0x1f);
+            recoveryHeader[6] = (byte) 0xfc;
+            if (recoveryBuffer.length < size) recoveryBuffer = new byte[size];
+            data.duplicate().get(recoveryBuffer, 0, size);
+            try {
+                recoveryStream.write(recoveryHeader);
+                recoveryStream.write(recoveryBuffer, 0, size);
+                if (SystemClock.elapsedRealtime() - recoveryFlushedAt >= 1000) {
+                    recoveryStream.flush();
+                    recoveryFlushedAt = SystemClock.elapsedRealtime();
+                }
+            } catch (IOException error) {
+                Log.w(TAG, "Falha ao atualizar cópia de recuperação", error);
+                closeRecovery();
+            }
+        }
+
+        private void closeRecovery() {
+            if (recoveryStream == null) return;
+            try { recoveryStream.close(); } catch (IOException ignored) {}
+            recoveryStream = null;
         }
 
         private void acquireWakeLock() {
@@ -650,6 +769,7 @@ public final class NativeAudioRecorderPlugin extends Plugin {
         }
 
         private void releaseResources(boolean deleteFile) {
+            closeRecovery();
             releaseWakeLock();
             if (noiseSuppressor != null) {
                 try { noiseSuppressor.release(); } catch (Exception ignored) {}
@@ -679,6 +799,7 @@ public final class NativeAudioRecorderPlugin extends Plugin {
             if ((deleteFile || !muxerStarted) && outputFile.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 outputFile.delete();
+                recoveryFile(outputFile).delete();
             }
         }
     }

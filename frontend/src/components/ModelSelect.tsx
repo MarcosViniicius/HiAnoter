@@ -65,7 +65,7 @@ export function ModelSelect({
         >
           <div className="flex h-9 items-center gap-2 px-3">
             <Search className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-            <span className={cn("flex-1 truncate text-[13px]", isCustom ? "text-accent-deep" : value ? "text-ink" : "text-ink-faint")}>
+            <span className={cn("flex-1 [overflow-wrap:anywhere] text-[13px]", isCustom ? "text-accent-deep" : value ? "text-ink" : "text-ink-faint")}>
               {selectedLabel}
               {isCustom && <span className="ml-1.5 text-[10px] font-medium uppercase tracking-wide text-accent-deep/80">personalizado</span>}
             </span>
@@ -158,8 +158,8 @@ export function ModelSelect({
                 )}
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-[13px] font-medium text-ink">{m.name}</span>
-                  <span className="block truncate font-mono text-[11px] text-ink-faint">{m.id}</span>
+                  <span className="block [overflow-wrap:anywhere] text-[13px] font-medium text-ink">{m.name}</span>
+                  <span className="block [overflow-wrap:anywhere] font-mono text-[11px] text-ink-faint">{m.id}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2 text-[10px] text-ink-faint">
                   {fmtPricing(m.pricing) && (

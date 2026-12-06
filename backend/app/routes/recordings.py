@@ -5,16 +5,19 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
+from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
 from .. import device as device_mod
 from ..config import get_settings
@@ -22,6 +25,7 @@ from ..database import async_session, get_db
 from ..events import hub
 from ..models import (
     NotionExportStatus,
+    Project,
     Recording,
     RecordingChatMessage,
     RecordingDocument,
@@ -60,12 +64,16 @@ from ..services.extractors import (
     fetch_url_content,
 )
 from ..services.document_processors import process_universal_document
+from ..services.document_processors.vision import IMAGE_EXTENSIONS, snapshot_document
 from ..services.notion import NotionConfigError, NotionExportError, export_to_notion
 from ..services.summarize import (
     chat_with_recording_context,
 )
 from ..services import export_md
+from ..services import audio_files
+from ..services.ffmpeg import audio_extension
 from ..services import summary_job
+from ..services.recording_parts import join_recording_parts
 from ..services.youtube import extract_youtube_content, is_youtube_url
 
 logger = logging.getLogger("hinoter.api")
@@ -107,7 +115,28 @@ async def upload_recording(
     language: str | None = Query(None, description="Idioma do áudio; vazio detecta automaticamente"),
     title: str | None = Query(None, description="Título personalizado para a gravação"),
     audio_preprocessing: bool = Query(False, description="Análise e melhoria opcional do áudio"),
+    offline_id: Annotated[UUID | None, Query()] = None,
+    attachments: Annotated[list[UploadFile] | None, File()] = None,
+    audio_parts: Annotated[list[UploadFile] | None, File()] = None,
+    notes_json: Annotated[str | None, Form()] = None,
+    project_id: Annotated[str | None, Query(max_length=36)] = None,
+    transcription_context: Annotated[str | None, Form(max_length=500)] = None,
+    transcription_terms: Annotated[str | None, Form(max_length=500)] = None,
 ) -> UploadResponse:
+    notes = []
+    if offline_id is not None:
+        if not deferred:
+            raise HTTPException(status_code=400, detail="Envios da fila offline devem ser salvos antes de processar.")
+        existing = await db.get(Recording, str(offline_id))
+        if existing is not None:
+            return UploadResponse.model_validate(existing, from_attributes=True)
+        if notes_json:
+            try:
+                notes = TypeAdapter(list[DocumentCreate]).validate_json(notes_json)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="Anotações da fila offline inválidas.") from exc
+    if project_id and not await db.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
@@ -115,7 +144,7 @@ async def upload_recording(
             detail=f"Extensão '{ext or 'sem extensão'}' não suportada. Formatos aceitos: {ALLOWED_EXTENSION_LABEL}.",
         )
 
-    rid = new_id()
+    rid = str(offline_id) if offline_id else new_id()
     s = get_settings()
     transcription_provider = s.effective_transcription_provider(transcription_provider)
     if deferred and transcription_provider == "hianoter":
@@ -126,25 +155,34 @@ async def upload_recording(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         whisper_model = transcription_cfg["model"] or None
-    target = s.uploads_path / f"{rid}{ext}"
+    target = s.uploads_path / f"{new_id() if offline_id else rid}{'.wav' if audio_parts else ext}"
     max_bytes = s.max_upload_bytes
 
     known_size = getattr(file, "size", None) or 0
     if known_size and known_size > max_bytes:
         raise HTTPException(status_code=413, detail=f"Arquivo excede o limite de {s.max_upload_mb} MB.")
 
-    written = 0
-    with open(target, "wb") as out:
-        while True:
-            chunk = await file.read(CHUNK)
-            if not chunk:
-                break
-            written += len(chunk)
-            if written > max_bytes:
-                out.close()
-                target.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail=f"Arquivo excede o limite de {s.max_upload_mb} MB.")
-            out.write(chunk)
+    if audio_parts:
+        try:
+            written = await join_recording_parts([file, *audio_parts], target, max_bytes, ALLOWED_EXTENSIONS)
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("Não foi possível reunir os trechos da gravação %s", rid)
+            raise HTTPException(422, "Não foi possível reunir os trechos de áudio. A gravação continua no estúdio.")
+    else:
+        written = 0
+        with open(target, "wb") as out:
+            while True:
+                chunk = await file.read(CHUNK)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    out.close()
+                    target.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=f"Arquivo excede o limite de {s.max_upload_mb} MB.")
+                out.write(chunk)
 
     if written == 0:
         target.unlink(missing_ok=True)
@@ -158,7 +196,7 @@ async def upload_recording(
     recording = Recording(
         id=rid,
         title=recording_title,
-        original_filename=file.filename or target.name,
+        original_filename=Path(file.filename or target.name).with_suffix(".wav").name if audio_parts else file.filename or target.name,
         original_file_path=str(target),
         audio_preprocessing=audio_preprocessing,
         original_audio_protected=audio_preprocessing,
@@ -170,9 +208,31 @@ async def upload_recording(
         llm_provider=llm_provider,
         whisper_model=whisper_model,
         language=language,
+        project_id=project_id,
+        transcription_context=(transcription_context or "").strip() or None,
+        transcription_terms=(transcription_terms or "").strip() or None,
     )
-    db.add(recording)
-    await db.commit()
+    if offline_id is None:
+        db.add(recording)
+        await db.commit()
+    else:
+        stored = []
+        try:
+            for attachment in attachments or []:
+                stored.append(await _store_document(rid, attachment))
+            recording.documents = stored + [await _build_document_note(rid, note) for note in notes]
+            db.add(recording)
+            await db.commit()
+        except BaseException as exc:
+            await db.rollback()
+            target.unlink(missing_ok=True)
+            for doc in stored:
+                shutil.rmtree(s.documents_path / doc.id, ignore_errors=True)
+            if isinstance(exc, IntegrityError):
+                existing = await db.get(Recording, rid)
+                if existing is not None:
+                    return UploadResponse.model_validate(existing, from_attributes=True)
+            raise
 
     if not deferred:
         queue.enqueue(
@@ -201,6 +261,7 @@ async def upload_recording(
 
     return UploadResponse(
         id=rid,
+        project_id=project_id,
         status=initial_status,
         title=recording.title,
         summary_style=recording.summary_style,
@@ -263,6 +324,7 @@ async def create_materials_session(
             file_path=None,
             content_text=content,
             token_count=toks,
+            diagnostics={"source_url": m.url} if m.url else None,
         )
         db.add(doc)
         if content:
@@ -316,6 +378,9 @@ async def process_recording_endpoint(
     if rec is None:
         raise _raise_not_found()
 
+    if payload and payload.only_draft and rec.status != RecordingStatus.DRAFT.value:
+        return RecordingDetail.model_validate(rec)
+
     if queue.is_pending(recording_id) or rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value):
         raise HTTPException(status_code=409, detail="A gravação já está sendo processada.")
 
@@ -329,14 +394,7 @@ async def process_recording_endpoint(
 
     # Se for uma sessão puramente de materiais, aciona o resumo de materiais diretamente!
     if rec.execution_mode == "MATERIALS":
-        docs_list = [
-            {
-                "filename": d.filename,
-                "doc_type": d.doc_type,
-                "content_text": d.content_text or f"[{d.doc_type.upper()}: {d.filename}]",
-            }
-            for d in (rec.documents or [])
-        ]
+        docs_list = [snapshot_document(doc) for doc in rec.documents]
         if not docs_list:
             raise HTTPException(status_code=400, detail="Anexe pelo menos um material antes de gerar o resumo.")
         llm_provider = (payload.llm_provider if payload else None) or rec.llm_provider
@@ -372,10 +430,14 @@ async def process_recording_endpoint(
     provider_override = payload.transcription_provider if payload else None
     model_override = payload.whisper_model if payload else None
     try:
-        cfg = get_settings().get_new_transcription_config(
+        settings = get_settings()
+        cfg = settings.get_new_transcription_config(
             provider_override or rec.transcription_provider,
             model_override or (None if provider_override else rec.whisper_model),
         )
+        generation = payload.llm_provider if payload and payload.llm_provider is not None else rec.llm_provider
+        if generation == "hianoter":
+            settings.get_effective_llm_config(generation)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload and payload.llm_provider is not None:
@@ -390,6 +452,18 @@ async def process_recording_endpoint(
     rec.progress_pct = 0
     rec.error_message = None
     rec.execution_mode = "IMMEDIATE"
+    if payload and payload.only_draft:
+        with db.no_autoflush:
+            claimed = await db.execute(
+                update(Recording)
+                .where(Recording.id == recording_id, Recording.status == RecordingStatus.DRAFT.value)
+                .values(status=RecordingStatus.QUEUED.value)
+                .execution_options(synchronize_session=False)
+            )
+        if not claimed.rowcount:
+            await db.rollback()
+            await db.refresh(rec)
+            return RecordingDetail.model_validate(rec)
     await db.commit()
 
     queue.enqueue(
@@ -414,6 +488,40 @@ async def process_recording_endpoint(
 
 # ---------------------------------------------------------------- context documents
 
+async def _store_document(recording_id: str, file: UploadFile) -> RecordingDocument:
+    doc_id = new_id()
+    doc_dir = get_settings().documents_path / doc_id
+    raw_filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1] or "documento"
+    ext = os.path.splitext(raw_filename)[1].lower()
+    content = await file.read()
+    manifest = await asyncio.to_thread(
+        process_universal_document,
+        doc_id=doc_id,
+        recording_id=recording_id,
+        filename=raw_filename,
+        content=content,
+        doc_dir=doc_dir,
+    )
+
+    doc_type = "pdf" if ext == ".pdf" else "image" if ext in IMAGE_EXTENSIONS else "text"
+    extracted = manifest.full_markdown
+    if not extracted and doc_type != "image":
+        extracted = await asyncio.to_thread(extract_text_from_document, raw_filename, content)
+    return RecordingDocument(
+        id=doc_id,
+        recording_id=recording_id,
+        doc_type=doc_type,
+        filename=raw_filename,
+        file_path=str(doc_dir / manifest.original_rel_path),
+        manifest_path=str(doc_dir / "document.json"),
+        content_text=extracted,
+        token_count=estimate_tokens(extracted) if extracted else 0,
+        pages_count=len(manifest.pages) or 1,
+        structure_json=manifest.model_dump(),
+        diagnostics=manifest.diagnostics.model_dump(),
+    )
+
+
 @router.post("/{recording_id}/documents/upload", response_model=RecordingDocumentOut, status_code=201)
 async def upload_document(
     recording_id: str,
@@ -424,49 +532,11 @@ async def upload_document(
     if rec is None:
         raise _raise_not_found()
 
-    doc_id = new_id()
-    s = get_settings()
-    doc_dir = s.documents_path / doc_id
-    doc_dir.mkdir(parents=True, exist_ok=True)
-    raw_filename = file.filename or "documento"
-    ext = os.path.splitext(raw_filename)[1].lower()
-    target_path = doc_dir / f"original_{raw_filename}"
-
-    content = await file.read()
-    with open(target_path, "wb") as out:
-        out.write(content)
-
-    # Processamento multimodal estrutural de alta fidelidade descarregado para worker thread
-    manifest = await asyncio.to_thread(
-        process_universal_document,
-        doc_id=doc_id,
-        recording_id=recording_id,
-        filename=raw_filename,
-        content=content,
-        doc_dir=doc_dir,
-    )
-
-    extracted = manifest.full_markdown or extract_text_from_document(raw_filename, content)
-    tokens = estimate_tokens(extracted)
-    doc_type = "pdf" if ext == ".pdf" else "image" if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif") else "text"
-
-    doc = RecordingDocument(
-        id=doc_id,
-        recording_id=recording_id,
-        doc_type=doc_type,
-        filename=raw_filename,
-        file_path=str(target_path),
-        manifest_path=str(doc_dir / "document.json"),
-        content_text=extracted,
-        token_count=tokens,
-        pages_count=len(manifest.pages) or 1,
-        structure_json=manifest.model_dump(),
-        diagnostics=manifest.diagnostics.model_dump(),
-    )
+    doc = await _store_document(recording_id, file)
     db.add(doc)
     await db.commit()
     await db.refresh(doc)
-    logger.info("[api] documento multimodal anexado a %s: %s (%d tokens estimados, %d páginas)", recording_id, raw_filename, tokens, doc.pages_count)
+    logger.info("[api] documento anexado a %s: %s (%d tokens, %d páginas)", recording_id, doc.filename, doc.token_count, doc.pages_count)
     await publish_event(recording_id, "document_updated", {
         "doc_id": doc.id,
         "action": "added",
@@ -486,47 +556,10 @@ async def upload_documents_batch(
     if rec is None:
         raise _raise_not_found()
 
-    s = get_settings()
     created_docs = []
 
     for file in files:
-        doc_id = new_id()
-        doc_dir = s.documents_path / doc_id
-        doc_dir.mkdir(parents=True, exist_ok=True)
-        raw_filename = file.filename or "documento"
-        ext = os.path.splitext(raw_filename)[1].lower()
-        target_path = doc_dir / f"original_{raw_filename}"
-
-        content = await file.read()
-        with open(target_path, "wb") as out:
-            out.write(content)
-
-        manifest = await asyncio.to_thread(
-            process_universal_document,
-            doc_id=doc_id,
-            recording_id=recording_id,
-            filename=raw_filename,
-            content=content,
-            doc_dir=doc_dir,
-        )
-
-        extracted = manifest.full_markdown or extract_text_from_document(raw_filename, content)
-        tokens = estimate_tokens(extracted)
-        doc_type = "pdf" if ext == ".pdf" else "image" if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif") else "text"
-
-        doc = RecordingDocument(
-            id=doc_id,
-            recording_id=recording_id,
-            doc_type=doc_type,
-            filename=raw_filename,
-            file_path=str(target_path),
-            manifest_path=str(doc_dir / "document.json"),
-            content_text=extracted,
-            token_count=tokens,
-            pages_count=len(manifest.pages) or 1,
-            structure_json=manifest.model_dump(),
-            diagnostics=manifest.diagnostics.model_dump(),
-        )
+        doc = await _store_document(recording_id, file)
         db.add(doc)
         created_docs.append(doc)
 
@@ -603,6 +636,33 @@ async def get_document_asset(
     return FileResponse(path=str(asset_path), media_type=media_type)
 
 
+async def _build_document_note(recording_id: str, payload: DocumentCreate) -> RecordingDocument:
+    doc_type = payload.doc_type.lower()
+    filename = payload.filename or "Nota de Contexto"
+    content_text = payload.content_text
+    source_url = None
+
+    if doc_type in ("url", "youtube"):
+        url = payload.content_text.strip()
+        source_url = url
+        title, fetched_text = await fetch_url_content(url)
+        filename = title if not payload.filename else payload.filename
+        content_text = fetched_text
+
+    tokens = estimate_tokens(content_text)
+
+    return RecordingDocument(
+        id=new_id(),
+        recording_id=recording_id,
+        doc_type=doc_type,
+        filename=filename,
+        file_path=None,
+        content_text=content_text,
+        token_count=tokens,
+        diagnostics={"source_url": source_url} if source_url else None,
+    )
+
+
 @router.post("/{recording_id}/documents/note", response_model=RecordingDocumentOut, status_code=201)
 async def create_document_note(
     recording_id: str,
@@ -612,40 +672,29 @@ async def create_document_note(
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
-
-    doc_id = new_id()
-    doc_type = payload.doc_type.lower()
-    filename = payload.filename or "Nota de Contexto"
-    content_text = payload.content_text
-
-    if doc_type in ("url", "youtube"):
-        url = payload.content_text.strip()
-        title, fetched_text = await fetch_url_content(url)
-        filename = title if not payload.filename else payload.filename
-        content_text = fetched_text
-
-    tokens = estimate_tokens(content_text)
-
-    doc = RecordingDocument(
-        id=doc_id,
-        recording_id=recording_id,
-        doc_type=doc_type,
-        filename=filename,
-        file_path=None,
-        content_text=content_text,
-        token_count=tokens,
-    )
+    doc = await _build_document_note(recording_id, payload)
     db.add(doc)
     await db.commit()
     await db.refresh(doc)
-    logger.info("[api] nota/link anexado a %s: %s", recording_id, filename)
+    logger.info("[api] nota/link anexado a %s: %s", recording_id, doc.filename)
     await publish_event(recording_id, "document_updated", {
         "doc_id": doc.id,
         "action": "note_added",
-        "filename": filename,
+        "filename": doc.filename,
         "documents_count": len(rec.documents or []) + 1,
     })
     return RecordingDocumentOut.model_validate(doc)
+
+
+@router.get("/{recording_id}/documents/{document_id}/original")
+async def download_document(recording_id: str, document_id: str, db: DbSession) -> FileResponse:
+    doc = await db.get(RecordingDocument, document_id)
+    if doc is None or doc.recording_id != recording_id or not doc.file_path:
+        raise HTTPException(status_code=404, detail="Arquivo do documento não encontrado.")
+    path = Path(doc.file_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo do documento não encontrado.")
+    return FileResponse(path, filename=doc.filename, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/{recording_id}/documents", response_model=list[RecordingDocumentOut])
@@ -724,14 +773,7 @@ async def generate_summary(
         sel_set = set(payload.selected_document_ids)
         selected_docs = [d for d in selected_docs if d.id in sel_set]
 
-    docs_context = [
-        {
-            "filename": d.filename,
-            "doc_type": d.doc_type,
-            "content_text": d.content_text or f"[{d.doc_type.upper()}: {d.filename}]",
-        }
-        for d in selected_docs
-    ]
+    docs_context = [snapshot_document(doc) for doc in selected_docs]
 
     is_materials_only = rec.execution_mode == "MATERIALS" or (not raw_text.strip() and bool(selected_docs))
 
@@ -817,15 +859,7 @@ async def generate_mindmap_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    docs_snapshot = [
-        {
-            "filename": d.filename,
-            "doc_type": d.doc_type,
-            "content_text": d.content_text,
-        }
-        for d in (rec.documents or [])
-        if d.content_text
-    ]
+    docs_snapshot = [snapshot_document(doc) for doc in rec.documents]
     source_snapshot = source_text
     title_snapshot = rec.title
 
@@ -865,15 +899,7 @@ async def chat_with_recording_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    docs_context = [
-        {
-            "filename": d.filename,
-            "doc_type": d.doc_type,
-            "content_text": d.content_text,
-        }
-        for d in (rec.documents or [])
-        if d.content_text
-    ]
+    docs_context = [snapshot_document(doc) for doc in rec.documents]
 
     summary_text = rec.summary_markdown
     if not summary_text and rec.summary_versions:
@@ -1136,6 +1162,12 @@ async def list_recordings(
     q: str | None = Query(None, description="Busca textual por título, transcrição ou resumo"),
     limit: int = 50,
     offset: int = 0,
+    project_id: Annotated[str | None, Query()] = None,
+    group_id: Annotated[str | None, Query()] = None,
+    start_date: Annotated[dt.date | None, Query()] = None,
+    end_date: Annotated[dt.date | None, Query()] = None,
+    status_filter: Annotated[RecordingStatus | None, Query()] = None,
+    materials_only: Annotated[bool, Query()] = False,
 ) -> list[RecordingListItem]:
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
@@ -1152,6 +1184,7 @@ async def list_recordings(
         Recording.retry_count, Recording.created_at, Recording.summary_style,
         Recording.execution_mode, Recording.icon, Recording.transcription_provider, Recording.llm_provider,
         Recording.whisper_model, Recording.language,
+        Recording.project_id,
         func.substr(Recording.summary_markdown, 1, 500).label("_summary"),
         document_count.label("documents_count"),
     )
@@ -1160,8 +1193,23 @@ async def list_recordings(
         stmt = stmt.where(or_(
             Recording.title.ilike(term), Recording.raw_transcript.ilike(term),
             Recording.summary_markdown.ilike(term), Recording.original_filename.ilike(term),
+            Recording.transcription_context.ilike(term),
         ))
-    result = await db.execute(stmt.order_by(desc(Recording.created_at)).offset(offset).limit(limit))
+    if project_id == "unassigned":
+        stmt = stmt.where(Recording.project_id.is_(None))
+    elif project_id:
+        stmt = stmt.where(Recording.project_id == project_id)
+    if group_id:
+        stmt = stmt.where(Recording.project_id.in_(select(Project.id).where(Project.group_id == group_id)))
+    if start_date:
+        stmt = stmt.where(Recording.created_at >= dt.datetime.combine(start_date, dt.time.min, tzinfo=dt.timezone.utc))
+    if end_date:
+        stmt = stmt.where(Recording.created_at <= dt.datetime.combine(end_date, dt.time.max, tzinfo=dt.timezone.utc))
+    if status_filter:
+        stmt = stmt.where(Recording.status == status_filter.value)
+    if materials_only:
+        stmt = stmt.where(Recording.execution_mode == "MATERIALS")
+    result = await db.execute(stmt.order_by(desc(Recording.created_at), desc(Recording.id)).offset(offset).limit(limit))
     items = []
     for row in result.mappings():
         values = dict(row)
@@ -1317,83 +1365,81 @@ async def export_anki(recording_id: str, db: DbSession):
 # ---------------------------------------------------------------- audio playback and download
 
 @router.api_route("/{recording_id}/audio/download", methods=["GET", "HEAD"])
-async def download_audio(recording_id: str, db: DbSession):
-    rec = await db.get(Recording, recording_id)
-    if rec is None:
-        raise _raise_not_found()
-    original = Path(rec.original_file_path) if rec.original_file_path else None
-    original_available = original is not None and original.is_file()
-    path = original if original_available else Path(rec.file_path) if rec.file_path else None
-    if path is None or not path.is_file():
-        raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado em disco.")
-    name = (rec.original_filename or "hianoter").replace("\\", "/").rsplit("/", 1)[-1]
-    base = Path(name).stem or "hianoter"
-    filename = f"{base}{path.suffix}"
-    media_type = {
+async def download_audio(
+    recording_id: str, db: DbSession, request: Request,
+    format: Literal["original", "stored", "wav", "mp3", "flac", "opus", "m4a"] = "original",
+):
+    converted = format not in ("original", "stored")
+    if converted and format not in await asyncio.to_thread(audio_files.download_formats):
+        raise HTTPException(415, "Formato de download indisponível neste servidor ou aparelho.")
+    async with audio_files.change_lock:
+        rec = await db.get(Recording, recording_id)
+        if rec is None:
+            raise _raise_not_found()
+        path = _available_audio(rec, original_first=format != "stored")
+        if path is None:
+            raise HTTPException(404, "Arquivo de áudio não encontrado em disco.")
+        name = (rec.original_filename or "hianoter").replace("\\", "/").rsplit("/", 1)[-1]
+        ext = audio_extension(format) if converted else path.suffix
+        needs_conversion = converted and (format == "opus" or ext != path.suffix.lower())
+        filename = f"{Path(name).stem or 'hianoter'}{ext}"
+        media_type = _audio_media_type(ext)
+        headers = {"X-HiAnoter-Filename": quote(filename, safe=""), "Cache-Control": "no-store"}
+        if request.method == "HEAD":
+            if not needs_conversion:
+                audio_files.touch(path)  # Keep the selected format while the Android picker is open.
+                headers["Content-Length"] = str(path.stat().st_size)
+            headers["Content-Disposition"] = export_md.content_disposition(filename)
+            response = Response(media_type=media_type, headers=headers)
+            if needs_conversion:
+                del response.headers["Content-Length"]  # Size is known only after encoding.
+            return response
+        if not needs_conversion:
+            return audio_files.LeasedAudioResponse(path, filename=filename, media_type=media_type, headers=headers)
+        release = audio_files.acquire(path)
+    try:
+        await db.rollback()  # Close the read transaction before encoding potentially long audio.
+        return await audio_files.export_audio(path, format, filename=filename, media_type=media_type, headers=headers)
+    except Exception as exc:
+        logger.warning("Falha ao preparar download em %s para %s: %s", format, recording_id, exc)
+        raise HTTPException(422, "Não foi possível converter o áudio para o formato escolhido.") from exc
+    finally:
+        release()
+
+
+def _audio_media_type(ext: str) -> str:
+    return {
         ".m4a": "audio/mp4",
         ".aac": "audio/aac",
         ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
         ".wma": "audio/x-ms-wma",
-    }.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    return FileResponse(path, filename=filename, media_type=media_type,
-                        headers={"X-HiAnoter-Filename": quote(filename, safe="")})
+    }.get(ext.lower()) or mimetypes.guess_type(f"audio{ext}")[0] or "application/octet-stream"
+
+
+def _available_audio(rec: Recording, *, original_first: bool = False) -> Path | None:
+    paths = (rec.original_file_path, rec.file_path) if original_first else (rec.file_path, rec.original_file_path)
+    for raw_path in paths:
+        if raw_path and (path := Path(raw_path)).is_file():
+            return path
+    return None
 
 @router.get("/{recording_id}/audio")
 async def get_audio(request: Request, recording_id: str, db: DbSession):
-    rec = await db.get(Recording, recording_id)
-    if rec is None:
-        raise _raise_not_found()
-    source = rec.file_path if (rec.file_path and Path(rec.file_path).exists()) else rec.original_file_path
-    if not source or not Path(source).exists():
-        if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.DRAFT.value) or not rec.file_path:
-            raise HTTPException(status_code=404, detail="Áudio ainda não disponível.")
-        raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado em disco.")
-
-    path = Path(source)
-    size = path.stat().st_size
-    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-
-    range_header = request.headers.get("range")
-    if range_header:
-        start = end = None
-        try:
-            _, spec = range_header.split("=", 1)
-            start_s, _, end_s = spec.partition("-")
-            start = int(start_s) if start_s != "" else None
-            end = int(end_s) if end_s != "" else None
-        except ValueError:
-            start = end = None
-        if start is not None:
-            start = max(0, min(start, size - 1))
-            end = min(end, size - 1) if end is not None else min(start + 1024 * 1024 - 1, size - 1)
-            if end < start:
-                end = start
-            length = end - start + 1
-            headers = {
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes {start}-{end}/{size}",
-                "Content-Length": str(length),
-                "Content-Type": media_type,
-            }
-
-            async def _partial():
-                with open(path, "rb") as f:
-                    f.seek(start)
-                    remaining = length
-                    while remaining > 0:
-                        data = f.read(min(CHUNK, remaining))
-                        if not data:
-                            break
-                        remaining -= len(data)
-                        yield data
-
-            return StreamingResponse(_partial(), status_code=206, headers=headers)
-
-    headers = {
-        "Accept-Ranges": "bytes",
-        "Content-Type": media_type,
-    }
-    return FileResponse(path, headers=headers, filename=rec.original_filename or None)
+    async with audio_files.change_lock:
+        rec = await db.get(Recording, recording_id)
+        if rec is None:
+            raise _raise_not_found()
+        path = _available_audio(rec)
+        if path is None:
+            if rec.status in (RecordingStatus.QUEUED.value, RecordingStatus.DRAFT.value) or not rec.file_path:
+                raise HTTPException(status_code=404, detail="Áudio ainda não disponível.")
+            raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado em disco.")
+        audio_files.touch(path)
+        return audio_files.LeasedAudioResponse(
+            path, filename=rec.original_filename or None, media_type=_audio_media_type(path.suffix),
+            content_disposition_type="inline", headers={"Cache-Control": "no-cache"},
+        )
 
 
 @router.post("/{recording_id}/transcription/cancel", response_model=RecordingDetail)

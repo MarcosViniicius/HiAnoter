@@ -55,6 +55,15 @@ async def _migrate(conn) -> None:
         row[1]
         for row in await conn.exec_driver_sql("PRAGMA table_info(recordings)")
     }
+    for name, column_type in (
+        ("project_id", "VARCHAR(36) REFERENCES projects(id) ON DELETE SET NULL"),
+        ("transcription_context", "TEXT"),
+        ("transcription_terms", "TEXT"),
+        ("visual_overrides", "JSON"),
+    ):
+        if name not in cols:
+            await conn.exec_driver_sql(f"ALTER TABLE recordings ADD COLUMN {name} {column_type}")
+    await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_recordings_project_id ON recordings(project_id)")
     if "summary_error_message" not in cols:
         await conn.exec_driver_sql(
             "ALTER TABLE recordings ADD COLUMN summary_error_message TEXT"
@@ -109,6 +118,8 @@ async def _migrate(conn) -> None:
         await conn.exec_driver_sql(
             "ALTER TABLE summary_versions ADD COLUMN mindmap_json TEXT"
         )
+    if "provider" not in cols_sv:
+        await conn.exec_driver_sql("ALTER TABLE summary_versions ADD COLUMN provider VARCHAR(50)")
 
     cols_rd = {
         row[1]

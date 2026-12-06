@@ -675,8 +675,8 @@ export function MaterialsStudioModal({
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className="font-semibold text-ink truncate">{m.title}</p>
-                              <p className="text-[11px] text-ink-soft truncate">
+                              <p className="font-semibold text-ink [overflow-wrap:anywhere]">{m.title}</p>
+                              <p className="text-[11px] text-ink-soft [overflow-wrap:anywhere]">
                                 {uploaded ? `${tr("Salvo")} · ` : ""}
                                 {m.url || m.size_label || `${m.content.slice(0, 40)}…`}
                               </p>

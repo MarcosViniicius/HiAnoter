@@ -149,12 +149,13 @@ Java_com_hianoter_app_HianoterNative_nativeCancel(JNIEnv *env, jclass, jobject b
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_hianoter_app_HianoterNative_nativeTranscribe(
         JNIEnv *env, jclass /*cls*/, jstring jWavPath, jstring jModelPath,
-        jstring jLanguage, jint jThreads, jobject jProgress) {
+        jstring jLanguage, jstring jPrompt, jint jThreads, jobject jProgress) {
 
-    std::string wavPath, modelPath, language;
+    std::string wavPath, modelPath, language, prompt;
     if (!read_java_string(env, jWavPath, wavPath)
             || !read_java_string(env, jModelPath, modelPath)
-            || !read_java_string(env, jLanguage, language)) return nullptr;
+            || !read_java_string(env, jLanguage, language)
+            || !read_java_string(env, jPrompt, prompt)) return nullptr;
     auto *progress = progress_address(env, jProgress);
 
     std::string result;
@@ -232,6 +233,7 @@ Java_com_hianoter_app_HianoterNative_nativeTranscribe(
             wparams.no_context = true;
             wparams.n_threads = jThreads > 0 ? jThreads : 4;
             wparams.language = language.empty() ? "auto" : language.c_str();
+            wparams.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
             struct AbortState {
                 std::chrono::steady_clock::time_point deadline;
                 const int32_t *progress;

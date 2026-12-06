@@ -416,9 +416,9 @@ export function BackupRestoreCard() {
 
             <div className="max-h-60 overflow-y-auto space-y-2 rounded-2xl border border-line bg-surface p-3 font-mono text-[11px]">
               {settingsPreview.settingsSummary.map((item, idx) => (
-                <div key={idx} className="flex items-center justify-between py-1 border-b border-line/40 last:border-0">
-                  <span className="text-ink-soft font-semibold">{item.category}.{item.key}:</span>
-                  <span className="text-accent truncate max-w-[200px]">{String(item.value)}</span>
+                <div key={idx} className="grid gap-1 border-b border-line/40 py-1 last:border-0 sm:grid-cols-2 sm:gap-3">
+                  <span className="font-semibold text-ink-soft [overflow-wrap:anywhere]">{item.category}.{item.key}</span>
+                  <span className="text-accent [overflow-wrap:anywhere]">{String(item.value)}</span>
                 </div>
               ))}
             </div>
@@ -497,7 +497,7 @@ export function BackupRestoreCard() {
               </div>
               <div className="rounded-xl border border-line bg-surface p-2.5">
                 <div className="text-xs text-ink-faint font-medium">{tr("Documentos / Tamanho")}</div>
-                <div className="text-sm font-bold text-ink font-serif mt-0.5 truncate">
+                <div className="mt-0.5 font-serif text-sm font-bold text-ink [overflow-wrap:anywhere]">
                   {fullBackupPreview.stats.documentsCount || 0} ({formatBytes(fullBackupPreview.stats.totalBinaryBytes || 0)})
                 </div>
               </div>

@@ -43,9 +43,12 @@ export function AdvancedConfigCard({
           {/* Pasta de Dados */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor="adv-data-dir" className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                {tr("Diretório de Dados (Uploads & Modelos):")}{" "}<FieldHelp k="data_dir" />
-              </label>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-data-dir" className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                  {tr("Diretório de Dados (Uploads & Modelos):")}
+                </label>
+                <FieldHelp k="data_dir" />
+              </span>
               <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
                 {tr("Requer Reinício")}
               </span>
@@ -63,10 +66,13 @@ export function AdvancedConfigCard({
           {/* Database URL */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor="adv-database-url" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-                <Database className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                <span>{tr("URL do Banco de Dados (SQLite):")}</span> <FieldHelp k="database_url" />
-              </label>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-database-url" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+                  <Database className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                  <span>{tr("URL do Banco de Dados (SQLite):")}</span>
+                </label>
+                <FieldHelp k="database_url" />
+              </span>
               <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
                 {tr("Requer Reinício")}
               </span>
@@ -87,9 +93,12 @@ export function AdvancedConfigCard({
           {/* Limite de Upload */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor="adv-max-upload-mb" className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                {tr("Limite Máximo de Upload por Arquivo (MB):")}{" "}<FieldHelp k="max_upload_mb" />
-              </label>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-max-upload-mb" className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                  {tr("Limite Máximo de Upload por Arquivo (MB):")}
+                </label>
+                <FieldHelp k="max_upload_mb" />
+              </span>
               <span className="text-[11px] font-mono text-accent-ink font-bold">
                 {values["max_upload_mb"] || "300"} MB
               </span>
@@ -111,11 +120,13 @@ export function AdvancedConfigCard({
           {/* Concorrência do pipeline */}
           <div className="space-y-1.5 pt-2 border-t border-line/60">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor="adv-pipeline-concurrency" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-                <Layers className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                <span>{tr("Transcrições simultâneas:")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-pipeline-concurrency" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+                  <Layers className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                  <span>{tr("Transcrições simultâneas:")}</span>
+                </label>
                 <FieldHelp k="pipeline_concurrency" />
-              </label>
+              </span>
               <span className="rounded border border-warn-line bg-warn-bg px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-warn-fg">
                 {tr("Requer Reinício")}
               </span>
@@ -162,11 +173,13 @@ export function AdvancedConfigCard({
           {/* Limite de Tokens por Chunk */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor="adv-chunk-token-limit" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                <span>{tr("Limite de Tokens por Fragmento (Chunking):")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-chunk-token-limit" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+                  <Sparkles className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                  <span>{tr("Limite de Tokens por Fragmento (Chunking):")}</span>
+                </label>
                 <FieldHelp k="llm_chunk_token_limit" />
-              </label>
+              </span>
               <span className="text-[11px] font-mono text-accent-ink font-bold">
                 {values["llm_chunk_token_limit"] || "12000"} tokens
               </span>
@@ -189,11 +202,13 @@ export function AdvancedConfigCard({
           {/* Resiliência e Tentativas */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-line/60">
             <div className="space-y-1.5">
-              <label htmlFor="adv-llm-max-retries" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-                <RefreshCw className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                <span>{tr("Tentativas (Retries):")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-llm-max-retries" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+                  <RefreshCw className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                  <span>{tr("Tentativas (Retries):")}</span>
+                </label>
                 <FieldHelp k="llm_max_retries" />
-              </label>
+              </span>
               <input
                 id="adv-llm-max-retries"
                 type="number"
@@ -206,11 +221,13 @@ export function AdvancedConfigCard({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="adv-llm-retry-base-delay" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-                <ShieldAlert className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                <span>{tr("Delay Base (Segundos):")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label htmlFor="adv-llm-retry-base-delay" className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+                  <ShieldAlert className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                  <span>{tr("Delay Base (Segundos):")}</span>
+                </label>
                 <FieldHelp k="llm_retry_base_delay" />
-              </label>
+              </span>
               <input
                 id="adv-llm-retry-base-delay"
                 type="number"

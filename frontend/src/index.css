@@ -32,6 +32,12 @@
   --diagram-ink: #1d1a15;
   --diagram-ink-soft: #5a544a;
   --diagram-pill-bg: #f1ede4;
+  --diagram-root-start: #206454;
+  --diagram-root-end: #10322e;
+  --diagram-root-rim: #579480;
+  --diagram-root-ink: #f4fcf7;
+  --diagram-root-meta: #c4ecdc;
+  --diagram-shadow: #2d281f;
 }
 
 .dark, [data-theme="dark"] {
@@ -64,6 +70,12 @@
   --diagram-ink: #f4f1ea;
   --diagram-ink-soft: #c0b7a8;
   --diagram-pill-bg: #342e25;
+  --diagram-root-start: #276e59;
+  --diagram-root-end: #10322e;
+  --diagram-root-rim: #70bda6;
+  --diagram-root-ink: #f4fcf7;
+  --diagram-root-meta: #c4ecdc;
+  --diagram-shadow: #090e0c;
 }
 
 html,
@@ -340,8 +352,11 @@ body:has([aria-modal="true"]:not(#mobile-library)) [data-ad-placement] {
     @apply my-1 text-ink;
   }
   .hianoter-canvas-grid {
-    background-image: radial-gradient(rgb(var(--border-line) / 0.75) 1px, transparent 1px);
-    background-size: 22px 22px;
+    background-image:
+      radial-gradient(ellipse at 50% 36%, rgb(var(--accent-soft) / 0.75), transparent 72%),
+      linear-gradient(rgb(var(--border-line) / 0.56) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--border-line) / 0.56) 1px, transparent 1px);
+    background-size: 100% 100%, 26px 26px, 26px 26px;
   }
 }
 

@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "liquid-control inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
+  "liquid-action liquid-control inline-flex max-w-full select-none items-center justify-center gap-2 rounded-full text-center text-sm font-semibold leading-tight break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -16,10 +16,10 @@ const buttonVariants = cva(
         "danger-ghost": "text-danger-fg hover:bg-danger-bg",
       },
       size: {
-        xs: "h-7 px-2.5 text-xs",
-        sm: "h-8 px-3.5 text-[13px]",
-        md: "h-9 px-4",
-        lg: "h-11 px-5 text-[15px]",
+        xs: "min-h-7 px-2.5 py-1 text-xs",
+        sm: "min-h-8 px-3.5 py-1.5 text-[13px]",
+        md: "min-h-9 px-4 py-2",
+        lg: "min-h-11 px-5 py-2 text-[15px]",
         icon: "h-9 w-9",
         "icon-sm": "h-8 w-8",
       },

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("hinoter.config")
@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     # Armazenamento do áudio normalizado e do original enviado
     audio_format: str = "flac"  # "flac" (lossless) | "opus" (voz, ~10x menor) | "wav"
     keep_original_upload: bool = True  # False = apaga o upload após normalizar
+    auto_compact_days: int = Field(default=0, ge=0, le=365)
 
     # Modelos de IA: remove do disco os que ficarem sem uso por N dias (0 = nunca)
     model_retention_days: int = 30
@@ -384,13 +385,18 @@ FIELDS: dict[str, FieldSpec] = {
     ),
     "audio_format": FieldSpec(
         "audio_format", "Armazenamento", "Formato do áudio normalizado",
-        options=["flac", "opus", "wav"],
+        options=["flac", "opus", "wav", "m4a"],
         help="flac = lossless, ~50% menor que WAV (recomendado). opus = voz ~10x menor (lossy leve, transcrição praticamente igual). wav = PCM sem compressão (maior).",
     ),
     "keep_original_upload": FieldSpec(
         "keep_original_upload", "Armazenamento", "Manter o áudio original após normalizar",
         ftype="bool",
         help="Desligue para apagar o arquivo enviado depois de normalizar (economiza mais espaço; o áudio da gravação passa a ser o arquivo normalizado).",
+    ),
+    "auto_compact_days": FieldSpec(
+        "auto_compact_days", "Armazenamento", "Intervalo da compactação automática em dias",
+        ftype="int",
+        help="0 desativa a compactação automática. Use de 1 a 365 dias para compactar áudios concluídos enquanto o HiAnoter está ativo.",
     ),
     "model_retention_days": FieldSpec(
         "model_retention_days", "Armazenamento", "Dias antes de remover modelos de IA não usados",

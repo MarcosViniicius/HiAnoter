@@ -27,6 +27,11 @@ import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { TranscriptionLanguageSelect } from "./TranscriptionLanguageSelect";
 import { AudioPreprocessingOption } from "./AudioPreprocessingOption";
 import { createUploadSession, runUploadSession } from "@/lib/upload-session";
+import { enqueueOfflineCapture } from "@/lib/offline-transcription";
+import { useOfflineConnection } from "@/hooks/useOfflineConnection";
+import { ApiError } from "@/lib/api";
+import { SessionContextFields } from "./SessionContextFields";
+import type { SessionContext } from "@/types";
 
 export interface AttachedNoteItem {
   id: string;
@@ -40,17 +45,23 @@ export function UploadFlowModal({
   transcriptOnly = false,
   onClose,
   onComplete,
+  onQueued,
   onOpenSettings: _onOpenSettings,
 }: {
   file: File;
   transcriptOnly?: boolean;
   onClose: () => void;
   onComplete: (recordingId: string) => void;
+  onQueued: () => void;
   onOpenSettings?: () => void;
 }) {
   useUiLanguage();
   const engines = useProcessingEngines();
   const { data: settingsData, isPending: settingsPending, error: settingsError } = engines.settings;
+  const offline = useOfflineConnection();
+  const attemptedOnline = useRef(false);
+  const queueCapture = !attemptedOnline.current && (offline || (settingsError instanceof TypeError) ||
+    (settingsError instanceof ApiError && settingsError.status >= 500));
   const defaultTitle = file.name
     .replace(/\.[^/.]+$/, "")
     .replace(/[_-]+/g, " ")
@@ -60,6 +71,7 @@ export function UploadFlowModal({
   const currentLanguage = (settingsData?.settings.find((s) => s.key === "whisper_language")?.value as string) || "";
   const [languageOverride, setLanguageOverride] = useState<string | null>(null);
   const [audioPreprocessing, setAudioPreprocessing] = useState(false);
+  const [sessionContext, setSessionContext] = useState<SessionContext>({});
 
   const [title, setTitle] = useState(defaultTitle);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
@@ -171,7 +183,8 @@ export function UploadFlowModal({
   const [uploadStats, setUploadStats] = useState<{ loaded: number; total: number } | null>(null);
 
   const handleStartUpload = async () => {
-    if (isUploading || sessionRef.current.running || !settingsData || settingsError) return;
+    if (isUploading || sessionRef.current.running ||
+      (!queueCapture && (!settingsData || settingsError || offline))) return;
     setIsUploading(true);
     setErrorMsg(null);
     setUploadProgress(0);
@@ -191,14 +204,33 @@ export function UploadFlowModal({
     }
 
     try {
+      const notes = allNotes.map((note) => ({
+        key: note.id,
+        filename: note.title,
+        docType: note.type === "url" ? (/youtu\.?be/i.test(note.content) ? "youtube" : "url") : "text",
+        contentText: note.content,
+      }));
+      if (queueCapture) {
+        await enqueueOfflineCapture({
+          audio: file, title: title.trim() || defaultTitle || file.name, files: attachedFiles, notes,
+          settings: {
+            transcription_provider: settingsData ? engines.transcription?.id : undefined,
+            whisper_model: settingsData ? engines.transcription?.model : undefined,
+            llm_provider: transcriptOnly ? "none" : settingsData ? engines.generation?.id : undefined,
+            language: languageOverride ?? (settingsData ? currentLanguage : undefined),
+            audio_preprocessing: String(audioPreprocessing),
+            project_id: sessionContext.project_id ?? undefined,
+            transcription_context: sessionContext.transcription_context ?? undefined,
+            transcription_terms: sessionContext.transcription_terms ?? undefined,
+          },
+        });
+        onQueued();
+        return;
+      }
+      attemptedOnline.current = true;
       attemptRef.current ??= {
         files: [...attachedFiles],
-        notes: allNotes.map((note) => ({
-          key: note.id,
-          filename: note.title,
-          docType: note.type === "url" ? (/youtu\.?be/i.test(note.content) ? "youtube" : "url") : "text",
-          contentText: note.content,
-        })),
+        notes,
         uploadAudio: () => uploadRecording.mutateAsync({
           file,
           title: title.trim() || undefined,
@@ -207,6 +239,7 @@ export function UploadFlowModal({
           llmProvider: transcriptOnly ? "none" : engines.generation?.id,
           language: languageOverride ?? currentLanguage,
           audioPreprocessing,
+          sessionContext,
           whisperModel: engines.transcription?.model,
           onProgress: (pct, loaded, total) => {
             setUploadStats({ loaded, total });
@@ -285,7 +318,7 @@ export function UploadFlowModal({
         <FileAudio className="h-4 w-4" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs font-semibold text-ink">{file.name}</p>
+        <p className="[overflow-wrap:anywhere] text-xs font-semibold text-ink">{file.name}</p>
         <p className="font-mono text-[10px] text-ink-faint">{formatBytes(file.size)}</p>
       </div>
     </div>
@@ -296,6 +329,7 @@ export function UploadFlowModal({
       <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />
       <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} disabled={isUploading} />
       <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isUploading} />
+      <SessionContextFields value={sessionContext} onChange={setSessionContext} disabled={isUploading || hasSavedRecording} />
     </section>
   );
 
@@ -497,9 +531,9 @@ export function UploadFlowModal({
               key={`file-${i}`}
               className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
             >
-              <div className="flex items-center gap-2 truncate min-w-0">
+              <div className="flex items-center gap-2 [overflow-wrap:anywhere] min-w-0">
                 <FileText className="h-3.5 w-3.5 text-accent-ink shrink-0" />
-                <span className="truncate font-medium">{af.name}</span>
+                <span className="[overflow-wrap:anywhere] font-medium">{af.name}</span>
                 <span className="text-[10px] font-mono text-ink-faint shrink-0">
                   {formatBytes(af.size)}
                 </span>
@@ -523,13 +557,13 @@ export function UploadFlowModal({
                 key={n.id}
                 className="flex items-center justify-between rounded-xl border border-line bg-surface2 px-3 py-1.5 text-xs text-ink"
               >
-                <div className="flex items-center gap-2 truncate min-w-0">
+                <div className="flex items-center gap-2 [overflow-wrap:anywhere] min-w-0">
                   {isUrl ? (
                     <Link2 className="h-3.5 w-3.5 text-sky-500 shrink-0" />
                   ) : (
                     <FileText className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                   )}
-                  <span className="truncate font-medium">{n.title}</span>
+                  <span className="[overflow-wrap:anywhere] font-medium">{n.title}</span>
                   <span className={cn(
                     "text-[10px] font-semibold px-1.5 py-0.2 rounded shrink-0",
                     isUrl ? "bg-sky-500/15 text-sky-600 dark:text-sky-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
@@ -639,7 +673,7 @@ export function UploadFlowModal({
           ) : (
             <div className="space-y-3 py-4 text-center">
               <div className="flex items-center justify-between text-xs text-ink-soft">
-                <span className="truncate pr-2 font-medium">{uploadStepText}</span>
+                <span className="[overflow-wrap:anywhere] pr-2 font-medium">{uploadStepText}</span>
                 <span className="font-mono font-semibold tabular-nums text-accent-ink shrink-0">
                   {uploadProgress}%
                 </span>
@@ -662,7 +696,7 @@ export function UploadFlowModal({
 
         {/* Footer Actions */}
         {!isUploading && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-line bg-surface2/30 px-5 py-3.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-line bg-surface2/30 px-5 py-3.5 shrink-0">
             <Button variant="surface" size="sm" onClick={close}>
               {hasSavedRecording ? tr("Fechar") : tr("Cancelar")}
             </Button>
@@ -670,11 +704,11 @@ export function UploadFlowModal({
               variant="primary"
               size="sm"
               onClick={handleStartUpload}
-              disabled={settingsPending || Boolean(settingsError)}
+              disabled={!queueCapture && (offline || settingsPending || Boolean(settingsError))}
               className="shadow-soft"
             >
               <Sparkles className="h-3.5 w-3.5 mr-1" />
-              {settingsPending ? tr("Carregando configurações…") : hasSavedRecording || errorMsg ? tr("Tentar novamente") : tr("Iniciar Transcrição")}
+              {queueCapture ? tr("Adicionar à fila offline") : settingsPending ? tr("Carregando configurações…") : hasSavedRecording || errorMsg ? tr("Tentar novamente") : tr("Iniciar Transcrição")}
             </Button>
           </div>
         )}

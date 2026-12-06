@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { detail, openMenu, runCase } = require('./fixture.cjs');
+const { detail, openMenu, openRecordingStudio, chooseOption, runCase } = require('./fixture.cjs');
 
 async function mockAdMob(context) {
   await context.addInitScript(() => {
@@ -81,4 +81,24 @@ runCase({ mobile: true, sponsoredAvailable: true, configure: mockAdMob, recordin
   await menu.getByRole('button', { name: 'Biblioteca', exact: true }).click();
   await page.locator('[data-ad-placement="library"][hidden]').waitFor({ state: 'attached' });
   console.log('PASS: AdMob placements stay hidden in a mobile browser.');
+})).then(() => runCase({ mobile: true, sponsoredAvailable: true, configure: mockAdMob }, async ({ page, calls }) => {
+  await page.setViewportSize({ width: 320, height: 570 });
+  await openRecordingStudio(page);
+  const studio = page.getByRole('dialog', { name: 'Estúdio de Gravação ao Vivo', exact: true });
+  await chooseOption(studio.getByRole('combobox', { name: 'Motor de transcrição' }), 'hianoter');
+  await studio.getByRole('button', { name: 'Iniciar Gravação Agora' }).click();
+  await page.getByRole('heading', { name: 'Gravando Áudio ao Vivo' }).waitFor();
+  await page.waitForTimeout(1200);
+  await page.getByRole('button', { name: 'Finalizar e Processar', exact: true }).click();
+  const process = page.getByRole('button', { name: 'Processar Agora' });
+  await process.waitFor();
+  assert.equal(await process.isDisabled(), true);
+  assert.equal(calls.filter(call => call.path.endsWith('/process')).length, 0);
+  const placement = page.locator('[data-ad-placement="home"]');
+  await placement.getByRole('button', { name: 'Tentar novamente' }).click();
+  await placement.locator('div[style="height: 50px;"]').waitFor();
+  await process.click();
+  await page.getByText('Concluído sem recarregar.', { exact: true }).waitFor();
+  assert.equal(calls.filter(call => call.path === '/api/recordings/upload').length, 1);
+  console.log('PASS: a sponsored live capture is saved during the ad interruption and processes from the same draft after retry.');
 })).catch(error => { console.error(error); process.exitCode = 1; });

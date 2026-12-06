@@ -1,11 +1,17 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { AsyncView } from "@/components/ui/async-view";
+import { useQueryClient } from "@tanstack/react-query";
+import { watchOfflineQueue } from "@/lib/offline-transcription";
+import { UploadFlowModal } from "@/components/UploadFlowModal";
+import { LiveRecordingStudio } from "@/components/LiveRecordingStudio";
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  AudioLines,
+  CalendarDays,
   Check,
   Clock,
   FileAudio,
@@ -13,6 +19,7 @@ import {
   HelpCircle,
   Menu,
   Pencil,
+  Play,
   Plus,
   UploadCloud,
   User,
@@ -24,7 +31,7 @@ import {
   presetLibraryFilter,
   updateLibraryScroll,
 } from "@/components/RecordingLibrary";
-import { LiquidLogomark, Logomark } from "@/components/Logo";
+import { Logomark } from "@/components/Logo";
 import { GettingStarted } from "@/components/GettingStarted";
 import { AdPlacement } from "@/components/AdPlacement";
 import { GuidedTour } from "@/components/GuidedTour";
@@ -35,14 +42,14 @@ import { StartupNotifications } from "@/components/TranscriptionNotifications";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { ToastProvider, useToast } from "@/components/ui/toast";
-import { ConfirmProvider } from "@/components/ui/confirm-dialog";
+import { ConfirmProvider, useConfirm } from "@/components/ui/confirm-dialog";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { QuickScrollWidget } from "@/components/QuickScrollWidget";
 import { RECORDINGS_PAGE_SIZE, useHealth, useRecordings } from "@/hooks/queries";
 import { useGlobalLiveEvents } from "@/hooks/useRecordingLive";
 import { LiveRecordingProvider, useLiveRecording } from "@/context/LiveRecordingContext";
 import { ThemeProvider } from "@/context/ThemeContext";
-import { formatDate, formatTotalTime, stripMarkdownPreview } from "@/lib/format";
+import { formatDate, formatDuration, formatTotalTime, stripMarkdownPreview } from "@/lib/format";
 import { STATUS_META, isActive } from "@/lib/status";
 import { isNativeApp } from "@/lib/native";
 import { useUserName } from "@/lib/user-profile";
@@ -55,14 +62,20 @@ import {
 import { NativeBootGate } from "@/components/NativeBootGate";
 
 const DetailView = lazy(() => import("@/components/DetailView").then((m) => ({ default: m.DetailView })));
-const SettingsPanel = lazy(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
+const SettingsPage = lazy(() => import("@/components/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const MaterialsStudioModal = lazy(() => import("@/components/MaterialsStudioModal").then((m) => ({ default: m.MaterialsStudioModal })));
-const UploadFlowModal = lazy(() => import("@/components/UploadFlowModal").then((m) => ({ default: m.UploadFlowModal })));
 const OnboardingModal = lazy(() => import("@/components/OnboardingModal").then((m) => ({ default: m.OnboardingModal })));
-const LiveRecordingStudio = lazy(() => import("@/components/LiveRecordingStudio").then((m) => ({ default: m.LiveRecordingStudio })));
 const loadingView = <p role="status" className="p-4 text-sm text-ink-soft">{tr("Carregando…")}</p>;
 
 const LIBRARY_HASH = "#/library";
+const SETTINGS_HASH = "#/settings";
+
+type SettingsSection = "engines" | "notion";
+type SettingsOrigin = { hash: string; scrollTop: number };
+
+function isSettingsHash(hash: string) {
+  return hash === SETTINGS_HASH || hash.startsWith(`${SETTINGS_HASH}?`);
+}
 
 function recordingFromHash(hash: string): string | null {
   if (!hash) return null;
@@ -99,15 +112,25 @@ export default function App() {
 }
 
 function AppContent() {
+  const queryClient = useQueryClient();
+  useEffect(() => watchOfflineQueue((id) => {
+    void queryClient.invalidateQueries({ queryKey: ["recordings"] });
+    void queryClient.invalidateQueries({ queryKey: ["recording", id] });
+    void queryClient.invalidateQueries({ queryKey: ["recordings_search"] });
+  }), [queryClient]);
   useUiLanguage();
   const [hash, setHash] = useState(() => window.location.hash);
   const selectedId = recordingFromHash(hash);
   const libraryOpen = hash === LIBRARY_HASH;
+  const settingsOpen = isSettingsHash(hash);
+  const settingsSection = settingsOpen ? new URLSearchParams(hash.split("?")[1]).get("section") : null;
   const recordingOrigin = useRef("");
+  const settingsOrigin = useRef<SettingsOrigin | null>(null);
+  const settingsDirty = useRef(false);
+  const confirmingSettingsExit = useRef(false);
   const previousHashRef = useRef(hash);
   const mainRef = useRef<HTMLElement>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsFocusTarget, setSettingsFocusTarget] = useState<"engines" | "notion" | null>(null);
+  const confirm = useConfirm();
   const [menuOpen, setMenuOpen] = useState(false);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(() => {
@@ -126,11 +149,72 @@ function AppContent() {
   const [studioLoaded, setStudioLoaded] = useState(false);
   useEffect(() => { if (isStudioOpen) setStudioLoaded(true); }, [isStudioOpen]);
 
-  const navigate = useCallback((nextHash: string) => {
+  const confirmSettingsExit = useCallback((leave: () => void) => {
+    if (!settingsDirty.current) {
+      leave();
+      return;
+    }
+    if (confirmingSettingsExit.current) return;
+    confirmingSettingsExit.current = true;
+    void confirm({
+      title: tr("Descartar alterações não salvas?"),
+      description: tr("As mudanças feitas nesta tela serão perdidas."),
+      tone: "danger",
+      confirmLabel: tr("Descartar"),
+      cancelLabel: tr("Cancelar"),
+    }).then((accepted) => {
+      confirmingSettingsExit.current = false;
+      if (accepted) {
+        settingsDirty.current = false;
+        leave();
+      }
+    });
+  }, [confirm]);
+
+  const applyRoute = useCallback((nextHash: string) => {
     setMenuOpen(false);
     if (window.location.hash !== nextHash) window.location.hash = nextHash;
     setHash(nextHash);
   }, []);
+
+  const navigate = useCallback((nextHash: string) => {
+    if (isSettingsHash(window.location.hash) && !isSettingsHash(nextHash)) {
+      setMenuOpen(false);
+      confirmSettingsExit(() => applyRoute(nextHash));
+    } else {
+      applyRoute(nextHash);
+    }
+  }, [applyRoute, confirmSettingsExit]);
+
+  const openSettings = useCallback((section?: SettingsSection) => {
+    const currentHash = window.location.hash;
+    const nextHash = section ? `${SETTINGS_HASH}?section=${section}` : SETTINGS_HASH;
+    setMenuOpen(false);
+    if (isSettingsHash(currentHash)) {
+      if (section && currentHash !== nextHash) {
+        window.history.replaceState(window.history.state, "", nextHash);
+        setHash(nextHash);
+      }
+      return;
+    }
+    const origin: SettingsOrigin = { hash: currentHash, scrollTop: mainRef.current?.scrollTop ?? 0 };
+    if (currentHash === LIBRARY_HASH) updateLibraryScroll(origin.scrollTop);
+    window.history.pushState({ settingsOrigin: origin }, "", nextHash);
+    setHash(nextHash);
+  }, []);
+
+  const leaveSettings = useCallback(() => {
+    confirmSettingsExit(() => {
+      if (settingsOrigin.current) {
+        window.history.back();
+      } else {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        setHash("");
+      }
+    });
+  }, [confirmSettingsExit]);
+
+  const setSettingsDirty = useCallback((dirty: boolean) => { settingsDirty.current = dirty; }, []);
 
   const select = (id: string) => {
     if (libraryOpen && mainRef.current) {
@@ -146,7 +230,14 @@ function AppContent() {
     const onHash = (event: HashChangeEvent) => {
       const nextHash = window.location.hash;
       const previousHash = new URL(event.oldURL).hash;
-      if (recordingFromHash(nextHash) && !recordingFromHash(previousHash)) {
+      if (isSettingsHash(previousHash) && !isSettingsHash(nextHash) && settingsDirty.current) {
+        // O navegador já mudou de entrada. Restaure a página enquanto a confirmação está aberta.
+        window.history.pushState({ settingsOrigin: settingsOrigin.current }, "", event.oldURL);
+        confirmSettingsExit(() => window.history.back());
+        return;
+      }
+      const returningFromSettings = isSettingsHash(previousHash) && settingsOrigin.current?.hash === nextHash;
+      if (recordingFromHash(nextHash) && !recordingFromHash(previousHash) && !returningFromSettings) {
         recordingOrigin.current = previousHash === LIBRARY_HASH ? LIBRARY_HASH : "";
       }
       setHash(nextHash);
@@ -154,7 +245,8 @@ function AppContent() {
     };
     const onServerChanged = () => {
       recordingOrigin.current = "";
-      navigate("");
+      settingsDirty.current = false;
+      applyRoute("");
     };
     window.addEventListener("hashchange", onHash);
     window.addEventListener("hinoter:server-changed", onServerChanged);
@@ -162,7 +254,7 @@ function AppContent() {
       window.removeEventListener("hashchange", onHash);
       window.removeEventListener("hinoter:server-changed", onServerChanged);
     };
-  }, [navigate]);
+  }, [applyRoute, confirmSettingsExit]);
 
   const returningToLibraryRef = useRef(false);
 
@@ -172,7 +264,14 @@ function AppContent() {
     previousHashRef.current = hash;
     returningToLibraryRef.current = hash === LIBRARY_HASH && Boolean(recordingFromHash(prevHash));
     if (!main) return;
-    main.scrollTop = returningToLibraryRef.current ? getLibraryViewState().scrollTop : 0;
+    if (isSettingsHash(hash)) {
+      settingsOrigin.current = window.history.state?.settingsOrigin ?? null;
+      if (!isSettingsHash(prevHash)) main.scrollTop = 0;
+    } else if (isSettingsHash(prevHash) && settingsOrigin.current?.hash === hash) {
+      main.scrollTop = settingsOrigin.current.scrollTop;
+    } else {
+      main.scrollTop = returningToLibraryRef.current ? getLibraryViewState().scrollTop : 0;
+    }
   }, [hash]);
 
   // O foco vai em efeito passivo: roda depois de o menu devolver o foco ao gatilho.
@@ -203,15 +302,13 @@ function AppContent() {
 
   // Permite que qualquer erro/toast abra as Configurações diretamente na seção correspondente
   useEffect(() => {
-    const openSettings = (event: Event) => {
-      const custom = event as CustomEvent<{ focus?: "engines" | "notion" } | undefined>;
-      setMenuOpen(false);
-      setSettingsFocusTarget(custom.detail?.focus ?? null);
-      setSettingsOpen(true);
+    const handleOpenSettings = (event: Event) => {
+      const custom = event as CustomEvent<{ focus?: SettingsSection } | undefined>;
+      openSettings(custom.detail?.focus);
     };
-    window.addEventListener("hinoter:open-settings", openSettings);
-    return () => window.removeEventListener("hinoter:open-settings", openSettings);
-  }, []);
+    window.addEventListener("hinoter:open-settings", handleOpenSettings);
+    return () => window.removeEventListener("hinoter:open-settings", handleOpenSettings);
+  }, [openSettings]);
 
   // Tour guiado: NÃO abre junto com o onboarding (evita dois overlays).
   // Ele é disparado ao concluir o onboarding ou pelo botão "Ver tour".
@@ -235,8 +332,8 @@ function AppContent() {
           const handled = !document.dispatchEvent(backEvent);
           if (handled) return;
           void (async () => {
-            if (settingsOpen) {
-              setSettingsOpen(false);
+            if (isSettingsHash(window.location.hash)) {
+              leaveSettings();
               return;
             }
             if (window.location.hash && window.location.hash !== "#/") {
@@ -256,7 +353,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, [settingsOpen]);
+  }, [leaveSettings]);
 
   const closeTour = () => {
     setTourOpen(false);
@@ -400,10 +497,14 @@ function AppContent() {
           file={uploadedAudio.file}
           transcriptOnly={uploadedAudio.transcriptOnly}
           onClose={() => setUploadedAudio(null)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => openSettings()}
           onComplete={(id) => {
             setUploadedAudio(null);
             select(id);
+          }}
+          onQueued={() => {
+            setUploadedAudio(null);
+            navigate(LIBRARY_HASH);
           }}
         />
         </AsyncView>
@@ -430,7 +531,8 @@ function AppContent() {
       {(studioLoaded || isStudioOpen) && <AsyncView modal active={isStudioOpen} onDismiss={closeStudio} fallback={loadingView}><LiveRecordingStudio
         transcriptOnly={recordTranscriptOnly}
         onCompleted={(id) => select(id)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onQueued={() => navigate(LIBRARY_HASH)}
+        onOpenSettings={() => openSettings()}
       /></AsyncView>}
 
       {/* Guided Tour (spotlight) */}
@@ -461,60 +563,72 @@ function AppContent() {
 
       {menuOpen && (
         <WorkspaceMenu
-          currentPage={libraryOpen ? "library" : selectedId ? undefined : "home"}
+          currentPage={settingsOpen ? "settings" : libraryOpen ? "library" : selectedId ? undefined : "home"}
           onClose={() => setMenuOpen(false)}
           onHome={() => navigate("")}
           onLibrary={() => navigate(LIBRARY_HASH)}
           onNewSession={openNewSession}
-          onSettings={() => {
-            setMenuOpen(false);
-            setSettingsOpen(true);
-          }}
+          onSettings={() => openSettings()}
         />
       )}
 
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="liquid-topbar z-10 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border border-line">
-          <button
-            type="button"
-            data-tour="menu"
-            aria-label={tr("Abrir menu")}
-            aria-expanded={menuOpen}
-            aria-haspopup="dialog"
-            aria-controls={menuOpen ? "app-menu" : undefined}
-            onClick={() => setMenuOpen(true)}
-            className="liquid-control flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface2 text-ink hover:bg-subtle"
-          >
-            <Menu className="size-5" aria-hidden="true" />
-          </button>
+        <header className="liquid-topbar z-10 shrink-0 border-b border-line">
+          <div className="liquid-container liquid-topbar-inner flex flex-wrap items-center gap-x-3 gap-y-1">
+            <button
+              type="button"
+              data-tour="menu"
+              aria-label={tr("Abrir menu")}
+              aria-expanded={menuOpen}
+              aria-haspopup="dialog"
+              aria-controls={menuOpen ? "app-menu" : undefined}
+              onClick={() => setMenuOpen(true)}
+              className="liquid-control flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink hover:bg-subtle"
+            >
+              <Menu className="size-5" aria-hidden="true" />
+            </button>
 
-          <div className="flex items-center gap-2.5">
-            <Logomark className="size-7" />
-            <span className="font-serif text-lg font-semibold tracking-tight text-ink">HiAnoter</span>
+            <div className="flex items-center gap-2.5">
+              <Logomark className="size-8 sm:size-9" />
+              <span className="font-serif text-xl font-semibold tracking-tight text-ink sm:text-2xl">HiAnoter</span>
+            </div>
+
+            {settingsOpen ? (
+              <Button variant="ghost" size="sm" onClick={leaveSettings} aria-label={tr("Voltar das configurações")} className="ml-auto min-h-11 gap-1.5 text-ink-soft">
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                {tr("Voltar")}
+              </Button>
+            ) : selectedId && (
+              <Button variant="ghost" size="sm" onClick={onBackFromRecording} className="ml-auto min-h-11 gap-1.5 text-ink-soft">
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                {tr(recordingOrigin.current === LIBRARY_HASH ? "Biblioteca" : "Início")}
+              </Button>
+            )}
           </div>
-
-          {selectedId && (
-            <Button variant="ghost" size="sm" onClick={onBackFromRecording} className="ml-auto min-h-11 gap-1.5 text-ink-soft">
-              <ArrowLeft className="size-4" aria-hidden="true" />
-              {tr(recordingOrigin.current === LIBRARY_HASH ? "Biblioteca" : "Início")}
-            </Button>
-          )}
         </header>
 
         {/* Content Body */}
         {liveState === "closed" && <p role="status" className="px-4 py-2 text-xs text-ink-soft">{tr("Reconectando ao servidor. Os dados serão atualizados automaticamente.")}</p>}
-        <main id="conteudo" ref={mainRef} tabIndex={-1} className="liquid-workspace min-w-0 flex-1 overflow-y-auto">
-          {selectedId ? (
-            <AsyncView fallback={loadingView}>
+        <main id="conteudo" ref={mainRef} tabIndex={-1} className={`liquid-workspace min-w-0 flex-1 overflow-y-auto${settingsOpen ? " settings-workspace" : ""}`}>
+          {settingsOpen ? (
+            <AsyncView key="settings" fallback={loadingView} onDismiss={leaveSettings}>
+              <SettingsPage
+                initialFocusSection={settingsSection === "engines" || settingsSection === "notion" ? settingsSection : null}
+                onDirtyChange={setSettingsDirty}
+                onExit={leaveSettings}
+              />
+            </AsyncView>
+          ) : selectedId ? (
+            <AsyncView key="recording" fallback={loadingView}>
               <DetailView
                 key={selectedId}
                 recordingId={selectedId}
                 onBack={onBackFromRecording}
-                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenSettings={() => openSettings()}
               />
             </AsyncView>
           ) : libraryOpen ? (
-            <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-10">
+            <div className="liquid-container liquid-page">
               <RecordingLibrary onSelect={select} showAdPlacement={showAdPlacements} />
             </div>
           ) : (
@@ -533,26 +647,6 @@ function AppContent() {
       </div>
 
       {selectedId && <QuickScrollWidget />}
-
-      {settingsOpen && (
-        <AsyncView
-          modal
-          onDismiss={() => {
-            setSettingsOpen(false);
-            setSettingsFocusTarget(null);
-          }}
-          fallback={loadingView}
-        >
-          <SettingsPanel
-            open
-            initialFocusSection={settingsFocusTarget}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsFocusTarget(null);
-            }}
-          />
-        </AsyncView>
-      )}
 
       {/* Onboarding Automático na Primeira Utilização */}
       {onboardingOpen && <AsyncView modal onDismiss={handleOnboardingClose} fallback={loadingView}><OnboardingModal
@@ -577,23 +671,23 @@ function Welcome({
   onNewSession: () => void;
   showAdPlacement: boolean;
 }) {
-  useUiLanguage();
+  const locale = useUiLanguage();
   const { data: recordings } = useRecordings();
   const [userName, saveUserName] = useUserName();
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
 
-  const [nowHour, setNowHour] = useState(() => new Date().getHours());
+  const [now, setNow] = useState(() => new Date());
   const [greetingSeed] = useState(getSessionGreetingSeed);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
-      setNowHour(new Date().getHours());
+      setNow(new Date());
     }, 60_000);
     return () => window.clearInterval(interval);
   }, []);
 
-  const period = getDayPeriod(nowHour);
+  const period = getDayPeriod(now.getHours());
   const greetingLabel = tr(getGreetingLabel(period));
   const motivationalPhrase = tr(pickGreetingPhrase(period, greetingSeed));
   const needsName = !userName;
@@ -607,6 +701,7 @@ function Welcome({
     [recordings],
   );
   const hasSummary = summarizedCount > 0;
+  const draft = recordings?.find((recording) => recording.status === "DRAFT");
   const recentResults = (recordings ?? []).filter((recording) =>
     recording.summary_preview?.trim() ||
     (recording.execution_mode !== "MATERIALS" &&
@@ -623,25 +718,26 @@ function Welcome({
   };
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-7 lg:px-8">
+    <div className="liquid-container liquid-page liquid-home space-y-5 sm:space-y-6">
       {showAdPlacement && <AdPlacement placement="home" />}
 
       <section
         className="liquid-hero relative isolate overflow-hidden rounded-3xl"
         aria-labelledby="welcome-title"
       >
-        <LiquidLogomark />
-
         <div className="liquid-hero-body relative">
           <div className="flex flex-col gap-4 sm:gap-6">
+            <p className="liquid-hero-date flex items-center gap-2 text-xs font-medium sm:text-sm">
+              <CalendarDays className="size-4 shrink-0" aria-hidden="true" />
+              <span className="first-letter:uppercase">{now.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" })}</span>
+            </p>
             <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="liquid-hero-heading flex items-center gap-1.5">
-                <h1
-                  id="welcome-title"
-                  className="liquid-hero-title min-w-0 break-words font-serif font-semibold tracking-tight"
-                >
-                  {userName ? `${greetingLabel}, ${userName}` : greetingLabel}
-                </h1>
+              <h1
+                id="welcome-title"
+                aria-labelledby="welcome-label"
+                className="liquid-hero-heading liquid-hero-title min-w-0 break-words font-serif font-semibold tracking-tight"
+              >
+                <span id="welcome-label">{userName ? `${greetingLabel}, ${userName}` : greetingLabel}</span>
                 {userName && !editingName && (
                   <button
                     type="button"
@@ -651,12 +747,12 @@ function Welcome({
                     }}
                     title={tr("Alterar nome")}
                     aria-label={tr("Alterar nome")}
-                    className="liquid-hero-edit liquid-control inline-flex size-11 shrink-0 items-center justify-center rounded-full sm:size-9"
+                    className="liquid-hero-edit liquid-control ml-1 inline-flex size-11 items-center justify-center rounded-full align-middle"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
                 )}
-              </div>
+              </h1>
 
               <p className="liquid-hero-caption max-w-xl text-sm leading-relaxed sm:text-base">
                 {motivationalPhrase}
@@ -669,12 +765,10 @@ function Welcome({
                 type="button"
                 data-tour="record"
                 onClick={onNewSession}
-                className="liquid-hero-action liquid-control group flex min-h-14 w-full items-center justify-between gap-3 rounded-full px-3 py-2.5 text-left touch-tap sm:w-auto sm:px-4"
+                className="liquid-hero-action liquid-control group flex min-h-[3.25rem] max-w-full items-center justify-between gap-3 rounded-full px-4 py-2.5 text-left touch-tap"
               >
                 <span className="flex items-center gap-3 min-w-0">
-                  <span className="liquid-hero-plus flex size-9 shrink-0 items-center justify-center rounded-full">
-                    <Plus className="h-4.5 w-4.5 stroke-[2.5]" aria-hidden="true" />
-                  </span>
+                  <Plus className="size-5 shrink-0" aria-hidden="true" />
                   <span className="min-w-0">
                     <span className="block text-sm sm:text-[15px] font-semibold leading-tight">
                       {tr("Nova sessão")}
@@ -753,96 +847,130 @@ function Welcome({
             </form>
           )}
         </div>
+        <div className="liquid-hero-signal" aria-hidden="true">
+          <Logomark className="liquid-hero-mark size-[4.25rem] sm:size-20" />
+          <SignalBars count={60} />
+          <div className="liquid-signal-ticks font-mono"><span>00:00</span><span>00:12</span><span>00:24</span><span>00:36</span></div>
+        </div>
       </section>
 
       {totalCount > 0 && (
-        <div className="liquid-surface liquid-metrics flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-line bg-surface px-4 py-3 text-xs text-ink-soft sm:px-6">
+        <div className="liquid-surface liquid-metrics rounded-2xl border border-line bg-surface text-xs text-ink-soft">
           {totalCount >= RECORDINGS_PAGE_SIZE && (
-            <span className="basis-full">{tr("Estatísticas das sessões carregadas")}</span>
+            <span className="liquid-metrics-note">{tr("Estatísticas das sessões carregadas")}</span>
           )}
-          <span className="inline-flex items-center gap-1.5">
-            <FileAudio className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-            <strong className="font-semibold text-ink tabular-nums">{totalCount}</strong>{" "}
-            {totalCount === 1 ? tr("sessão") : tr("sessões")}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <FileText className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-            <strong className="font-semibold text-ink tabular-nums">{summarizedCount}</strong>{" "}
-            {summarizedCount === 1 ? tr("resumo pronto") : tr("resumos prontos")}
-          </span>
-          {totalDurationSeconds > 0 && (
-            <span className="inline-flex items-center gap-1.5">
-              <Clock className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-              <strong className="font-semibold text-ink tabular-nums">
-                {formatTotalTime(totalDurationSeconds)}
-              </strong>{" "}
-              {tr("em áudio")}
-            </span>
-          )}
-          {activeCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-ink">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
-              {activeCount} {tr("em andamento")}
-            </span>
-          )}
-          {failedCount > 0 && (
-            <button
-              type="button"
-              onClick={onOpenFailedInLibrary}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-danger-line bg-danger-bg px-2.5 py-0.5 text-[11px] font-semibold text-danger-fg hover:opacity-90 transition-opacity touch-tap"
-            >
-              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-              {failedCount} {failedCount === 1 ? tr("falha") : tr("falhas")}
-            </button>
-          )}
+          <div className="liquid-metrics-grid">
+            <div className="liquid-metric">
+              <AudioLines className="size-4 text-accent-ink" aria-hidden="true" />
+              <strong>{totalCount}</strong>
+              <span>{totalCount === 1 ? tr("sessão") : tr("sessões")}</span>
+            </div>
+            <div className="liquid-metric">
+              <FileText className="size-4 text-accent-ink" aria-hidden="true" />
+              <strong>{summarizedCount}</strong>
+              <span>{summarizedCount === 1 ? tr("resumo pronto") : tr("resumos prontos")}</span>
+            </div>
+            {totalDurationSeconds > 0 && (
+              <div className="liquid-metric">
+                <Clock className="size-4 text-accent-ink" aria-hidden="true" />
+                <strong>{formatTotalTime(totalDurationSeconds)}</strong>
+                <span>{tr("em áudio")}</span>
+              </div>
+            )}
+          </div>
+          {(activeCount > 0 || failedCount > 0) && <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 sm:px-5">
+            {activeCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-ink">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+                {activeCount} {tr("em andamento")}
+              </span>
+            )}
+            {failedCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenFailedInLibrary}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-danger-line bg-danger-bg px-3 text-xs font-semibold text-danger-fg transition-opacity hover:opacity-90 touch-tap"
+              >
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                {failedCount} {failedCount === 1 ? tr("falha") : tr("falhas")}
+              </button>
+            )}
+          </div>}
         </div>
       )}
 
-      <section aria-labelledby="recent-title" className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <h2 id="recent-title" className="font-serif text-xl font-semibold tracking-tight text-ink sm:text-2xl">
-            {tr("Resultados recentes")}
-          </h2>
-          <Button data-tour="library" variant="surface" onClick={onOpenLibrary} className="min-h-11 gap-2">
-            {tr("Abrir biblioteca")}
-            <ArrowRight className="size-4" aria-hidden="true" />
-          </Button>
-        </div>
-        {recentResults.length ? (
-          <ul className="liquid-surface divide-y divide-line rounded-2xl border border-line bg-surface p-1">
-            {recentResults.map((recording) => {
-              const summary = stripMarkdownPreview(recording.summary_preview);
-              const Icon = summary ? FileText : FileAudio;
-              return (
-                <li key={recording.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectRecording(recording.id)}
-                    className="liquid-control group flex min-h-[4.5rem] w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-surface2 sm:gap-4 sm:px-4"
-                  >
-                    <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
-                      <Icon className="size-4" aria-hidden="true" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-words text-sm font-semibold text-ink group-hover:text-accent-ink">{recording.title}</span>
-                      <span className="mt-0.5 block truncate text-xs text-ink-soft">
-                        {summary || tr("Transcrição")}
+      <div className={draft ? "liquid-home-grid" : undefined}>
+        <section aria-labelledby="recent-title" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <h2 id="recent-title" className="liquid-section-title">
+              {tr("Resultados recentes")}
+            </h2>
+            <Button data-tour="library" variant="surface" onClick={onOpenLibrary} className="min-h-11 gap-2">
+              {tr("Abrir biblioteca")}
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+          {recentResults.length ? (
+            <ul className="liquid-results divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
+              {recentResults.map((recording) => {
+                const summary = stripMarkdownPreview(recording.summary_preview);
+                const Icon = summary ? FileText : AudioLines;
+                return (
+                  <li key={recording.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRecording(recording.id)}
+                      className="liquid-result-row liquid-control group grid min-h-[4.5rem] w-full items-center gap-2.5 p-3 text-left hover:bg-surface2 sm:gap-4 sm:px-4"
+                    >
+                      <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+                        <Icon className="size-4" aria-hidden="true" />
                       </span>
-                      <span className="mt-1 block text-xs text-ink-soft sm:hidden">{formatDate(recording.created_at)}</span>
-                    </span>
-                    <span className="hidden shrink-0 text-xs tabular-nums text-ink-soft sm:block">{formatDate(recording.created_at)}</span>
-                    <ArrowRight className="size-4 shrink-0 text-ink-soft group-hover:text-accent-ink" aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="liquid-surface rounded-2xl border border-line bg-surface p-4 text-sm text-ink-soft">
-            {tr("As transcrições e os resumos prontos aparecem aqui.")}
-          </p>
+                      <span className="min-w-0 flex-1">
+                        <span className="block [overflow-wrap:anywhere] text-sm font-semibold text-ink group-hover:text-accent-ink sm:text-base">{recording.title}</span>
+                        <span className="mt-0.5 block [overflow-wrap:anywhere] text-sm leading-snug text-ink-soft">
+                          {summary || tr("Transcrição")}
+                        </span>
+                        <span className="mt-1 block text-xs text-ink-soft">{formatDate(recording.created_at)}</span>
+                      </span>
+                      <span className="liquid-result-state flex items-center gap-2 justify-self-end">
+                        <StatusBadge status={recording.status} />
+                        <ArrowRight className="size-4 shrink-0 text-ink-soft group-hover:text-accent-ink" aria-hidden="true" />
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="liquid-surface rounded-2xl border border-line bg-surface p-4 text-sm text-ink-soft">
+              {tr("As transcrições e os resumos prontos aparecem aqui.")}
+            </p>
+          )}
+        </section>
+        {draft && (
+          <section aria-labelledby="draft-title" className="min-w-0 space-y-3">
+            <h2 id="draft-title" className="liquid-section-title">{tr("Continuar sessão")}</h2>
+            <div className="liquid-draft-card liquid-surface grid gap-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="liquid-icon grid size-11 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent-ink">
+                  <FileAudio className="size-5" aria-hidden="true" />
+                </span>
+                <StatusBadge status={draft.status} />
+              </div>
+              <h3 className="font-serif text-xl font-semibold leading-tight text-ink [overflow-wrap:anywhere]">{draft.title}</h3>
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-soft">
+                <span>{formatDate(draft.created_at)}</span>
+                {draft.duration_seconds > 0 && <span>{formatDuration(draft.duration_seconds)}</span>}
+                {Boolean(draft.documents_count) && <span>{draft.documents_count} {tr("anexo(s)")}</span>}
+              </p>
+              <SignalBars count={36} />
+              <Button variant="surface" className="min-h-11" onClick={() => onSelectRecording(draft.id)}>
+                <Play className="size-4" aria-hidden="true" /> {tr("Abrir rascunho salvo")} <ArrowRight className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          </section>
         )}
-      </section>
+      </div>
 
       <GettingStarted hasRecordings={totalCount > 0} hasSummary={hasSummary} />
 
@@ -877,6 +1005,18 @@ function Welcome({
           </ul>
         </details>
       </section>
+    </div>
+  );
+}
+
+function SignalBars({ count }: { count: number }) {
+  return (
+    <div className="liquid-signal-bars" aria-hidden="true">
+      {Array.from({ length: count }, (_, index) => {
+        const envelope = Math.pow(Math.sin(Math.PI * (index + 1) / (count + 1)), 0.4);
+        const height = 10 + envelope * (30 * Math.abs(Math.sin(index * 0.66)) + 52 * Math.abs(Math.sin(index * 2.14)));
+        return <i key={index} style={{ height: `${Math.round(height)}%`, animationDelay: `${index * 8}ms` }} />;
+      })}
     </div>
   );
 }

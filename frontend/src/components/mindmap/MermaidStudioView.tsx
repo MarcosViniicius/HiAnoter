@@ -21,6 +21,7 @@ import {
 } from "@/lib/mindmap";
 import type { MindmapNode } from "@/types";
 import { cn } from "@/lib/utils";
+import { MindmapPaint } from "./MindmapPaint";
 
 type MermaidFormat = "mindmap" | "flowchart";
 
@@ -117,6 +118,7 @@ function MermaidOfflinePreview({
           className="mx-auto block h-[260px] sm:h-[340px] w-full"
           preserveAspectRatio="xMidYMid meet"
         >
+          <MindmapPaint prefix="mermaidPreview" />
           {/* Edges */}
           <g>
             {nodes
@@ -135,7 +137,7 @@ function MermaidOfflinePreview({
                     d={d}
                     fill="none"
                     stroke={n.color}
-                    strokeWidth={n.level === 1 ? 2.6 : 1.8}
+                    strokeWidth={n.level === 1 ? 2.3 : 1.6}
                     strokeDasharray={!isRadial && n.level > 1 ? "5 4" : undefined}
                     strokeOpacity={0.75}
                     strokeLinecap="round"
@@ -157,10 +159,10 @@ function MermaidOfflinePreview({
                     y={-hh}
                     width={n.width}
                     height={n.height}
-                    rx={isRoot ? 24 : isRadial ? 16 : 10}
-                    fill={isRoot ? "#0f766e" : "var(--diagram-card)"}
-                    stroke={isRoot ? "#14b8a6" : n.color}
-                    strokeWidth={isRoot || n.level === 1 ? 2.2 : 1.5}
+                    rx={isRoot ? 29 : n.level === 1 ? 22 : 17}
+                    fill={isRoot ? "url(#mermaidPreviewRootGrad)" : "url(#mermaidPreviewBranchGrad)"}
+                    stroke={isRoot ? "var(--diagram-root-rim)" : "var(--diagram-border)"}
+                    strokeWidth="1.5"
                   />
                   {lines.map((line, idx) => (
                     <text
@@ -168,10 +170,10 @@ function MermaidOfflinePreview({
                       x="0"
                       y={lines.length === 1 ? 4.5 : idx === 0 ? -4 : 13}
                       textAnchor="middle"
-                      fill={isRoot ? "#ffffff" : "var(--diagram-ink)"}
+                      fill={isRoot ? "var(--diagram-root-ink)" : "var(--diagram-ink)"}
                       fontSize={isRoot ? 14 : n.level === 1 ? 12.5 : 11.5}
                       fontWeight={isRoot || n.level === 1 ? 700 : 600}
-                      fontFamily="sans-serif"
+                      fontFamily={isRoot ? "'Fraunces Variable', Georgia, serif" : "sans-serif"}
                     >
                       {line}
                     </text>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Check, FileAudio, ListChecks, Loader2, Search, X } from "lucide-react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, AudioLines, BookOpen, Check, ListChecks, Loader2, Search, X } from "lucide-react";
 import { AdPlacement } from "@/components/AdPlacement";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,9 @@ import {
 import { formatDate, formatDuration, stripMarkdownPreview } from "@/lib/format";
 import { isActive } from "@/lib/status";
 import { tr, useUiLanguage } from "@/lib/ui-language";
+import { OfflineTranscriptionQueue } from "./OfflineTranscriptionQueue";
+import { LibraryProjects, type LibraryScope } from "./LibraryProjects";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { Recording } from "@/types";
 
@@ -40,6 +43,7 @@ interface PersistedLibraryState {
   filter: LibraryFilter;
   scrollTop: number;
   lastSelectedId: string | null;
+  scope?: LibraryScope;
 }
 
 let memoryLibraryState: PersistedLibraryState = (() => {
@@ -53,6 +57,7 @@ let memoryLibraryState: PersistedLibraryState = (() => {
         filter: validFilter,
         scrollTop: typeof parsed.scrollTop === "number" ? parsed.scrollTop : 0,
         lastSelectedId: typeof parsed.lastSelectedId === "string" ? parsed.lastSelectedId : null,
+        scope: parsed.scope,
       };
     }
   } catch {
@@ -79,7 +84,7 @@ export function updateLibraryScroll(scrollTop: number) {
 }
 
 export function presetLibraryFilter(filter: LibraryFilter) {
-  persistLibraryState({ filter, search: "", scrollTop: 0, lastSelectedId: null });
+  persistLibraryState({ filter, scope: {}, search: "", scrollTop: 0, lastSelectedId: null });
 }
 
 export function RecordingLibrary({
@@ -95,6 +100,7 @@ export function RecordingLibrary({
   const recordings = recordingsQuery.data ?? emptyRecordings;
   const [search, setSearchState] = useState(() => memoryLibraryState.search);
   const [filter, setFilterState] = useState<LibraryFilter>(() => memoryLibraryState.filter);
+  const [scope, setScope] = useState<LibraryScope>(() => memoryLibraryState.scope ?? {});
   const [managing, setManaging] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
 
@@ -113,9 +119,25 @@ export function RecordingLibrary({
   }, []);
   const term = search.trim().toLowerCase();
   const debouncedSearch = useDebouncedValue(search.trim(), 300);
-  const searchResults = useRecordingSearch(debouncedSearch);
-  const listQuery = term.length >= 2 && debouncedSearch.length >= 2 ? searchResults : recordingsQuery;
-  const filtered = (listQuery.data ?? emptyRecordings).filter((rec) =>
+  const scoped = Object.values(scope).some(Boolean);
+  const searchResults = useRecordingSearch(debouncedSearch, !scoped);
+  const scopedQuery = useInfiniteQuery({
+    queryKey: ["recordings_scoped", scope, debouncedSearch, filter],
+    enabled: scoped,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.recordings({
+      ...scope, q: debouncedSearch.length >= 2 ? debouncedSearch : undefined,
+      status_filter: ["COMPLETED", "FAILED", "DRAFT"].includes(filter) ? filter : undefined,
+      materials_only: filter === "MATERIALS",
+      limit: RECORDINGS_PAGE_SIZE, offset: pageParam,
+    }),
+    getNextPageParam: (last, pages) => last.length === RECORDINGS_PAGE_SIZE ? pages.length * RECORDINGS_PAGE_SIZE : undefined,
+    refetchInterval: 20_000,
+  });
+  const normalQuery = term.length >= 2 && debouncedSearch.length >= 2 ? searchResults : recordingsQuery;
+  const listQuery = scoped ? scopedQuery : normalQuery;
+  const listRecords = scoped ? scopedQuery.data?.pages.flat() : normalQuery.data;
+  const filtered = (listRecords ?? emptyRecordings).filter((rec) =>
     filters[filter](rec) && (term.length !== 1 ||
       [rec.title, rec.original_filename, rec.summary_preview].some((value) => value?.toLowerCase().includes(term))),
   );
@@ -126,7 +148,8 @@ export function RecordingLibrary({
   const loadMore = useLoadMoreRecordings();
   const deleting = deleteSelected.isPending || deleteAll.isPending;
   const countMayBePartial = recordings.length >= RECORDINGS_PAGE_SIZE && (loadMore.data?.length ?? RECORDINGS_PAGE_SIZE) >= RECORDINGS_PAGE_SIZE;
-  const canLoadMore = !term && countMayBePartial;
+  const canLoadMore = scoped ? scopedQuery.hasNextPage : !term && countMayBePartial;
+  const loadingMore = scoped ? scopedQuery.isFetchingNextPage : loadMore.isPending;
 
   const stopManaging = () => {
     setManaging(false);
@@ -163,6 +186,7 @@ export function RecordingLibrary({
       if (all) await deleteAll.mutateAsync();
       else await deleteSelected.mutateAsync(ids);
       await queryClient.invalidateQueries({ queryKey: ["recordings_search"] });
+      await queryClient.invalidateQueries({ queryKey: ["recordings_scoped"] });
       stopManaging();
     } catch {
       toast.error(tr("Falha ao excluir gravações."));
@@ -171,22 +195,28 @@ export function RecordingLibrary({
 
   return (
     <section aria-labelledby="library-title" className="space-y-5">
-      <header className="liquid-surface liquid-library-heading rounded-3xl border border-line bg-surface">
-        <h1 id="library-title" tabIndex={-1} className="flex items-center gap-3 rounded-sm font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h1 id="library-title" tabIndex={-1} className="liquid-page-title rounded-sm font-serif font-semibold tracking-tight text-ink">
           {tr("Biblioteca")}
-          {recordings.length > 0 && (
-            <span className="rounded-full bg-accent-soft px-2.5 py-1 font-sans text-xs font-semibold tabular-nums text-accent-ink">
-              {countMayBePartial ? tr("{0} carregadas", { 0: recordings.length }) : recordings.length}
-            </span>
-          )}
         </h1>
-        <p className="mt-2 text-sm text-ink-soft">{tr("Busque pelo título, pela transcrição ou pelo resumo.")}</p>
+        {recordings.length > 0 && (
+          <span className="rounded-full bg-accent-soft px-2.5 py-1 text-xs font-semibold tabular-nums text-accent-ink">
+            {countMayBePartial ? tr("{0} carregadas", { 0: recordings.length }) : recordings.length}
+          </span>
+        )}
+        <p className="basis-full text-sm text-ink-soft">{tr("Busque pelo título, pela transcrição ou pelo resumo.")}</p>
       </header>
+      <OfflineTranscriptionQueue />
       {showAdPlacement && !managing && <AdPlacement placement="library" />}
+      <LibraryProjects scope={scope} onChange={(next) => {
+        setScope(next);
+        setChecked(new Set());
+        persistLibraryState({ scope: next, scrollTop: 0 });
+      }} />
 
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1">
-          <div className="liquid-surface flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-surface px-3.5 focus-within:outline focus-within:outline-2 focus-within:outline-accent/60">
+          <div className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface2 px-3.5 focus-within:outline focus-within:outline-2 focus-within:outline-accent/60">
             <Search className="size-4 shrink-0 text-ink-soft" aria-hidden="true" />
             <input
               value={search}
@@ -264,7 +294,7 @@ export function RecordingLibrary({
         </p>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {filtered.length > 0 && <div className="liquid-results divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
         {filtered.map((rec) => {
           const cleanPreview = stripMarkdownPreview(rec.summary_preview);
           const isMaterials = rec.execution_mode === "MATERIALS";
@@ -282,82 +312,65 @@ export function RecordingLibrary({
                   onSelect(rec.id);
                 }
               }}
-              className="liquid-surface liquid-control liquid-library-card group flex min-w-0 flex-col justify-between rounded-2xl border border-line bg-surface p-4 text-left hover:border-accent/45 touch-tap"
+              className="liquid-result-row liquid-library-card liquid-control group grid min-h-[4.5rem] w-full items-start gap-2.5 p-3 text-left hover:bg-surface2 sm:items-center sm:gap-4 sm:px-4 touch-tap"
             >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <span className="liquid-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink transition-colors group-hover:bg-accent group-hover:text-white">
-                      {rec.icon ? (
-                        <span className="text-base leading-none">{rec.icon}</span>
-                      ) : isMaterials ? (
-                        <BookOpen className="h-4 w-4" />
-                      ) : (
-                        <FileAudio className="h-4 w-4" />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="line-clamp-2 break-words text-sm sm:text-[15px] font-semibold leading-snug text-ink transition-colors group-hover:text-accent-ink">
-                        {rec.title}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11px] text-ink-faint">
-                        {isMaterials
-                          ? tr("Sessão por Documentos")
-                          : rec.original_filename || tr("Áudio")}
-                      </p>
-                    </div>
-                  </div>
-                  {managing ? (
-                    <span className={cn(
-                      "flex size-6 shrink-0 items-center justify-center rounded-md border",
-                      checked.has(rec.id) ? "border-accent bg-accent text-white" : "border-line bg-paper text-transparent",
-                    )}>
-                      <Check className="size-4" aria-hidden="true" />
-                    </span>
-                  ) : (
-                    <StatusBadge status={rec.status} className="shrink-0" />
-                  )}
-                </div>
-
+              <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink" aria-hidden="true">
+                {rec.icon ? <span className="text-base leading-none">{rec.icon}</span> :
+                  isMaterials ? <BookOpen className="size-4" /> : <AudioLines className="size-4" />}
+              </span>
+              <span className="min-w-0 space-y-1">
+                <span className="block text-sm font-semibold leading-snug text-ink [overflow-wrap:anywhere] group-hover:text-accent-ink sm:text-base">{rec.title}</span>
+                <span className="block text-xs text-ink-soft [overflow-wrap:anywhere]">
+                  {isMaterials ? tr("Sessão por Documentos") : rec.original_filename || tr("Áudio")}
+                </span>
                 {cleanPreview && (
-                  <p className="line-clamp-2 text-xs leading-relaxed text-ink-soft">
+                  <span className="block text-sm leading-snug text-ink-soft [overflow-wrap:anywhere]">
                     {cleanPreview}
-                  </p>
+                  </span>
                 )}
-              </div>
-
-              <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-[11px] text-ink-faint font-mono">
-                <span>{formatDate(rec.created_at)}</span>
-                <div className="flex items-center gap-2">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-soft">
+                  <span>{formatDate(rec.created_at)}</span>
                   {(rec.documents_count ?? 0) > 0 && (
-                    <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[10px] font-sans font-medium text-ink-soft">
+                    <span className="rounded-md bg-subtle px-1.5 py-0.5 font-medium text-ink-soft">
                       {rec.documents_count} {tr("anexo(s)")}
                     </span>
                   )}
-                  <span>
-                    {rec.duration_seconds > 0
-                      ? formatDuration(rec.duration_seconds)
-                      : isMaterials
-                      ? tr("Documentos")
-                      : "00:00"}
+                  <span className="tabular-nums">
+                    {rec.duration_seconds > 0 ? formatDuration(rec.duration_seconds) : isMaterials ? tr("Documentos") : "00:00"}
                   </span>
-                </div>
-              </div>
+                </span>
+              </span>
+              <span className="liquid-result-state flex flex-wrap items-center gap-2 justify-self-end">
+                {managing ? (
+                  <span className={cn(
+                    "flex size-6 shrink-0 items-center justify-center rounded-md border",
+                    checked.has(rec.id) ? "border-accent bg-accent text-white" : "border-line bg-paper text-transparent",
+                  )}>
+                    <Check className="size-4" aria-hidden="true" />
+                  </span>
+                ) : (
+                  <>
+                    <StatusBadge status={rec.status} />
+                    <ArrowRight className="size-4 shrink-0 text-ink-soft group-hover:text-accent-ink" aria-hidden="true" />
+                  </>
+                )}
+              </span>
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {canLoadMore && (
         <Button
           variant="surface"
-          disabled={loadMore.isPending}
-          onClick={() => loadMore.mutate(recordings.length, {
-            onError: () => toast.error(tr("Falha ao carregar gravações.")),
-          })}
+          disabled={loadingMore}
+          onClick={() => {
+            if (scoped) void scopedQuery.fetchNextPage();
+            else loadMore.mutate(recordings.length, { onError: () => toast.error(tr("Falha ao carregar gravações.")) });
+          }}
         >
-          {loadMore.isPending && <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />}
-          {loadMore.isPending ? tr("Carregando…") : tr("Carregar mais")}
+          {loadingMore && <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />}
+          {loadingMore ? tr("Carregando…") : tr("Carregar mais")}
         </Button>
       )}
     </section>

@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Settings2 } from "lucide-react";
 import { tr } from "@/lib/ui-language";
+import { cn } from "@/lib/utils";
 import type { EngineChoice } from "@/lib/engine-choices";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
@@ -20,7 +21,7 @@ export function EnginePicker<T extends string>({
   const active = available.find((choice) => choice.id === value);
   const configureLabel = tr("Configurar {0}", { 0: label.toLocaleLowerCase() });
   return (
-    <div className="engine-picker min-w-0 space-y-1">
+    <div className={cn("min-w-0 space-y-1", onConfigure && "engine-picker")}>
       <label htmlFor={id} className="block text-xs font-semibold text-ink">{label}</label>
       <div className="flex items-center gap-2">
         <Select<T> id={id} value={(active?.id ?? "") as T} disabled={disabled || available.length === 0}

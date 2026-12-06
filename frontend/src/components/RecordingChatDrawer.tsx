@@ -207,14 +207,14 @@ export function RecordingChatDrawer({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h3 className="font-serif text-base sm:text-lg font-bold text-ink truncate">
+                <h3 className="font-serif text-base sm:text-lg font-bold text-ink [overflow-wrap:anywhere]">
                   {tr("Assistente")}
                 </h3>
                 <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-accent-ink">
                   {tr("Contexto Ativo")}
                 </span>
               </div>
-              <p className="text-xs text-ink-faint truncate">{recording.title}</p>
+              <p className="text-xs text-ink-faint [overflow-wrap:anywhere]">{recording.title}</p>
             </div>
           </div>
 

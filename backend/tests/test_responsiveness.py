@@ -18,6 +18,7 @@ import httpx
 from app.database import engine, init_db
 from app.main import app
 from app.services import transcription, model_list
+from app.services.document_processors.models import DocumentManifest
 from app.queue import PipelineQueue
 
 
@@ -223,15 +224,20 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_document_batch_keeps_only_previously_committed_documents(self):
         await init_db()
-        manifest = SimpleNamespace(
-            full_markdown="Conteúdo de teste", pages=[], model_dump=lambda: {},
-            diagnostics=SimpleNamespace(model_dump=lambda: {}),
-        )
 
         def extract(**kwargs):
             if kwargs["filename"] == "failed.txt":
                 raise ValueError("Falha simulada na extração do segundo arquivo")
-            return manifest
+            filename = kwargs["filename"]
+            directory = kwargs["doc_dir"]
+            directory.mkdir(parents=True, exist_ok=True)
+            original = f"original_{filename}"
+            (directory / original).write_bytes(kwargs["content"])
+            return DocumentManifest(
+                document_id=kwargs["doc_id"], recording_id=kwargs["recording_id"],
+                filename=filename, mime_type="text/plain", original_rel_path=original,
+                full_markdown="Conteúdo de teste",
+            )
 
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

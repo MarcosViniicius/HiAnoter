@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 import os
 from pathlib import Path
 
 from .chunker import build_semantic_chunks
 from .context_builder import build_multimodal_llm_context
-from .models import DocumentManifest, ExtractionDiagnostics, PageInfo, ParagraphElement
+from .models import DocumentManifest, ExtractionDiagnostics, ImageElement, PageInfo, ParagraphElement
 from .office_processor import process_docx_document, process_pptx_document
 from .pdf_processor import process_pdf_document
+from .vision import IMAGE_EXTENSIONS
 
 logger = logging.getLogger("hinoter.document_processors")
 
@@ -61,9 +63,8 @@ def process_universal_document(
         with open(orig_path, "wb") as f:
             f.write(content)
 
-        text_content = ""
-        image_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff")
-        if ext in image_exts:
+        is_image = ext in IMAGE_EXTENSIONS
+        if is_image:
             from ..extractors import extract_text_from_image
 
             text_content = extract_text_from_image(content, filename)
@@ -73,23 +74,24 @@ def process_universal_document(
             except Exception:
                 text_content = content.decode("latin-1", errors="ignore")
 
-        elem = ParagraphElement(
-            id="elem_0001",
-            page_number=1,
-            reading_order=1,
-            text=text_content or f"[Arquivo: {filename}]",
+        elements = [ImageElement(id="elem_imagem", page_number=1, caption=filename, format=ext.lstrip("."))] if is_image else []
+        if text_content:
+            elements.append(ParagraphElement(id="elem_texto", page_number=1, reading_order=1, text=text_content))
+        p_info = PageInfo(page_number=1, width=800, height=600, elements=elements, has_text=bool(text_content))
+        diagnostics = ExtractionDiagnostics(
+            total_pages=1, processed_pages=1, total_elements=len(elements),
+            images_count=int(is_image), ocr_applied_pages=int(is_image and bool(text_content)),
         )
-        p_info = PageInfo(page_number=1, width=800, height=600, elements=[elem])
         manifest = DocumentManifest(
             document_id=doc_id,
             recording_id=recording_id,
             filename=filename,
-            mime_type=f"application/octet-stream",
+            mime_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
             file_size_bytes=len(content),
             original_rel_path=f"original_{filename}",
             pages=[p_info],
             full_markdown=text_content,
-            diagnostics=ExtractionDiagnostics(total_pages=1, processed_pages=1, total_elements=1),
+            diagnostics=diagnostics,
         )
 
     # Constrói chunks semânticos

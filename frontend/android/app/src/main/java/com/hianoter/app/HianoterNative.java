@@ -53,6 +53,7 @@ public final class HianoterNative {
             String audioPath,
             String modelPath,
             String language,
+            String prompt,
             int threads,
             String workDir,
             boolean pcm16kMono,
@@ -91,6 +92,7 @@ public final class HianoterNative {
                     wav.getAbsolutePath(),
                     modelPath,
                     language == null ? "" : language,
+                    prompt == null ? "" : prompt,
                     threads > 0 ? threads : 4,
                     progress);
         } finally {
@@ -103,7 +105,7 @@ public final class HianoterNative {
     }
 
     private static native byte[] nativeTranscribe(
-            String wavPath, String modelPath, String language, int threads, ByteBuffer progress);
+            String wavPath, String modelPath, String language, String prompt, int threads, ByteBuffer progress);
 
     private static native int nativeProgress(ByteBuffer progress);
     private static native void nativeCancel(ByteBuffer progress);

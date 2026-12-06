@@ -1,6 +1,6 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, PlayCircle, RotateCcw, Settings as SettingsIcon, Sparkles, Wand2, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertTriangle, Archive, CheckCircle2, HardDrive, PlayCircle, RotateCcw, Settings2, Sparkles, Wand2 } from "lucide-react";
 import { buildPatch, useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { cn } from "@/lib/utils";
 import { api, CLEAR_SECRET, getAuthToken, setAuthToken } from "@/lib/api";
@@ -19,18 +19,17 @@ import { BackupRestoreCard } from "./BackupRestoreCard";
 import { OnboardingModal } from "./OnboardingModal";
 import { DefaultEngineSettings } from "./DefaultEngineSettings";
 import { TranscriptionNotifications } from "./TranscriptionNotifications";
-import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { AdPrivacyOptions } from "./AdPrivacyOptions";
 import { InterfaceLanguageSelect } from "./InterfaceLanguageSelect";
 import type { SettingsTestResult } from "@/types";
 
-export function SettingsPanel({
-  open,
-  onClose,
+export function SettingsPage({
+  onExit,
+  onDirtyChange,
   initialFocusSection = null,
 }: {
-  open: boolean;
-  onClose: () => void;
+  onExit: () => void;
+  onDirtyChange: (dirty: boolean) => void;
   initialFocusSection?: "engines" | "notion" | null;
 }) {
   useUiLanguage();
@@ -48,6 +47,10 @@ export function SettingsPanel({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<SettingsTestResult | null>(null);
   const testRequestRef = useRef<AbortController | null>(null);
+  const pageRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pendingFocusSection = useRef(initialFocusSection);
 
   const cancelTest = () => {
     testRequestRef.current?.abort();
@@ -79,75 +82,66 @@ export function SettingsPanel({
     }
   };
 
-  useEffect(() => {
-    if (!open) { setTestResult(null); setTesting(false); }
-    return () => { testRequestRef.current?.abort(); testRequestRef.current = null; };
-  }, [open]);
+  useEffect(() => () => { testRequestRef.current?.abort(); testRequestRef.current = null; }, []);
 
   useEffect(() => {
-    if (open && initialFocusSection) {
+    pendingFocusSection.current = initialFocusSection;
+    if (initialFocusSection) {
       setActiveTab("principais");
+      return;
     }
-  }, [open, initialFocusSection]);
+    const frame = requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [initialFocusSection]);
 
   useEffect(() => {
-    if (!open || isLoading || !initialFocusSection || activeTab !== "principais") return;
+    if (isLoading || !pendingFocusSection.current || activeTab !== "principais") return;
     const targetId = initialFocusSection === "notion" ? "settings-notion-section" : "settings-engines-section";
-    const timer = window.setTimeout(() => {
-      const section = panelRef.current?.querySelector<HTMLElement>(`#${targetId}`);
+    const frame = requestAnimationFrame(() => {
+      const section = pageRef.current?.querySelector<HTMLElement>(`#${targetId}`);
       if (!section) return;
-      section.scrollIntoView?.({ block: "start", behavior: "auto" });
+      pendingFocusSection.current = null;
+      section.scrollIntoView({ block: "start" });
       const focusable = section.querySelector<HTMLElement>(
         "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex='0']",
       );
       focusable?.focus({ preventScroll: true });
-    }, 30);
-    return () => window.clearTimeout(timer);
-  }, [open, isLoading, initialFocusSection, activeTab]);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isLoading, initialFocusSection, activeTab]);
 
   const dirty = touched.size > 0;
 
-  // Saída segura: nunca descarta alterações silenciosamente.
-  const requestClose = () => {
-    if (!dirty) {
-      onClose();
-      return;
-    }
-    void (async () => {
-      const ok = await confirm({
-        title: tr("Descartar alterações não salvas?"),
-        description: tr("As mudanças feitas nesta tela serão perdidas."),
-        tone: "danger",
-        confirmLabel: tr("Descartar"),
-      });
-      if (ok) onClose();
-    })();
-  };
-
-  const items = data?.settings ?? [];
-  const panelRef = useRef<HTMLElement | null>(null);
-  useFocusTrap(open && !onboardingOpen, panelRef, requestClose);
+  useLayoutEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
-    if (open && items.length > 0) {
+    if (!dirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirty]);
+
+  const items = data?.settings ?? [];
+
+  useEffect(() => {
+    if (items.length > 0) {
       setValues((current) => Object.fromEntries(items.map((item) => [
         item.key,
         touched.has(item.key) ? current[item.key] : item.secret ? "" : String(item.value ?? ""),
       ])));
     }
-  }, [open, items, touched]);
+  }, [items, touched]);
 
-  useEffect(() => {
-    if (!open) {
-      setTouched(new Set());
-      setNotice(null);
-      setValues({});
-      update.reset();
-      reset.reset();
-    }
-  }, [open, update.reset, reset.reset]);
-
-  if (!open) return null;
+  const selectTab = (tab: typeof activeTab) => {
+    setActiveTab(tab);
+    contentRef.current?.scrollIntoView({ block: "start" });
+  };
 
   const setValue = (key: string, val: string) => {
     cancelTest();
@@ -190,102 +184,77 @@ export function SettingsPanel({
 
   return (
     <FieldHelpProvider items={data?.settings ?? []}>
-      <>
-      <div className="fixed inset-0 z-[60]">
-        <div
-          className="liquid-veil absolute inset-0"
-          onClick={requestClose}
-          aria-hidden="true"
-        />
-        <section
-          ref={panelRef as React.RefObject<HTMLElement>}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-label={tr("Configurações")}
-          className="liquid-sheet liquid-settings absolute flex min-w-0 flex-col overflow-hidden border border-line bg-paper outline-none"
-        >
-          {/* Header */}
-          <header className="liquid-dialog-header flex shrink-0 items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
-                <SettingsIcon className="h-4 w-4" />
-              </span>
-              <div>
-                <h2 className="font-serif text-xl font-semibold tracking-tight text-ink">
-                  {tr("Configurações")}
-                </h2>
-                {dirty && <p role="status" className="text-xs text-ink-soft">{tr("Alterações não salvas")}</p>}
-              </div>
-            </div>
-            <button
-              onClick={requestClose}
-              className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-subtle hover:text-ink touch-tap"
-              aria-label={tr("Fechar configurações")}
-              data-autofocus={!initialFocusSection ? true : undefined}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </header>
+      <section
+        ref={pageRef}
+        aria-labelledby="settings-title"
+        className="settings-page liquid-container liquid-page space-y-5 sm:space-y-6"
+      >
+        <header>
+          <h1 id="settings-title" ref={headingRef} tabIndex={-1} className="liquid-page-title rounded-sm font-serif font-semibold tracking-tight text-ink">
+            {tr("Configurações")}
+          </h1>
+        </header>
 
-          {/* Tab switcher: Principais vs Avançado vs Backup */}
-          <div className="liquid-settings-tabs grid shrink-0 grid-cols-3 gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab("principais")}
-              aria-pressed={activeTab === "principais"}
-              className={cn(
-                "liquid-control min-h-11 min-w-0 px-1.5 py-2.5 text-center text-xs font-semibold sm:text-sm",
-                activeTab === "principais"
-                  ? "text-accent-ink"
-                  : "text-ink-soft hover:bg-subtle hover:text-ink",
-              )}
-            >
-              {tr("Geral")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("avancado")}
-              aria-pressed={activeTab === "avancado"}
-              className={cn(
-                "liquid-control min-h-11 min-w-0 px-1.5 py-2.5 text-center text-xs font-semibold sm:text-sm",
-                activeTab === "avancado"
-                  ? "text-accent-ink"
-                  : "text-ink-soft hover:bg-subtle hover:text-ink",
-              )}
-            >
-              {tr("Avançado")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("backup")}
-              aria-pressed={activeTab === "backup"}
-              className={cn(
-                "liquid-control min-h-11 min-w-0 px-1.5 py-2.5 text-center text-xs font-semibold sm:text-sm",
-                activeTab === "backup"
-                  ? "text-accent-ink"
-                  : "text-ink-soft hover:bg-subtle hover:text-ink",
-              )}
-            >
-              {tr("Exportações & Backups")}
-            </button>
-          </div>
-
-          {/* Body */}
-          <div className="settings-content min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6 sm:py-5">
-            {isLoading && (
-              <div className="space-y-6">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <div key={i} className="space-y-2">
-                    <Skeleton className="h-4 w-28" />
-                    <Skeleton className="h-9 w-full" />
-                  </div>
-                ))}
-              </div>
+        <nav aria-label={tr("Seções das configurações")} className="liquid-settings-tabs sticky top-0 z-20 flex flex-wrap gap-1">
+          <button
+            type="button"
+            onClick={() => selectTab("principais")}
+            aria-pressed={activeTab === "principais"}
+            className={cn(
+              "liquid-control inline-flex min-h-11 max-w-full items-center gap-2 px-3 py-2 text-start text-sm font-semibold",
+              activeTab === "principais"
+                ? "text-accent-ink"
+                : "text-ink-soft hover:bg-subtle hover:text-ink",
             )}
+          >
+            <Settings2 className="size-4 shrink-0" aria-hidden="true" />
+            {tr("Geral")}
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab("avancado")}
+            aria-pressed={activeTab === "avancado"}
+            className={cn(
+              "liquid-control inline-flex min-h-11 max-w-full items-center gap-2 px-3 py-2 text-start text-sm font-semibold",
+              activeTab === "avancado"
+                ? "text-accent-ink"
+                : "text-ink-soft hover:bg-subtle hover:text-ink",
+            )}
+          >
+            <HardDrive className="size-4 shrink-0" aria-hidden="true" />
+            {tr("Avançado")}
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab("backup")}
+            aria-pressed={activeTab === "backup"}
+            className={cn(
+              "liquid-control inline-flex min-h-11 max-w-full items-center gap-2 px-3 py-2 text-start text-sm font-semibold",
+              activeTab === "backup"
+                ? "text-accent-ink"
+                : "text-ink-soft hover:bg-subtle hover:text-ink",
+            )}
+          >
+            <Archive className="size-4 shrink-0" aria-hidden="true" />
+            {tr("Exportações & Backups")}
+          </button>
+        </nav>
 
-            {!isLoading && activeTab === "principais" && (
-              <div className="space-y-4">
+        <div ref={contentRef} className="settings-content isolate">
+          {isLoading && (
+            <div className="space-y-6">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="space-y-2">
+                  <Skeleton className="h-4 w-28" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!isLoading && activeTab === "principais" && (
+            <div className="settings-columns">
+              <div className="settings-stack">
                 {data && (
                   <div id="settings-engines-section" className="scroll-mt-3 space-y-2">
                     <DefaultEngineSettings
@@ -298,20 +267,20 @@ export function SettingsPanel({
                 )}
 
                 {/* Testar configuração */}
-                <section aria-labelledby="configuration-test-title" className="space-y-3 rounded-xl border border-line bg-surface p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <section aria-labelledby="configuration-test-title" className="liquid-surface space-y-4 rounded-3xl border border-line bg-surface p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-surface2 text-accent-ink">
-                        <Wand2 className="h-4 w-4" />
+                      <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+                        <Wand2 className="size-5" aria-hidden="true" />
                       </span>
                       <div>
-                        <h4 id="configuration-test-title" className="text-xs sm:text-sm font-bold text-ink">{tr("Testar configuração")}</h4>
-                        <p className="text-[11px] text-ink-soft">
+                        <h3 id="configuration-test-title" className="font-semibold text-ink">{tr("Testar configuração")}</h3>
+                        <p className="text-sm leading-relaxed text-ink-soft">
                           {tr("Verifica áudio e conexão com os provedores usando os valores desta tela.")}
                         </p>
                       </div>
                     </div>
-                    <Button size="sm" variant="surface" onClick={runTest} loading={testing} disabled={Boolean(settingsError) || update.isPending || reset.isPending} className="shrink-0">
+                    <Button size="sm" variant="surface" onClick={runTest} loading={testing} disabled={Boolean(settingsError) || update.isPending || reset.isPending} className="min-h-11 shrink-0">
                       {!testing && <PlayCircle className="mr-1.5 h-3.5 w-3.5" />}
                       {testing ? tr("Testando…") : tr("Testar")}
                     </Button>
@@ -342,23 +311,25 @@ export function SettingsPanel({
                     </div>
                   )}
                 </section>
+              </div>
 
+              <div className="settings-stack">
                 {/* Botão Abrir assistente */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface p-3.5">
+                <div className="liquid-surface flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-line bg-surface p-4 sm:p-5">
                   <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-white shadow-soft">
-                      <Sparkles className="h-4 w-4" />
+                    <span className="liquid-icon flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+                      <Sparkles className="size-5" aria-hidden="true" />
                     </span>
                     <div>
-                      <h4 className="text-xs sm:text-sm font-bold text-ink">{tr("Configuração Guiada")}</h4>
-                      <p className="text-[11px] text-ink-soft">{tr("Revise as opções passo a passo.")}</p>
+                      <h3 className="font-semibold text-ink">{tr("Configuração Guiada")}</h3>
+                      <p className="text-sm leading-relaxed text-ink-soft">{tr("Revise as opções passo a passo.")}</p>
                     </div>
                   </div>
                   <Button
                     size="sm"
                     variant="surface"
                     onClick={() => setOnboardingOpen(true)}
-                    className="border border-accent/40 text-accent-ink font-semibold hover:bg-accent hover:text-white text-xs min-h-9 shadow-sm"
+                    className="min-h-11 border border-accent/40 font-semibold text-accent-ink hover:bg-accent hover:text-white"
                   >
                     <Sparkles className="mr-1.5 h-3.5 w-3.5" />
                     {tr("Abrir assistente")}
@@ -368,7 +339,7 @@ export function SettingsPanel({
                 <AppearanceConfigCard
                   onChange={setValue}
                 />
-                <section className="rounded-xl border border-line bg-surface p-3.5">
+                <section className="rounded-3xl border border-line bg-surface p-4 sm:p-5">
                   <InterfaceLanguageSelect />
                 </section>
                 <div id="settings-notion-section" className="scroll-mt-3">
@@ -382,7 +353,7 @@ export function SettingsPanel({
                   values={values}
                   onChange={setValue}
                   settings={data}
-                  onLocked={onClose}
+                  onLocked={onExit}
                 />
                 <TranscriptionNotifications />
                 <AdPrivacyOptions />
@@ -395,30 +366,30 @@ export function SettingsPanel({
                   </a>
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {!isLoading && activeTab === "avancado" && (
-              <div className="space-y-4">
+          {!isLoading && activeTab === "avancado" && (
+            <div className="settings-columns">
+              <AdvancedConfigCard
+                values={values}
+                onChange={setValue}
+              />
+              <div className="settings-stack">
                 <NativeServerCard />
-                <AdvancedConfigCard
-                  values={values}
-                  onChange={setValue}
-                />
-                <StorageCard
-                  values={values}
-                  onChange={setValue}
-                />
+                <StorageCard values={values} onChange={setValue} />
               </div>
-            )}
+            </div>
+          )}
 
-            {!isLoading && activeTab === "backup" && (
-              <div className="animate-fade-in">
-                <BackupRestoreCard />
-              </div>
-            )}
-          </div>
+          {!isLoading && activeTab === "backup" && (
+            <div className="mx-auto max-w-3xl animate-fade-in">
+              <BackupRestoreCard />
+            </div>
+          )}
+        </div>
 
-          {/* Feedback / Aviso */}
+        <footer className="settings-actions liquid-surface sticky bottom-2 z-20 overflow-hidden rounded-3xl border border-line bg-surface">
           {(settingsError || update.error || reset.error) && (
             <div role="alert" className="px-4 py-3 text-sm text-danger-fg">
               {(settingsError || update.error || reset.error)?.message}
@@ -426,7 +397,7 @@ export function SettingsPanel({
             </div>
           )}
           {notice && (
-            <div className="border-t border-line bg-surface2 px-4 py-2.5 sm:px-6 text-xs text-ink">
+            <div role="status" className="border-b border-line bg-surface2 px-4 py-2.5 text-xs text-ink sm:px-5">
               {savedOk && (
                 <span className="inline-flex items-center gap-1.5 font-medium text-success-fg">
                   <CheckCircle2 className="h-3.5 w-3.5 text-success" />
@@ -437,41 +408,39 @@ export function SettingsPanel({
             </div>
           )}
 
-          {/* Footer */}
-          <footer className="app-modal-footer flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-b-[inherit] border-t border-line bg-surface px-3 pt-2 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5">
             <Button
               variant="ghost"
               size="sm"
               onClick={onReset}
               aria-label={tr("Restaurar Padrões")}
               disabled={isLoading || update.isPending || reset.isPending}
-              className="text-ink-faint hover:text-ink"
+              className="min-h-11 text-ink-soft hover:text-ink"
             >
               <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
               <span className="sm:hidden" aria-hidden="true">{tr("Restaurar")}</span>
               <span className="hidden sm:inline" aria-hidden="true">{tr("Restaurar padrões")}</span>
             </Button>
 
-            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-              <Button onClick={onSave} aria-label={tr("Salvar Configurações")} loading={update.isPending} disabled={isLoading || Boolean(settingsError) || reset.isPending || !dirty}>
+            <div className="flex min-w-0 items-center gap-2 sm:order-last sm:gap-3">
+              <Button className="min-h-11" onClick={onSave} aria-label={tr("Salvar Configurações")} loading={update.isPending} disabled={isLoading || Boolean(settingsError) || reset.isPending || !dirty}>
                 <span className="sm:hidden" aria-hidden="true">{tr("Salvar")}</span>
                 <span className="hidden sm:inline" aria-hidden="true">{tr("Salvar configurações")}</span>
               </Button>
             </div>
-            <p className="basis-full text-center font-mono text-xs text-ink-soft">
-              {tr("Versão")} {APP_VERSION}
-            </p>
-          </footer>
-        </section>
-      </div>
+            <div className="flex basis-full flex-wrap justify-center gap-x-3 gap-y-1 text-center text-xs text-ink-soft sm:basis-auto">
+              {dirty && <p role="status">{tr("Alterações não salvas")}</p>}
+              <p className="font-mono">{tr("Versão")} {APP_VERSION}</p>
+            </div>
+          </div>
+        </footer>
+      </section>
 
-      {/* Modal de Onboarding / Revisão */}
       {onboardingOpen && <OnboardingModal
         open
         onClose={() => setOnboardingOpen(false)}
         isReview={true}
       />}
-      </>
     </FieldHelpProvider>
   );
 }

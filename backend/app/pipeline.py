@@ -15,7 +15,7 @@ from . import device as device_mod
 from .config import get_settings
 from .database import async_session
 from .events import hub
-from .models import NotionExportStatus, Recording, RecordingStatus
+from .models import NotionExportStatus, Project, Recording, RecordingStatus
 from .services.ffmpeg import FfmpegError, audio_extension, transcode_audio
 from .services.transcription import ensure_model, transcribe_sync
 
@@ -45,7 +45,9 @@ def _discard_original_upload(recording: Recording) -> None:
         # No Android o file_path pode ser o próprio original; não apagar a única cópia.
         if recording.file_path and Path(recording.file_path).resolve() == p:
             return
-        if str(p).startswith(str(base)) and p.is_file():
+        from .services.audio_files import in_use
+
+        if p.is_relative_to(base) and p.is_file() and not in_use(p):
             p.unlink(missing_ok=True)
             logger.info("[pipeline] original descartado após normalizar: %s", p.name)
     except OSError:
@@ -188,6 +190,13 @@ async def _run_transcription(
     s = get_settings()
     cfg = s.get_effective_transcription_config(provider, model)
     effective_provider = cfg["provider"]
+    project = await db.get(Project, recording.project_id) if recording.project_id else None
+    description = " ".join((recording.transcription_context or "").split())[:300]
+    terms = " ".join((recording.transcription_terms or "").split())
+    glossary = ", ".join(project.glossary or []) if project else ""
+    vocabulary = ", ".join(part for part in (terms, glossary) if part)[:330]
+    context = ". ".join(part for part in (description, vocabulary) if part)
+    prompt_options = {"prompt": context} if context else {}
     progress: dict[str, int] = {"pct": 0}
     transcription_path = str(audio_source) if audio_source is not None else str(recording.file_path)
 
@@ -211,6 +220,7 @@ async def _run_transcription(
                 model=model_name,
                 language=language,
                 on_progress=on_progress,
+                **prompt_options,
             )
         )
     else:
@@ -227,6 +237,7 @@ async def _run_transcription(
                 transcribe_sync, transcription_path, on_progress,
                 language=language, model=loaded_model, model_name=model_name, engine=engine_name,
                 should_stop=stop.is_set,
+                **prompt_options,
             )
         )
 

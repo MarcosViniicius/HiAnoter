@@ -310,7 +310,7 @@ export function ReconfigureSummaryModal({
                       </span>
                     )}
                     <span className="pr-5 text-xs font-bold text-ink">{tr(st.title)}</span>
-                    <p className="mt-1 text-[11px] leading-snug text-ink-soft line-clamp-2">
+                    <p className="mt-1 text-[11px] leading-snug text-ink-soft [overflow-wrap:anywhere]">
                       {tr(st.useWhen)}
                     </p>
                   </button>
@@ -463,14 +463,14 @@ export function ReconfigureSummaryModal({
                             <div className="flex items-center gap-2 min-w-0">
                               <input type="checkbox" checked={isSelected} onChange={() => {}} className="rounded" />
                               <span className="shrink-0">{getDocIcon(doc.doc_type)}</span>
-                              <span className="truncate font-medium text-ink">{doc.filename}</span>
+                              <span className="[overflow-wrap:anywhere] font-medium text-ink">{doc.filename}</span>
                             </div>
                           </div>
                         );
                       })}
                       {newFiles.map((file, idx) => (
                         <div key={`nf-${idx}`} className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2 text-xs">
-                          <span className="truncate font-medium text-ink">{file.name}</span>
+                          <span className="[overflow-wrap:anywhere] font-medium text-ink">{file.name}</span>
                           <button type="button" onClick={() => setNewFiles((p) => p.filter((_, i) => i !== idx))} className="p-1 text-danger-fg">
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -478,7 +478,7 @@ export function ReconfigureSummaryModal({
                       ))}
                       {newNotes.map((note) => (
                         <div key={note.id} className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2 text-xs">
-                          <span className="truncate font-medium text-ink">{note.title}</span>
+                          <span className="[overflow-wrap:anywhere] font-medium text-ink">{note.title}</span>
                           <button type="button" onClick={() => setNewNotes((p) => p.filter((n) => n.id !== note.id))} className="p-1 text-danger-fg">
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

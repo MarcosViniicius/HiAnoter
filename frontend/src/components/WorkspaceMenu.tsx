@@ -16,7 +16,7 @@ export function WorkspaceMenu({
   onNewSession,
   onSettings,
 }: {
-  currentPage?: "home" | "library";
+  currentPage?: "home" | "library" | "settings";
   onClose: () => void;
   onHome: () => void;
   onLibrary: () => void;
@@ -37,16 +37,15 @@ export function WorkspaceMenu({
 
   return createPortal(
     <div className="fixed inset-0 z-[55] flex">
-      <div className="liquid-veil absolute inset-0" aria-hidden="true" onClick={onClose} />
       <div
         id="app-menu"
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={tr("Menu principal")}
-        className="workspace-menu relative flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overscroll-contain rounded-3xl border border-line bg-surface"
+        className="workspace-menu relative flex h-full w-full flex-col overflow-y-auto overscroll-contain bg-paper"
       >
-        <header className="flex items-center justify-between gap-3 border-b border-line px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <header className="workspace-menu-content flex items-center justify-between gap-3 border-b border-line pb-3">
           <div className="flex min-w-0 items-center gap-3">
             <Logomark className="size-10 shrink-0" />
             <h2 className="font-serif text-xl font-semibold tracking-tight text-ink">HiAnoter</h2>
@@ -56,17 +55,17 @@ export function WorkspaceMenu({
             data-autofocus
             aria-label={tr("Fechar menu")}
             onClick={onClose}
-            className="flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-soft hover:bg-surface2 hover:text-ink"
+            className="liquid-control flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink-soft hover:bg-surface2 hover:text-ink"
           >
             <X className="size-5" aria-hidden="true" />
           </button>
         </header>
 
-        <div className="space-y-5 p-4">
+        <div className="workspace-menu-content space-y-5 py-5">
           <button
             type="button"
             onClick={onNewSession}
-            className="liquid-control flex min-h-12 w-full items-center gap-3 rounded-full bg-accent px-3.5 text-left text-sm font-semibold text-white hover:bg-accent-deep"
+            className="liquid-action liquid-control flex min-h-12 w-full items-center gap-3 rounded-full bg-accent px-4 text-left text-sm font-semibold text-white hover:bg-accent-deep"
           >
             <Plus className="size-5" aria-hidden="true" />
             {tr("Nova sessão")}
@@ -92,7 +91,7 @@ export function WorkspaceMenu({
           </nav>
         </div>
 
-        <footer className="mt-auto border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <footer className="workspace-menu-content mt-auto space-y-1 border-t border-line pt-3">
           <button
             type="button"
             role="switch"

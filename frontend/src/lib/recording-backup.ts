@@ -5,6 +5,7 @@ interface BackupMetadata {
   filename: string;
   updatedAt: number;
   durationSeconds: number;
+  segments?: Array<{ index: number; mime: string; filename: string }>;
 }
 
 const requestResult = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -77,6 +78,19 @@ export class RecordingBackup {
     });
   }
 
+  public beginContinuation(mime: string, filename: string): void {
+    if (!this.metadata) return;
+    const index = this.nextChunk;
+    const { segments, ...current } = this.metadata;
+    this.metadata = {
+      ...current,
+      segments: [
+        ...(segments ?? [{ index: 0, mime: current.mime, filename: current.filename }]).filter(part => part.index < index),
+        { index, mime, filename },
+      ],
+    };
+  }
+
   public append(blob: Blob, durationSeconds: number): Promise<void> {
     if (!this.metadata) return Promise.resolve();
     const metadata = { ...this.metadata, updatedAt: Date.now(), durationSeconds }, index = this.nextChunk++;
@@ -117,7 +131,7 @@ export class RecordingBackup {
     } finally { release?.(); }
   }
 
-  public async recover(): Promise<{ file: File; id: string; durationSeconds: number } | null> {
+  public async recover(): Promise<{ files: File[]; id: string; durationSeconds: number } | null> {
     if (typeof indexedDB === "undefined" || this.metadata) return null;
     const version = this.recoveryVersion;
     const db = await this.open();
@@ -125,16 +139,34 @@ export class RecordingBackup {
     const requested = new URLSearchParams(window.location.search).get("recoverRecording");
     for (const metadata of sessions.filter(session => requested ? session.id === requested : session.owner === this.owner).sort((a, b) => b.updatedAt - a.updatedAt)) {
       const read = async () => {
-        const chunks = await requestResult<Array<{ blob: Blob }>>(db.transaction("chunks").objectStore("chunks").getAll(chunkRange(metadata.id)));
+        const chunks = await requestResult<Array<{ index: number; blob: Blob }>>(db.transaction("chunks").objectStore("chunks").getAll(chunkRange(metadata.id)));
         if (!chunks.length) return null;
-        const file = new File(chunks.map(chunk => chunk.blob), metadata.filename, { type: metadata.mime });
-        if (!file.size) return null;
+        const segments = metadata.segments ?? [{ index: 0, mime: metadata.mime, filename: metadata.filename }];
+        const files: File[] = [];
+        let cursor = 0;
+        for (const [position, part] of segments.entries()) {
+          const blobs: Blob[] = [];
+          const end = segments[position + 1]?.index ?? Infinity;
+          while (cursor < chunks.length && chunks[cursor].index < end) blobs.push(chunks[cursor++].blob);
+          if (blobs.length) files.push(new File(blobs, part.filename, { type: part.mime }));
+        }
+        if (!files.length) return null;
         if (this.metadata || version !== this.recoveryVersion) return null;
         this.metadata = metadata;
+        this.nextChunk = chunks[chunks.length - 1].index + 1;
         this.writtenIds.add(metadata.id);
-        return { file, id: metadata.id, durationSeconds: metadata.durationSeconds };
+        return { files, id: metadata.id, durationSeconds: metadata.durationSeconds };
       };
-      const result = navigator.locks ? await navigator.locks.request(`hianoter-recording:${metadata.id}`, { ifAvailable: true }, lock => lock ? read() : null) : await read();
+      const result = !navigator.locks ? await read() : await new Promise<Awaited<ReturnType<typeof read>>>((resolve, reject) => {
+        void navigator.locks.request(`hianoter-recording:${metadata.id}`, { ifAvailable: true }, async (lock) => {
+          const recovered = lock ? await read() : null;
+          if (!recovered) { resolve(null); return; }
+          await new Promise<void>(release => {
+            this.releaseLock = release;
+            resolve(recovered);
+          });
+        }).catch(reject);
+      });
       if (result) return result;
     }
     return null;

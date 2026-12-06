@@ -112,6 +112,7 @@ async def chat(body: ChatRequest, key: str = Depends(reserve_request)):
 async def transcribe(
     file: UploadFile = File(),
     language: str | None = Form(default=None, pattern="^[a-z]{2}$"),
+    prompt: str | None = Form(default=None, max_length=650),
     response_format: Literal["json", "verbose_json"] = Form(default="verbose_json"),
     key: str = Depends(reserve_request),
 ):
@@ -123,6 +124,8 @@ async def transcribe(
     data = {"model": SPONSORED_AUDIO_MODEL, "response_format": response_format}
     if language:
         data["language"] = language
+    if prompt:
+        data["prompt"] = prompt
     return await send_to_openrouter(
         "audio/transcriptions", key, data=data,
         files={"file": (f"audio{suffix}", file.file, AUDIO_TYPES[suffix])},

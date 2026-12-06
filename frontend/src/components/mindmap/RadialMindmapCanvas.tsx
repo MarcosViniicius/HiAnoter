@@ -21,6 +21,7 @@ import {
   wrapSvgText,
 } from "@/lib/mindmap";
 import { NodeInspectorCard } from "./NodeInspectorCard";
+import { MindmapPaint } from "./MindmapPaint";
 
 export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
   data,
@@ -51,10 +52,40 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
 
   const surfaceWidth = Math.max(640, CANVAS_WIDTH * 0.9);
   const surfaceHeight = Math.max(480, CANVAS_HEIGHT * 0.9);
+  const openingFocus = useMemo(() => {
+    const root = nodePositions[0];
+    const branch = nodePositions.filter((node) => node.level === 1)
+      .sort((a, b) => Math.abs(a.x - root.x) - Math.abs(b.x - root.x))[0];
+    if (!branch) return undefined;
+
+    // The SVG centers its viewBox when the display and diagram proportions differ.
+    const scale = Math.min(surfaceWidth / bounds.width, surfaceHeight / bounds.height);
+    const project = (node: typeof root) => ({
+      x: (surfaceWidth - bounds.width * scale) / 2 + (node.x - node.width / 2 - bounds.x) * scale,
+      y: (surfaceHeight - bounds.height * scale) / 2 + (node.y - node.height / 2 - bounds.y) * scale,
+      width: node.width * scale,
+      height: node.height * scale,
+    });
+    const rootRect = project(root);
+    const branchRect = project(branch);
+    const x = Math.min(rootRect.x, branchRect.x);
+    const y = Math.min(rootRect.y, branchRect.y);
+    return {
+      zoom: 0.8 / scale,
+      root: rootRect,
+      group: {
+        x,
+        y,
+        width: Math.max(rootRect.x + rootRect.width, branchRect.x + branchRect.width) - x,
+        height: Math.max(rootRect.y + rootRect.height, branchRect.y + branchRect.height) - y,
+      },
+    };
+  }, [nodePositions, bounds, surfaceWidth, surfaceHeight]);
   const { containerRef, svgRef, zoomLabelRef, fitView, zoomBy } = useCanvasViewport(
     surfaceWidth,
     surfaceHeight,
     fullscreen,
+    openingFocus,
   );
 
   const selectedNode = useMemo(
@@ -163,7 +194,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
       }`}
     >
       {/* Floating Canvas Toolbar */}
-      <div className="absolute top-2 left-2 sm:top-4 sm:left-4 z-20 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 sm:gap-1.5 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
+      <div data-map-toolbar className="absolute top-2 left-2 sm:top-4 sm:left-4 z-20 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 sm:gap-1.5 rounded-xl sm:rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md p-1 sm:p-1.5 shadow-raise">
         <div className="flex items-center gap-0.5 sm:gap-1 font-mono text-xs text-ink-soft">
           <button
             type="button"
@@ -194,10 +225,11 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
             type="button"
             onClick={fitView}
             aria-label={tr("Ajustar mapa à tela")}
-            className="flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg hover:bg-subtle transition-colors text-ink-soft hover:text-ink touch-tap"
+            className="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-ink-soft transition-colors hover:bg-subtle hover:text-ink touch-tap sm:min-h-9 sm:min-w-9"
             title="Ajustar mapa à tela"
           >
             <RotateCcw className="h-4 w-4" />
+            <span className="font-sans text-[11px] font-semibold sm:hidden">{tr("Mapa inteiro")}</span>
           </button>
         </div>
 
@@ -292,18 +324,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
           }}
           className="overflow-visible w-full h-full pointer-events-none"
         >
-          <defs>
-            <linearGradient id="radialRootGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#0f766e" />
-              <stop offset="100%" stopColor="#115e59" />
-            </linearGradient>
-            <filter id="radialNodeShadow" x="-15%" y="-20%" width="130%" height="150%">
-              <feDropShadow dx="0" dy="4" stdDeviation="6" floodColor="#0f172a" floodOpacity="0.09" />
-            </filter>
-            <filter id="radialRootShadow" x="-20%" y="-25%" width="140%" height="160%">
-              <feDropShadow dx="0" dy="8" stdDeviation="12" floodColor="#0f766e" floodOpacity="0.28" />
-            </filter>
-          </defs>
+          <MindmapPaint prefix="radial" />
 
           {/* 1. Organic Curved Bézier Connectors */}
           <g className="mindmap-connectors pointer-events-none">
@@ -326,7 +347,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                 const pathData = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
 
                 const inLineage = !hasSelection || (activeLineage.has(p.id) && (!p.parentId || activeLineage.has(p.parentId)));
-                const strokeWidth = p.level === 1 ? 3.2 : p.level === 2 ? 2.1 : 1.6;
+                const strokeWidth = p.level === 1 ? 2.3 : 1.6;
 
                 return (
                   <g key={`conn-${p.id}`} opacity={inLineage ? 1 : 0.22}>
@@ -335,9 +356,9 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                         d={pathData}
                         fill="none"
                         stroke={p.color}
-                        strokeWidth={strokeWidth + 4}
+                        strokeWidth={strokeWidth + 5}
                         strokeLinecap="round"
-                        strokeOpacity={0.12}
+                        strokeOpacity={0.09}
                       />
                     )}
                     <path
@@ -346,7 +367,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                       stroke={p.color}
                       strokeWidth={strokeWidth}
                       strokeLinecap="round"
-                      strokeOpacity={p.level === 1 ? 0.85 : 0.6}
+                      strokeOpacity={p.level === 1 ? 0.78 : 0.62}
                     />
                   </g>
                 );
@@ -383,9 +404,9 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                       y={-hh - 7}
                       width={pos.width + 14}
                       height={pos.height + 14}
-                      rx="32"
+                      rx="36"
                       fill="none"
-                      stroke="#14b8a6"
+                      stroke="var(--diagram-root-rim)"
                       strokeWidth="1.5"
                       strokeOpacity={isSelected ? "0.7" : "0.25"}
                     />
@@ -395,17 +416,17 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                       y={-hh}
                       width={pos.width}
                       height={pos.height}
-                      rx="26"
+                      rx="29"
                       fill="url(#radialRootGrad)"
-                      stroke="#2dd4bf"
-                      strokeWidth={isSelected ? "2.5" : "1.8"}
+                      stroke="var(--diagram-root-rim)"
+                      strokeWidth={isSelected ? "2.5" : "1.5"}
                       filter="url(#radialRootShadow)"
                     />
                     <text
                       x="0"
                       y={-hh + 26}
                       textAnchor="middle"
-                      fill="#99f6e4"
+                      fill="var(--diagram-root-meta)"
                       fontSize="11"
                       fontWeight="700"
                       letterSpacing="1.2"
@@ -420,10 +441,10 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                         x="0"
                         y={lines.length === 1 ? 12 : idx === 0 ? 4 : 25}
                         textAnchor="middle"
-                        fill="#ffffff"
+                        fill="var(--diagram-root-ink)"
                         fontSize="15.5"
                         fontWeight="800"
-                        fontFamily="serif"
+                        fontFamily="'Fraunces Variable', Georgia, serif"
                         className="pointer-events-none select-none"
                       >
                         {line}
@@ -460,32 +481,31 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                       y={-hh}
                       width={pos.width}
                       height={pos.height}
-                      rx="18"
-                      fill="var(--diagram-card)"
-                      stroke={pos.color}
-                      strokeOpacity={isSelected ? "1" : "0.65"}
-                      strokeWidth={isSelected ? "2.6" : "1.8"}
+                      rx="22"
+                      fill="url(#radialBranchGrad)"
+                      stroke={isSelected ? pos.color : "var(--diagram-border)"}
+                      strokeWidth={isSelected ? "2.6" : "1.5"}
                       filter="url(#radialNodeShadow)"
                     />
                     {/* Colored Accent Left Rail */}
                     <rect
-                      x={-hw + 2}
-                      y={-hh + 10}
-                      width="5"
-                      height={pos.height - 20}
-                      rx="2.5"
+                      x={-hw + 4}
+                      y={-hh + 13}
+                      width="3"
+                      height={pos.height - 26}
+                      rx="1.5"
                       fill={pos.color}
                     />
 
                     {/* Order Pill Badge */}
                     {pos.order !== undefined && (
                       <g transform={`translate(${-hw + 26}, ${-hh + 22})`}>
-                        <circle cx="0" cy="0" r="12" fill={pos.color} />
+                        <circle cx="0" cy="0" r="12" fill="var(--diagram-pill-bg)" stroke={pos.color} strokeWidth="1.2" />
                         <text
                           x="0"
                           y="4"
                           textAnchor="middle"
-                          fill="#ffffff"
+                          fill="var(--diagram-ink)"
                           fontSize="11"
                           fontWeight="800"
                           fontFamily="sans-serif"
@@ -506,7 +526,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                         fill="var(--diagram-ink)"
                         fontSize="13.5"
                         fontWeight="700"
-                        fontFamily="serif"
+                        fontFamily="'Fraunces Variable', Georgia, serif"
                         className="pointer-events-none select-none"
                       >
                         {line}
@@ -601,7 +621,7 @@ export const RadialMindmapCanvas = memo(function RadialMindmapCanvas({
                     y={-hh}
                     width={pos.width}
                     height={pos.height}
-                    rx="14"
+                    rx="17"
                     fill="var(--diagram-card-sub)"
                     stroke={isSelected ? pos.color : "var(--diagram-border)"}
                     strokeWidth={isSelected ? "2.2" : "1.4"}

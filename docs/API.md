@@ -43,7 +43,7 @@ Formas aceitas para envio do token (token de sessão obtido em `/api/auth/login`
 | `POST` | `/api/recordings/{id}/transcription/cancel` | Cancela uma transcrição em andamento ou na fila |
 | `POST` | `/api/recordings/{id}/retry` | Reenfileira gravação `FAILED` ou `COMPLETED` sem resumo |
 | `GET` | `/api/recordings/{id}/audio` | Streaming de áudio com suporte a `Range: bytes=` |
-| `GET`/`HEAD` | `/api/recordings/{id}/audio/download` | Download do arquivo de áudio salvo com `Content-Disposition` UTF-8 (RFC 5987) |
+| `GET`/`HEAD` | `/api/recordings/{id}/audio/download` | Download em `?format=original` (padrão), `stored` ou num formato anunciado pelo servidor |
 | `GET` | `/api/recordings/{id}/history` | Lista versões de transcrição e resumo da gravação |
 | `POST` | `/api/recordings/{id}/select-version` | Define qual versão de transcrição/resumo fica ativa |
 | `GET` | `/api/recordings/{id}/search` | Busca lexical BM25 dentro dos segmentos da gravação |
@@ -51,6 +51,16 @@ Formas aceitas para envio do token (token de sessão obtido em `/api/auth/login`
 | `DELETE` | `/api/recordings` | Exclusão em lote (`{"ids": [...]}` ou `{"all": true}`); pula itens ativos |
 
 As escolhas de transcrição e geração são independentes. No upload, use os parâmetros de consulta `transcription_provider` e `llm_provider`. Em `POST /api/recordings/{id}/process`, passe os mesmos nomes no JSON. O endpoint `/transcribe` recebe `provider` para a transcrição e `llm_provider` para a geração após retranscrever.
+
+- Em `POST /api/recordings/upload`, o campo multipart `file` pode ser seguido de campos `audio_parts` para os trechos retomados. O servidor reúne os trechos na ordem recebida, em um arquivo WAV. O limite de envio considera todos os trechos.
+- `GET /api/recordings/{id}/history` informa `engine` e `model_name` por transcrição e `provider` e `model_name` por resumo. O campo `provider` pode vir nulo em versões anteriores. Para a API do HiAnoter, `model_name` fica vazio no histórico e `whisper_model` fica nulo nos dados da sessão.
+- `POST /api/library/sessions/{id}/cards/generate` gera flashcards com IA a partir da versão ativa do conteúdo. O corpo JSON pode indicar `llm_provider`. Os flashcards e seu progresso continuam na sessão.
+
+A fila offline envia `offline_id` (UUID) com `deferred=true` no upload. O multipart pode incluir campos `attachments` repetidos e `notes_json` com uma lista de notas. Repetir o mesmo UUID retorna a gravação já criada. Envie `only_draft: true` em `/process` para retomar com segurança após uma interrupção no envio.
+
+O upload aceita `project_id` na consulta e os campos `transcription_context` e `transcription_terms` no corpo multipart. A listagem aceita `project_id`, `group_id`, `start_date` e `end_date`, além de busca e paginação. O período usa datas UTC inclusivas.
+
+Os recursos de organização e estudo usam `/api/library`. Use `/groups` e `/projects` para consultar e criar grupos e projetos e `PUT /projects/{id}` para atualizar um projeto. `PATCH /sessions/{id}` aceita vínculo, contexto e versões manuais do mapa (`mindmap`) e do gráfico (`chart`). Envie `null` no campo visual para restaurar o resultado gerado. Os cartões ficam em `/sessions/{id}/cards` e a revisão usa `POST /cards/{id}/review?rating=again|good|easy`.
 
 - **Transcrição** aceita `hianoter`, `local`, `openrouter`, `openai`, `groq` e `custom`.
 - **Geração** aceita `hianoter`, `openrouter`, `openai`, `gemini`, `freellmapi` e `custom`. Em sessões de áudio, use `llm_provider=none` para pular o resumo automático. O resumo automático também respeita `AUTO_SUMMARIZE`.
@@ -65,7 +75,12 @@ As escolhas de transcrição e geração são independentes. No upload, use os p
 | `GET` | `/api/recordings/{id}/documents` | Lista documentos anexados |
 | `GET` | `/api/recordings/{id}/documents/{doc_id}/manifest` | Retorna o manifesto estruturado de páginas/ativos do documento |
 | `GET` | `/api/recordings/{id}/documents/{doc_id}/assets/{asset_type}/{filename}` | Serve imagem/ativo renderizado de uma página |
+| `GET` | `/api/recordings/{id}/documents/{doc_id}/original` | Baixa o arquivo original anexado à sessão |
 | `DELETE` | `/api/recordings/{id}/documents/{doc_id}` | Remove o documento e seus arquivos |
+
+Nos resumos, mapas e chats, o HiAnoter usa fotos JPEG, PNG, WebP e páginas escaneadas de PDF como contexto visual. Escolha um modelo de geração com entrada de imagem no OpenRouter, OpenAI, Gemini ou em um endpoint compatível. Imagens locais são enviadas na própria requisição. Para resumos com `selected_document_ids`, a seleção vale para texto e imagens.
+
+Cada requisição leva até 6 imagens, com limite de 8 MiB por imagem e 12 MiB no total antes da codificação. Nos fluxos com transcrição, OCR ou outros materiais, o modelo pode continuar com o texto disponível se recusar a entrada visual. Uma síntese baseada só em imagens informa quando precisa de um modelo compatível.
 
 ### 2.4 Resumos, Mapas Mentais, Chat e Exportações
 
@@ -117,15 +132,20 @@ data: {"status": "FAILED", "error_message": "..."}
 | `POST` | `/api/settings/test` | Diagnóstico completo (FFmpeg, motor de transcrição e chamada de teste à IA, aceitando overrides do formulário) |
 | `GET` | `/api/settings/models` | Catálogo de modelos do provedor selecionado (cache por provedor/endpoint/credencial; `?force=1` força atualização) |
 | `GET` | `/api/storage/usage` | Uso de disco por categoria (`audio`, `uploads`, `documents`, `models`, `db`, `temp`) |
-| `POST` | `/api/storage/compact` | Converte áudios antigos para o formato configurado, remove órfãos e modelos expirados |
+| `GET` | `/api/storage/audio-formats` | Informa `download_formats` e `storage_formats` disponíveis no servidor atual |
+| `POST` | `/api/storage/compact` | Converte áudios concluídos quando houver economia, remove órfãos e modelos expirados |
 | `POST` | `/api/storage/evict-models` | Remove modelos Whisper sem uso (respeita `model_retention_days` ou `?retention_days=N`) |
-| `GET` | `/api/storage/models` | Lista modelos em disco com tamanho e data do último uso |
+| `GET` | `/api/storage/models` | Lista modelos gerenciados com `key`, `bytes`, `last_used` e `in_use` |
+| `DELETE` | `/api/storage/models/{key}` | Remove um modelo local pelo identificador e retorna `freed_bytes`. Retorna 409 durante uso ou carregamento |
 | `GET` | `/api/backup/settings/export` | Exporta configurações (JSON) |
 | `POST` | `/api/backup/settings/validate` | Valida pacote de configurações antes de importar |
 | `POST` | `/api/backup/settings/import` | Importa configurações validadas |
 | `GET` | `/api/backup/full/export` | Exporta backup completo (banco + arquivos) em ZIP |
 | `POST` | `/api/backup/full/validate` | Valida arquivo ZIP de backup completo |
 | `POST` | `/api/backup/full/import` | Restaura backup completo |
+
+- `format=original` entrega o upload original quando disponível e recorre à cópia armazenada. `format=stored` prioriza a cópia armazenada. A conversão é feita no GET, usa arquivo temporário e preserva a sessão. O HEAD informa nome e tipo sem converter. Navegadores e clientes podem ler o nome no `Content-Disposition` e o cliente Android também usa `X-HiAnoter-Filename` em UTF-8 percent-encoded.
+- `auto_compact_days` vai de 0 a 365, com padrão 0 (desativado). Ao habilitar ou mudar o intervalo, o próximo vencimento é contado a partir da mudança. O processo verifica o vencimento enquanto roda e guarda o horário em `DATA_DIR` para retomar após reiniciar. `GET /api/storage/usage` retorna `last_auto_compaction_at` após uma execução automática. A rotina periódica só compacta o áudio de sessões concluídas, preserva originais conforme `keep_original_upload` ou proteção do áudio e evita recomprimir fontes já comprimidas com perda.
 
 ---
 

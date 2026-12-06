@@ -228,14 +228,17 @@ final class AudioTools {
             boolean decoderDone = false;
             boolean encoderEosSent = false;
             long samplesWritten = 0;
+            short[] pendingPcm = null;
+            int pendingOffset = 0;
             long lastOutput = SystemClock.elapsedRealtime();
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo decoded = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo encoded = new MediaCodec.BufferInfo();
 
             while (true) {
                 if (SystemClock.elapsedRealtime() - lastOutput > 20_000) {
                     throw new IllegalStateException("A conversão AAC parou de produzir áudio");
                 }
-                if (!inputDone) {
+                if (!inputDone && pendingPcm == null) {
                     int inIdx = decoder.dequeueInputBuffer(10_000);
                     if (inIdx >= 0) {
                         ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
@@ -262,41 +265,53 @@ final class AudioTools {
                     }
                 }
 
-                if (!decoderDone) {
-                    int outIdx = decoder.dequeueOutputBuffer(info, 10_000);
-                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        continue;
-                    }
+                if (!decoderDone && pendingPcm == null) {
+                    int outIdx = decoder.dequeueOutputBuffer(decoded, 10_000);
                     if (outIdx >= 0) {
-                        if (info.size > 0) {
+                        if (decoded.size > 0) {
                             ByteBuffer outBuf = decoder.getOutputBuffer(outIdx);
                             if (outBuf != null) {
-                                outBuf.position(info.offset);
-                                outBuf.limit(info.offset + info.size);
-                                short[] pcm = new short[info.size / 2];
+                                outBuf.position(decoded.offset);
+                                outBuf.limit(decoded.offset + decoded.size);
+                                short[] pcm = new short[decoded.size / 2];
                                 outBuf.order(ByteOrder.nativeOrder()).asShortBuffer().get(pcm);
                                 short[] resampled = resampler.process(pcm);
                                 if (resampled.length > 0) {
-                                    samplesWritten = feedEncoder(encoder, resampled, samplesWritten);
+                                    pendingPcm = resampled;
+                                    pendingOffset = 0;
                                 }
                             }
                         }
                         decoder.releaseOutputBuffer(outIdx, false);
-                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) decoderDone = true;
+                        decoderDone = (decoded.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     }
                 }
 
-                // Após o decoder terminar, sinaliza EOS ao encoder (uma única vez).
-                if (decoderDone && !encoderEosSent) {
-                    int eosIdx = encoder.dequeueInputBuffer(10_000);
-                    if (eosIdx >= 0) {
-                        encoder.queueInputBuffer(eosIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                        encoderEosSent = true;
+                // Intercale entrada e saída. Um bloco PCM pode exceder todos os buffers do encoder.
+                if (pendingPcm != null || (decoderDone && !encoderEosSent)) {
+                    int inIdx = encoder.dequeueInputBuffer(10_000);
+                    if (inIdx >= 0) {
+                        long ptsUs = samplesWritten * 1_000_000L / TARGET_RATE;
+                        if (pendingPcm == null) {
+                            encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            encoderEosSent = true;
+                        } else {
+                            ByteBuffer inBuf = encoder.getInputBuffer(inIdx);
+                            if (inBuf == null || inBuf.capacity() < 2) {
+                                throw new IllegalStateException("Buffer de entrada AAC indisponível");
+                            }
+                            inBuf.clear();
+                            int count = Math.min(inBuf.remaining() / 2, pendingPcm.length - pendingOffset);
+                            inBuf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pendingPcm, pendingOffset, count);
+                            encoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0);
+                            samplesWritten += count;
+                            pendingOffset += count;
+                            if (pendingOffset == pendingPcm.length) pendingPcm = null;
+                        }
                     }
                 }
 
-                // Drena o encoder continuamente
-                int encIdx = encoder.dequeueOutputBuffer(info, decoderDone ? 10_000 : 0);
+                int encIdx = encoder.dequeueOutputBuffer(encoded, decoderDone ? 10_000 : 0);
                 if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     trackIndex = muxer.addTrack(encoder.getOutputFormat());
                     muxer.start();
@@ -305,14 +320,18 @@ final class AudioTools {
                 }
                 if (encIdx >= 0) {
                     ByteBuffer encBuf = encoder.getOutputBuffer(encIdx);
-                    if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
-                        muxer.writeSampleData(trackIndex, encBuf, info);
+                    if (encBuf != null && encoded.size > 0
+                            && (encoded.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
+                        muxer.writeSampleData(trackIndex, encBuf, encoded);
                         lastOutput = SystemClock.elapsedRealtime();
                     }
                     encoder.releaseOutputBuffer(encIdx, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                    if ((encoded.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
                 }
             }
+            if (!muxerStarted || samplesWritten == 0) return false;
+            muxer.stop();
+            muxerStarted = false;
             return true;
         } finally {
             if (muxer != null) {
@@ -331,31 +350,6 @@ final class AudioTools {
             }
             extractor.release();
         }
-    }
-
-    private static long feedEncoder(MediaCodec encoder, short[] pcm, long sampleIndex) throws Exception {
-        int offset = 0;
-        int stalls = 0;
-        while (offset < pcm.length) {
-            int inIdx = encoder.dequeueInputBuffer(10_000);
-            if (inIdx < 0) {
-                if (++stalls > 200) {
-                    throw new IllegalStateException("encoder AAC travou (sem buffers de entrada)");
-                }
-                continue;
-            }
-            stalls = 0;
-            ByteBuffer inBuf = encoder.getInputBuffer(inIdx);
-            inBuf.clear();
-            int capacityShorts = inBuf.capacity() / 2;
-            int count = Math.min(capacityShorts, pcm.length - offset);
-            inBuf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, offset, count);
-            long ptsUs = (long) ((sampleIndex) * 1_000_000.0 / TARGET_RATE);
-            encoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0);
-            offset += count;
-            sampleIndex += count;
-        }
-        return sampleIndex;
     }
 
     private static Integer findAudioTrack(MediaExtractor extractor) {

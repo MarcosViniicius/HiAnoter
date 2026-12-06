@@ -1,9 +1,14 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { transcriptionEngineLabel } from "@/lib/transcription";
+import { TEXT_ENGINES, type PersonalAiProvider } from "@/lib/engine-choices";
+import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import {
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cpu,
   FileText,
@@ -75,7 +80,7 @@ export function HistoryPanel({
       {/* Grid: Transcrições vs Resumos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Coluna 1: Transcrições */}
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-semibold text-ink flex items-center gap-1.5">
               <ScrollText className="h-4 w-4 text-accent" />
@@ -100,8 +105,8 @@ export function HistoryPanel({
                         : "border-line bg-surface hover:border-accent/40"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-surface2 font-mono text-xs font-bold text-ink">
                           v{tv.version_number}
                         </span>
@@ -112,7 +117,7 @@ export function HistoryPanel({
                           </span>
                         )}
                         <span className="rounded-md bg-surface2 px-2 py-0.5 font-mono text-[10px] uppercase text-ink-soft">
-                          {transcriptionEngineLabel(tv.engine)}
+                          {tr(transcriptionEngineLabel(tv.engine))}
                         </span>
                       </div>
 
@@ -127,19 +132,17 @@ export function HistoryPanel({
                         <Clock className="h-3.5 w-3.5 text-ink-faint" />
                         {formatDuration(tv.duration_seconds)}
                       </span>
-                      <span className="flex items-center gap-1 font-mono text-[11px]">
-                        <Cpu className="h-3.5 w-3.5 text-ink-faint" />
-                        {tv.model_name}
-                      </span>
+                      {tv.engine !== "hianoter" && tv.model_name && (
+                        <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] [overflow-wrap:anywhere]">
+                          <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                          {tv.model_name}
+                        </span>
+                      )}
                     </div>
 
-                    {tv.raw_transcript && (
-                      <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-ink-soft bg-surface2/50 rounded-lg p-2">
-                        {tv.raw_transcript}
-                      </p>
-                    )}
+                    {tv.raw_transcript && <VersionPreview content={tv.raw_transcript} label={tr("Prévia da transcrição")} />}
 
-                    <div className="mt-3.5 flex items-center justify-end gap-2 pt-2 border-t border-line/60">
+                    <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line/60">
                       {!isActive && (
                         <Button
                           variant="surface"
@@ -171,7 +174,7 @@ export function HistoryPanel({
         </div>
 
         {/* Coluna 2: Resumos */}
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-semibold text-ink flex items-center gap-1.5">
               <FileText className="h-4 w-4 text-accent" />
@@ -199,8 +202,8 @@ export function HistoryPanel({
                         : "border-line bg-surface hover:border-accent/40"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-surface2 font-mono text-xs font-bold text-ink">
                           v{sv.version_number}
                         </span>
@@ -211,7 +214,7 @@ export function HistoryPanel({
                           </span>
                         )}
                         <span className="rounded-md bg-surface2 px-2 py-0.5 text-[11px] font-medium text-ink-soft">
-                          {styleObj?.title || sv.style}
+                          {tr(styleObj?.title || sv.style)}
                         </span>
                       </div>
 
@@ -233,12 +236,15 @@ export function HistoryPanel({
                         </span>
                       )}
                     </div>
-
-                    {sv.summary_markdown && (
-                      <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-ink-soft bg-surface2/50 rounded-lg p-2">
-                        {sv.summary_markdown.replace(/[#*`_]/g, "")}
-                      </p>
-                    )}
+                    <div className="mt-2 flex min-w-0 items-start gap-1.5 text-xs text-ink-soft [overflow-wrap:anywhere]">
+                      <Cpu className="mt-0.5 size-3.5 shrink-0 text-ink-faint" />
+                      <span>
+                        {sv.provider === "hianoter" ? tr("API do HiAnoter") :
+                          sv.provider ? tr(TEXT_ENGINES[sv.provider as PersonalAiProvider]?.label ?? sv.provider) : tr("API não registrada")}
+                        {sv.provider !== "hianoter" && sv.model_name && <span className="block font-mono text-[11px]">{sv.model_name}</span>}
+                      </span>
+                    </div>
+                    {sv.summary_markdown && <VersionPreview content={sv.summary_markdown} label={tr("Prévia do resumo")} markdown />}
 
                     <div className="mt-3.5 flex items-center justify-end gap-2 pt-2 border-t border-line/60">
                       {!isActive && (
@@ -261,5 +267,24 @@ export function HistoryPanel({
         </div>
       </div>
     </div>
+  );
+}
+
+function VersionPreview({ content, label, markdown }: { content: string; label: string; markdown?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group mt-3 rounded-xl border border-line bg-surface2/60">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 text-sm font-semibold text-accent-ink [&::-webkit-details-marker]:hidden">
+        {label}
+        <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      {open && <div tabIndex={0} role="region" aria-label={label}
+        className="max-h-[55dvh] overflow-auto overscroll-contain border-t border-line p-3 text-sm leading-relaxed [overflow-wrap:anywhere]">
+        {markdown ? <div className="summary-markdown-content"><ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]}>
+          {content}
+        </ReactMarkdown></div> : <p className="whitespace-pre-wrap">{content}</p>}
+      </div>}
+    </details>
   );
 }

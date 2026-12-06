@@ -26,6 +26,7 @@ export {
   resolveApiBase,
   setServerUrlOverride,
 } from "@/lib/native";
+export { saveBlobToDevice, shareFile } from "@/lib/native-files";
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "3.0.0";
@@ -65,7 +66,7 @@ interface NativeAudioRecorderPlugin {
   stop(): Promise<NativeRecorderStopResult>;
   cancel(): Promise<{ cancelled: boolean }>;
   deleteFile(options: { filePath: string }): Promise<{ deleted: boolean }>;
-  getPending(): Promise<NativeRecorderStopResult>;
+  getPending(): Promise<NativeRecorderStopResult & { parts?: NativeRecorderStopResult[] }>;
   getBatteryOptimizationStatus(): Promise<{ unrestricted: boolean }>;
   openAppBatterySettings(): Promise<{ opened: boolean }>;
   addListener(event: "volume", cb: (data: { level: number }) => void): Promise<PluginListenerHandle>;
@@ -218,7 +219,7 @@ export const nativeAudioRecorder = {
     return audioRecorderPlugin.deleteFile({ filePath });
   },
 
-  getPending(): Promise<NativeRecorderStopResult> {
+  getPending() {
     return audioRecorderPlugin.getPending();
   },
 

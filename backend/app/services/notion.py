@@ -173,11 +173,25 @@ def _active_version(versions: list, active_id: str | None) -> Any:
     return next((version for version in versions if version.id == active_id), versions[0] if versions else None)
 
 
-def _diagram_blocks(raw_map: str) -> list[dict]:
+def _chart_blocks(weights: list[tuple[str, float]]) -> list[dict]:
+    if not weights or not any(value > 0 for _, value in weights):
+        return []
+    chart = ["pie showData"]
+    for index, (name, value) in enumerate(weights, 1):
+        label = re.sub(r'["<>#\r\n]', lambda m: f"#{ord(m[0])};", " ".join(name.split())[:140])
+        chart.append(f'  "{index}. {label}" : {value}')
+    source = "\n".join(chart)
+    return [_simple_block("heading_2", "Distribuição de tópicos")] + _code_blocks(
+        source, "mermaid" if len(source) <= MAX_TEXT * 40 else "plain text",
+    )
+
+
+def _diagram_blocks(raw_map: str, chart_override: list[dict] | None = None) -> list[dict]:
+    custom_weights = [(row["name"], row["value"]) for row in chart_override] if chart_override is not None else None
     try:
         root = json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw_map))
     except (ValueError, RecursionError):
-        return []
+        return _chart_blocks(custom_weights or [])
 
     diagram = ["flowchart LR"]
     ids = count()
@@ -201,20 +215,16 @@ def _diagram_blocks(raw_map: str) -> list[dict]:
             diagram.append(f"  {parent} --> N{index}")
         weight = 1 + sum(visit(child, f"N{index}", depth + 1) for child in children(node))
         if depth == 1:
-            weights.append((label, weight))
+            weights.append((name, weight))
         return weight
 
     if visit(root) <= 1:
-        return []
+        return _chart_blocks(custom_weights or [])
 
     blocks = [_simple_block("heading_2", "Mapa mental")]
     graph = "\n".join(diagram)
     blocks.extend(_code_blocks(graph, "mermaid" if len(graph) <= MAX_TEXT * 40 else "plain text"))
-    blocks.append(_simple_block("heading_2", "Distribuição de tópicos"))
-    chart = ["pie showData"]
-    chart.extend(f'  "{index}. {label}" : {value}' for index, (label, value) in enumerate(weights, 1))
-    chart_source = "\n".join(chart)
-    blocks.extend(_code_blocks(chart_source, "mermaid" if len(chart_source) <= MAX_TEXT * 40 else "plain text"))
+    blocks.extend(_chart_blocks(custom_weights if custom_weights is not None else weights))
     return blocks
 
 
@@ -224,14 +234,17 @@ def _session_blocks(recording: Recording) -> list[dict]:
     markdown = recording.summary_markdown or (summary.summary_markdown if summary else None)
     actions = recording.action_items if recording.action_items is not None else (summary.action_items if summary else None)
     raw_map = recording.mindmap_json or (summary.mindmap_json if summary else None)
+    overrides = recording.visual_overrides or {}
+    if overrides.get("mindmap"):
+        raw_map = json.dumps(overrides["mindmap"], ensure_ascii=False)
     text = recording.raw_transcript or (transcript.raw_transcript if transcript else None)
 
     blocks = []
     if markdown and markdown.strip():
         blocks.append(_simple_block("heading_2", "Resumo"))
     blocks.extend(build_blocks(markdown or "", actions))
-    if raw_map:
-        blocks.extend(_diagram_blocks(raw_map))
+    if raw_map or overrides.get("chart"):
+        blocks.extend(_diagram_blocks(raw_map or "null", overrides.get("chart")))
     if text and text.strip():
         blocks.append(_simple_block("heading_2", "Transcrição"))
         blocks.extend(_plain_paragraphs(text.strip()))

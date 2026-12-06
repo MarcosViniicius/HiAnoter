@@ -58,6 +58,8 @@ AUDIO_FORMATS: dict[str, dict] = {
         "ext": ".ogg",
         "args": ["-c:a", "libopus", "-b:a", "32k", "-application", "voip"],
     },
+    "mp3": {"ext": ".mp3", "args": ["-c:a", "libmp3lame", "-q:a", "4"]},
+    "m4a": {"ext": ".m4a", "args": ["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"]},
 }
 
 
@@ -65,7 +67,10 @@ def audio_extension(fmt: str) -> str:
     return AUDIO_FORMATS.get((fmt or "wav").lower(), AUDIO_FORMATS["wav"])["ext"]
 
 
-async def transcode_audio(src: Path, dst: Path, fmt: str = "flac", timeout: int = 600) -> Path:
+async def transcode_audio(
+    src: Path, dst: Path, fmt: str = "flac", timeout: int = 600, *,
+    fallback_to_wav: bool = True, normalize_voice: bool = True,
+) -> Path:
     """Converte `src` para 16kHz mono no formato pedido. Cai para WAV se o codec falhar."""
     if _android():
         # Android: decodifica via MediaCodec e grava WAV 16 kHz mono (PCM).
@@ -83,7 +88,7 @@ async def transcode_audio(src: Path, dst: Path, fmt: str = "flac", timeout: int 
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
+        "-i", str(src), "-vn", *(["-ac", "1", "-ar", "16000"] if normalize_voice else []),
         *AUDIO_FORMATS[fmt]["args"], str(dst),
     ]
     logger.info("[ffmpeg] transcodificando %s -> %s (%s)", src.name, dst.name, fmt)
@@ -96,7 +101,7 @@ async def transcode_audio(src: Path, dst: Path, fmt: str = "flac", timeout: int 
         raise FfmpegError("ffmpeg excedeu o tempo limite ao normalizar o audio.") from None
     if proc.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
         err = stderr.decode("utf-8", errors="replace").strip()[-500:]
-        if fmt != "wav":
+        if fmt != "wav" and fallback_to_wav:
             # codec indisponível (ex.: libopus ausente) → tenta WAV
             logger.warning("[ffmpeg] falha em %s (%s); caindo para WAV", fmt, err)
             return await transcode_audio(src, dst.with_suffix(".wav"), "wav", timeout=timeout)

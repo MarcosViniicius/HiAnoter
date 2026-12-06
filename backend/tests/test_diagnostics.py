@@ -53,6 +53,18 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIs(run.call_args.args[0], saved)
 
+    async def test_sponsored_diagnostics_hide_model_choice_and_provider_error_details(self):
+        settings = saved_settings(usage_mode="sponsored", sponsored_api_url="https://sponsored.test/v1")
+        audio_ok, audio_detail = await diagnostics._check_transcription(settings)
+        self.assertTrue(audio_ok)
+        self.assertNotIn(config.SPONSORED_AUDIO_MODEL, audio_detail)
+        for ok in (True, False):
+            with patch.object(diagnostics, "_ping_llm", new=AsyncMock(return_value=(ok, "internal-model"))):
+                check_ok, detail = await diagnostics._check_llm(settings)
+            self.assertEqual(check_ok, ok)
+            self.assertIn("API do HiAnoter", detail)
+            self.assertNotIn("internal-model", detail)
+
     async def test_preview_rejects_invalid_settings_without_side_effects(self):
         with patch.object(config, "_read_overrides", return_value=saved_settings().model_dump()), patch.object(config, "_write_overrides") as write, patch.object(config, "_reset_runtime") as reset:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

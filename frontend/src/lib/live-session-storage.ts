@@ -1,4 +1,4 @@
-import type { SummaryStyle } from "@/types";
+import type { SessionContext, SummaryStyle } from "@/types";
 import type { LiveAttachedDocument, LiveNote } from "@/context/LiveRecordingContext";
 
 export interface PersistedLiveSessionDraft {
@@ -9,6 +9,7 @@ export interface PersistedLiveSessionDraft {
   selectedStyle: SummaryStyle;
   languageOverride: string | null;
   audioPreprocessing: boolean;
+  transcriptionDetails?: SessionContext;
   updatedAt: number;
 }
 
@@ -122,6 +123,7 @@ export function loadLiveSessionDraft(): Promise<PersistedLiveSessionDraft | null
       selectedStyle: record.selectedStyle || "ABSTRACT",
       languageOverride: typeof record.languageOverride === "string" ? record.languageOverride : null,
       audioPreprocessing: Boolean(record.audioPreprocessing),
+      transcriptionDetails: record.transcriptionDetails,
       updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : Date.now(),
     };
   });
@@ -136,7 +138,8 @@ export function saveLiveSessionDraft(
     Boolean(draft.customTitle.trim()) ||
     draft.selectedStyle !== "ABSTRACT" ||
     draft.languageOverride !== null ||
-    draft.audioPreprocessing;
+    draft.audioPreprocessing ||
+    Object.values(draft.transcriptionDetails ?? {}).some(Boolean);
 
   const task = writeQueue.then(async () => {
     if (!hasContent) {

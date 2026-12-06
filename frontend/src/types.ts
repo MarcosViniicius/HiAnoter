@@ -66,6 +66,23 @@ export interface StorageUsage {
   keep_original_upload: boolean;
   total_bytes: number;
   categories: StorageCategory[];
+  download_formats?: AudioDownloadFormat[];
+  storage_formats?: string[];
+  last_auto_compaction_at?: string | null;
+}
+
+export interface AudioFormats {
+  download_formats: AudioDownloadFormat[];
+  storage_formats: string[];
+}
+
+export type AudioDownloadFormat = "original" | "stored" | "wav" | "mp3" | "flac" | "opus" | "m4a";
+
+export interface StoredModel {
+  key: string;
+  bytes: number;
+  last_used: number | null;
+  in_use: boolean;
 }
 
 export interface StorageCompactResult {
@@ -88,6 +105,7 @@ export interface TranscriptSegment {
 }
 
 export interface ExtractionDiagnostics {
+  source_url?: string;
   total_pages: number;
   processed_pages: number;
   scanned_pages: number;
@@ -162,6 +180,7 @@ export interface SummaryVersion {
   version_number: number;
   style: SummaryStyle | string;
   model_name: string;
+  provider?: string | null;
   summary_markdown?: string | null;
   mindmap_json?: string | null;
   action_items?: string[] | null;
@@ -181,6 +200,10 @@ export interface HistoryResponse {
 
 export interface Recording {
   id: string;
+  project_id?: string | null;
+  transcription_context?: string | null;
+  transcription_terms?: string | null;
+  visual_overrides?: { mindmap?: MindmapNode; chart?: ChartEntry[] } | null;
   title: string;
   original_filename: string;
   duration_seconds: number;
@@ -223,6 +246,36 @@ export interface Recording {
   queue_position?: number | null;
   audio_preprocessing?: boolean;
   audio_preprocessing_stage?: "analyzing" | "enhancing" | "validating" | null;
+}
+
+export interface ProjectGroup {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface Project extends ProjectGroup {
+  group_id: string | null;
+  glossary: string[];
+}
+
+export interface SessionContext {
+  project_id?: string | null;
+  transcription_context?: string | null;
+  transcription_terms?: string | null;
+}
+
+export interface ChartEntry {
+  name: string;
+  value: number;
+}
+
+export interface Flashcard {
+  id: string;
+  front: string;
+  back: string;
+  due_at: string;
+  interval_days: number;
 }
 
 export interface DeviceInfo {
@@ -271,6 +324,7 @@ export interface CreateMaterialsSessionRequest {
 }
 
 export interface UploadResponse {
+  project_id?: string | null;
   transcription_provider?: TranscriptionProvider;
   llm_provider?: AudioAiProvider | null;
   audio_preprocessing?: boolean;

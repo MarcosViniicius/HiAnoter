@@ -1,7 +1,8 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useState } from "react";
-import { ExternalLink, Eye, EyeOff, FileText, Lock, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, FileText, Lock, ShieldCheck } from "lucide-react";
 import type { SettingsResponse } from "@/types";
+import { ApiKeyHelp } from "./ApiKeyHelp";
 
 export function NotionConfigCard({
   values,
@@ -39,28 +40,17 @@ export function NotionConfigCard({
 
       {/* 1. Integration Token */}
       <div className="space-y-1.5 animate-fade-in">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="notion-token" className="flex items-center gap-1 text-xs font-semibold text-ink">
-            <Lock className="h-3.5 w-3.5 text-accent-ink" />
-            <span>{tr("Token Secreto de Integração (Internal Secret):")}</span>
-          </label>
-          <a
-            href="https://www.notion.so/my-integrations"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-ink hover:underline"
-          >
-            <span>{tr("Criar integração no Notion")}</span>
-            <ExternalLink className="h-3 w-3" />
-          </a>
-        </div>
+        <label htmlFor="notion-token" className="flex items-center gap-1 text-xs font-semibold text-ink">
+          <Lock className="size-3.5 text-accent-ink" aria-hidden="true" />
+          {tr("Token de integração do Notion")}
+        </label>
 
         {/* Banner de status criptografado */}
         {isConfigured && (
           <div className="flex items-center justify-between rounded-xl bg-success-bg/60 border border-success-line px-3 py-1.5 text-[11px] text-success-fg">
-            <div className="flex items-center gap-1.5 font-medium truncate">
+            <div className="flex items-center gap-1.5 font-medium [overflow-wrap:anywhere]">
               <ShieldCheck className="h-3.5 w-3.5 text-success shrink-0" />
-              <span className="truncate">
+              <span className="[overflow-wrap:anywhere]">
                 {tr("Token salvo no banco (Criptografado)")}
                 {keyStatus?.masked && <span className="ml-1 font-mono font-bold text-[10.5px]">[{keyStatus.masked}]</span>}
               </span>
@@ -76,7 +66,9 @@ export function NotionConfigCard({
         <div className="relative">
           <input
             id="notion-token"
+            aria-describedby="notion-token-help"
             type={revealToken ? "text" : "password"}
+            autoComplete="new-password"
             value={notionApiKey}
             onChange={(e) => onChange("notion_api_key", e.target.value)}
             placeholder={isConfigured ? tr("•••••••• (Token salvo — digite para alterar)") : "secret_..."}
@@ -91,6 +83,7 @@ export function NotionConfigCard({
             {revealToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         </div>
+        <ApiKeyHelp provider="notion" descriptionId="notion-token-help" />
       </div>
 
       {/* 2. Database ID */}

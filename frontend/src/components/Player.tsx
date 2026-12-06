@@ -1,4 +1,5 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
+import { readSessionPosition, saveSessionPosition } from "@/lib/resume-session";
 import { useEffect, useRef, useState } from "react";
 import {
   Play,
@@ -26,6 +27,7 @@ export function Player({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [resumeAt, setResumeAt] = useState(0);
   const [totalDuration, setTotalDuration] = useState(duration || 0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [volume, setVolume] = useState(1);
@@ -71,18 +73,36 @@ export function Player({
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    const saved = readSessionPosition(recordingId).audio;
+    const usablePosition = Number.isFinite(saved) && (saved ?? 0) >= 3 ? saved! : 0;
+    let lastWrite = 0;
+    let touched = false;
 
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime);
+    const storePosition = () => {
+      if (!touched) return;
+      const time = audio.currentTime;
+      if (Number.isFinite(time)) saveSessionPosition(recordingId, { audio: audio.ended ? 0 : time });
+    };
+    const onPlay = () => { touched = true; setIsPlaying(true); setResumeAt(0); };
+    const onPause = () => { setIsPlaying(false); storePosition(); };
+    const onTimeUpdate = () => {
+      setCurrentTime(audio.currentTime);
+      if (Date.now() - lastWrite >= 4000) {
+        lastWrite = Date.now();
+        storePosition();
+      }
+    };
+    const onSeek = () => { touched = true; setResumeAt(0); storePosition(); };
     const onLoadedMetadata = () => {
       if (audio.duration && Number.isFinite(audio.duration)) {
         setTotalDuration(audio.duration);
+        if (usablePosition && usablePosition < audio.duration - 1) setResumeAt(usablePosition);
       }
     };
     const onEnded = () => {
       setIsPlaying(false);
       setCurrentTime(0);
+      saveSessionPosition(recordingId, { audio: 0 });
     };
 
     audio.addEventListener("play", onPlay);
@@ -90,6 +110,9 @@ export function Player({
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("ended", onEnded);
+    audio.addEventListener("seeked", onSeek);
+    window.addEventListener("pagehide", storePosition);
+    if (audio.readyState >= 1) onLoadedMetadata();
 
     return () => {
       audio.removeEventListener("play", onPlay);
@@ -97,6 +120,9 @@ export function Player({
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("ended", onEnded);
+      audio.removeEventListener("seeked", onSeek);
+      window.removeEventListener("pagehide", storePosition);
+      storePosition();
       try {
         audio.pause();
         audio.removeAttribute("src");
@@ -150,16 +176,27 @@ export function Player({
   const progressPct = totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0;
 
   return (
-    <div className="liquid-surface flex flex-col gap-1.5 rounded-2xl border border-line bg-surface px-2.5 py-2 sm:gap-2 sm:px-5 sm:py-3">
+    <div className="liquid-surface flex flex-col gap-2 rounded-2xl border border-line bg-surface px-3 py-2.5 sm:px-5 sm:py-3">
       <audio
         ref={audioRef}
         preload="metadata"
         data-player="main-recording-player"
         src={api.audioUrl(recordingId)}
       />
+      {resumeAt > 0 && (
+        <button type="button" className="self-start min-h-11 rounded-xl px-3 text-sm font-semibold text-accent-ink hover:bg-accent-soft"
+          onClick={() => {
+            const audio = audioRef.current;
+            if (!audio) return;
+            audio.currentTime = resumeAt;
+            void audio.play().catch(() => undefined);
+          }}>
+          {tr("Retomar áudio em {0}", { 0: formatDuration(resumeAt) })}
+        </button>
+      )}
 
       {/* Scrubber track */}
-      <div className="flex items-center gap-2.5 sm:gap-3">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <span className="shrink-0 font-mono text-[11px] sm:text-xs tabular-nums text-ink-soft min-w-[38px] sm:min-w-[42px]">
           {formatDuration(currentTime)}
         </span>
@@ -211,7 +248,7 @@ export function Player({
           <button
             type="button"
             onClick={togglePlay}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent text-white hover:bg-accent-deep active:scale-95 transition-all touch-tap"
+            className="liquid-action liquid-control flex size-11 items-center justify-center rounded-full bg-accent text-white hover:bg-accent-deep touch-tap"
             title={isPlaying ? tr("Pausar (Espaço)") : tr("Reproduzir (Espaço)")}
             aria-label={isPlaying ? tr("Pausar") : tr("Reproduzir")}
           >

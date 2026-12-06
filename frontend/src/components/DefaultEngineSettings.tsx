@@ -2,6 +2,7 @@ import { tr } from "@/lib/ui-language";
 import { getSummaryAiChoices, getTranscriptionChoices, type SummaryAiProvider } from "@/lib/engine-choices";
 import type { TranscriptionProvider } from "@/lib/transcription";
 import type { SettingsResponse } from "@/types";
+import { ApiKeyHelp } from "./ApiKeyHelp";
 import { EnginePicker } from "./EnginePicker";
 import { LLMConfigCard } from "./LLMConfigCard";
 import { TranscriptionConfigCard } from "./TranscriptionConfigCard";
@@ -28,13 +29,14 @@ export function DefaultEngineSettings({ values, settings, onChange, disabled, pr
     }
   };
   return (
-    <fieldset disabled={disabled} className="min-w-0 space-y-4">
+    <fieldset disabled={disabled} className="settings-engine-options min-w-0 space-y-4">
       <div className="grid gap-3 rounded-xl border border-line bg-surface p-3 sm:grid-cols-2">
         <EnginePicker<TranscriptionProvider> label={tr("Padrão de transcrição")} choices={transcription.choices}
           value={audio} onChange={(provider) => onChange("default_transcription_provider", provider)} />
         <EnginePicker<SummaryAiProvider> label={tr("Padrão de geração com IA")} choices={generation.choices}
           value={llm} onChange={changeAi} />
       </div>
+      {(audio === "hianoter" || llm === "hianoter") && <ApiKeyHelp provider="hianoter" />}
       {audio === "hianoter" ? (
         <div className="rounded-xl border border-line bg-surface p-3">
           <TranscriptionLanguageSelect value={values.whisper_language || ""} onChange={(value) => onChange("whisper_language", value)} isDefault />

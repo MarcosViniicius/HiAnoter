@@ -8,6 +8,7 @@ import type {
   HistoryResponse,
   Recording,
   RecordingDocument,
+  SessionContext,
   SummarizePayload,
 } from "@/types";
 
@@ -54,12 +55,12 @@ export function useRecordings() {
 }
 
 /** Busca server-side (título, transcrição e resumo) com debounce no chamador. */
-export function useRecordingSearch(rawQuery: string) {
+export function useRecordingSearch(rawQuery: string, enabled = true) {
   const q = rawQuery.trim();
   return useQuery({
     queryKey: ["recordings_search", q],
     queryFn: () => api.recordings({ q, limit: 80 }),
-    enabled: q.length >= 2,
+    enabled: enabled && q.length >= 2,
     staleTime: 15_000,
     placeholderData: keepPreviousData,
   });
@@ -110,6 +111,8 @@ export function useUploadRecording() {
       language,
       audioPreprocessing,
       onProgress,
+      sessionContext,
+      continuationFiles,
     }: {
       file: File;
       title?: string;
@@ -121,6 +124,8 @@ export function useUploadRecording() {
       language?: string;
       audioPreprocessing?: boolean;
       onProgress?: (pct: number, loaded: number, total: number) => void;
+      sessionContext?: SessionContext;
+      continuationFiles?: File[];
     }) =>
       api.upload(file, {
         title,
@@ -132,11 +137,14 @@ export function useUploadRecording() {
         language,
         audioPreprocessing,
         onProgress,
+        sessionContext,
+        continuationFiles,
       }),
     onSuccess: (data) => {
       // Insere a nova gravação no cache imediatamente, sem esperar SSE
       const partial: Recording = {
         id: data.id,
+        project_id: data.project_id,
         title: data.title,
         original_filename: "",
         duration_seconds: 0,

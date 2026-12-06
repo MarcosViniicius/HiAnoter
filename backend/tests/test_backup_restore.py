@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from backend.app.config import Settings, get_settings
 from backend.app.database import async_session, init_db
 from backend.app.main import app
-from backend.app.models import Recording, RecordingDocument, SummaryVersion, TranscriptionVersion
+from backend.app.models import Flashcard, Project, ProjectGroup, Recording, RecordingDocument, SummaryVersion, TranscriptionVersion
 from backend.app.services.backup_service import (
     FULL_BACKUP_FORMAT_ID,
     FULL_BACKUP_FORMAT_VERSION,
@@ -146,6 +146,10 @@ async def test_full_backup_export_and_restore():
         doc_file = s.documents_path / f"{doc_id}_aula.pdf"
         doc_file.write_bytes(b"MOCK_PDF_DATA_FOR_BACKUP_TEST")
 
+        db.add(ProjectGroup(id="study-group", name="Faculdade"))
+        await db.flush()
+        db.add(Project(id="study-project", name="Álgebra", group_id="study-group", glossary=["autovetor"]))
+        await db.flush()
         rec = Recording(
             id=rec_id,
             title="Aula de Álgebra Linear",
@@ -159,9 +163,15 @@ async def test_full_backup_export_and_restore():
             raw_transcript="Introdução aos espaços vetoriais e transformações lineares.",
             summary_markdown="## 1. Espaços Vetoriais\nDefinições e propriedades fundamentais.",
             summary_style="STRUCTURED_IMRAD",
+            project_id="study-project",
+            transcription_context="Espaços vetoriais",
+            transcription_terms="autovalor",
+            visual_overrides={"chart": [{"name": "Vetores", "value": 2}]},
             mindmap_json=json.dumps({"name": "Álgebra Linear", "subbranches": [{"name": "Espaços Vetoriais", "subbranches": []}]}),
         )
         db.add(rec)
+        await db.flush()
+        db.add(Flashcard(id="study-card", recording_id=rec_id, front="Defina autovetor", back="Vetor próprio", interval_days=3))
 
         trans = TranscriptionVersion(
             id="trans-v1-123",
@@ -219,6 +229,15 @@ async def test_full_backup_export_and_restore():
         assert restored_rec.title == "Aula de Álgebra Linear"
         assert restored_rec.summary_markdown is not None
         assert "Espaços Vetoriais" in restored_rec.summary_markdown
+        assert restored_rec.project_id == "study-project"
+        assert restored_rec.transcription_context == "Espaços vetoriais"
+        assert restored_rec.transcription_terms == "autovalor"
+        assert restored_rec.visual_overrides["chart"][0]["value"] == 2
+        restored_project = await db.get(Project, "study-project")
+        assert restored_project is not None and restored_project.glossary == ["autovetor"]
+        assert restored_project.group_id == "study-group"
+        restored_card = await db.get(Flashcard, "study-card")
+        assert restored_card is not None and restored_card.interval_days == 3
 
         restored_doc = await db.get(RecordingDocument, doc_id)
         assert restored_doc is not None

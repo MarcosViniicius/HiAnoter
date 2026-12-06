@@ -5,6 +5,32 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ---
 
+## [1.3.2] — 2026-12-05
+
+- Download de áudio em formatos selecionáveis, compactação automática opcional e remoção individual de modelos locais.
+- Transcrições, resumos e diagnósticos mostram apenas o nome da API do HiAnoter quando usam o modo patrocinado.
+- Retomada da gravação ao vivo com o áudio anterior e os materiais da mesma sessão. O modo patrocinado pode concluir o salvamento como rascunho enquanto o anúncio carrega.
+- Histórico com prévias expansíveis, identificação do modelo e da API por versão e quebra de linha em títulos e seletores.
+- Geração de flashcards com IA e rolagem nos editores de mapa mental e gráfico.
+- Visual Liquid no Início, Biblioteca, Configurações, detalhes da sessão e diálogos. O menu principal ocupa a tela inteira. O Início oferece um atalho para o rascunho salvo mais recente.
+- Abas com setas em telas estreitas, rolagem por toque e foco visível ao navegar por teclado ou por atalho.
+- Mapas mentais e gráficos com a paleta Liquid, barras arredondadas e cores do tema nas exportações PNG e SVG. O radial abre com zoom de leitura em colunas estreitas e oferece **Mapa inteiro**.
+- A ajuda de campos abre individualmente e permanece dentro da área de leitura em telas estreitas.
+
+## [1.3.1] — 2026-12-05
+
+- Projetos com data de criação, grupos nomeados e filtros por grupo, projeto e período na Biblioteca.
+- Descrição breve, nomes e termos da sessão e glossário do projeto como contexto para motores de transcrição compatíveis.
+- Cartões de estudo com revisão espaçada, edição de mapas e gráficos e retomada de áudio e leitura.
+
+- A exportação da sessão permite escolher resumo, transcrição, notas, links e imagens em PDF ou Markdown.
+- Áudios gravados ou importados sem conexão ficam na fila offline com os anexos e são enviados ao reconectar com o app aberto.
+
+- Resumos, mapas mentais e chat recebem imagens anexadas e páginas escaneadas como contexto visual quando o modelo de geração aceita imagens.
+- O OCR opcional em desktop corrige a rotação da foto, usa português e inglês quando disponíveis e tenta uma segunda leitura para textos dispersos.
+- Os campos de chave da transcrição, da geração com IA e do Notion mostram onde criar a credencial e como configurá-la.
+- Configurações abre em uma página própria, com as seções e ações disponíveis durante a rolagem e retorno à tela de origem.
+
 ## [1.3.0] — 2026-12-04
 
 ### Adicionado

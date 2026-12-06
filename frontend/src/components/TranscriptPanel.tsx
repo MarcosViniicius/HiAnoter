@@ -1,4 +1,5 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
+import { useReadingResume } from "@/hooks/useReadingResume";
 import { transcriptionEngineLabel } from "@/lib/transcription";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Clock, Copy, MessageSquareText, RotateCcw, Search, Sparkles } from "lucide-react";
@@ -86,6 +87,9 @@ export function TranscriptPanel({
   const [activeIndex, setActiveIndex] = useState(-1);
   const playingRef = useRef(false);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const plainText = useRef<HTMLParagraphElement>(null);
+  const reading = useReadingResume(`${recording.id}:${recording.active_transcription_id ?? "legacy"}`, rowRefs, plainText,
+    Boolean(searchQuery.trim()), (index) => setVisibleCount((current) => Math.max(current, index + 25)));
 
   useEffect(() => {
     const audio = document.querySelector<HTMLAudioElement>(
@@ -237,6 +241,9 @@ export function TranscriptPanel({
         </div>
       )}
 
+      {reading.canResume && <Button variant="surface" size="sm" className="min-h-11" onClick={reading.resume}>
+        {tr("Retomar leitura")}
+      </Button>}
       {segments.length > 0 ? (
         <div className="space-y-0.5">
           {visibleSegments.map((seg, i) => {
@@ -293,7 +300,7 @@ export function TranscriptPanel({
           )}
         </div>
       ) : (
-        <p className="whitespace-pre-wrap text-[14px] sm:text-[14.5px] leading-[1.85] text-ink break-words">
+        <p ref={plainText} className="whitespace-pre-wrap text-[14px] sm:text-[14.5px] leading-[1.85] text-ink break-words">
           {displayText}
         </p>
       )}

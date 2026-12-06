@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@fontsource-variable/instrument-sans";
 import "@fontsource-variable/fraunces";
 import "@fontsource-variable/jetbrains-mono";
@@ -11,10 +11,21 @@ import "./liquid.css";
 import "./startup.css";
 import { installNativeLinkHandler } from "@/lib/native-files";
 import { LaunchAnimation } from "@/components/LaunchAnimation";
+import { isEmbeddedServer, isNativeApp } from "@/lib/platform";
 
 // No app Android, intercepta downloads/links para usar os recursos nativos
 // (folha de compartilhamento e navegador do sistema). Na web não faz nada.
 installNativeLinkHandler();
+
+if (isNativeApp()) {
+  onlineManager.setEventListener((setOnline) => {
+    const sync = () => setOnline(isEmbeddedServer() || navigator.onLine);
+    const events = ["online", "offline", "hinoter:server-changed"];
+    events.forEach((event) => window.addEventListener(event, sync));
+    sync();
+    return () => events.forEach((event) => window.removeEventListener(event, sync));
+  });
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {

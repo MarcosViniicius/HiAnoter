@@ -232,6 +232,7 @@ def transcribe_sync(
     on_progress: ProgressCallback | None = None,
     *,
     should_stop: Callable[[], bool] | None = None,
+    prompt: str = "",
 ) -> tuple[str, list[dict], float]:
     """Transcreve usando o Whisper nativo (whisper.cpp) embarcado no app.
 
@@ -261,6 +262,7 @@ def transcribe_sync(
         str(audio_path),
         str(model_file),
         (language or "").strip(),
+        prompt,
         int(threads),
         str(work_dir),
         pcm_16k_mono(audio_path),

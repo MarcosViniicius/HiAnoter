@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
+from ..services import audio_files
 from ..services.backup_service import (
     create_full_backup_zip,
     export_settings,
@@ -101,9 +102,10 @@ async def export_full_backup_endpoint(
 ) -> FileResponse:
     """Gera e faz o download de um arquivo ZIP contendo todo o banco de dados e arquivos de áudio/documentos."""
     try:
-        zip_path, filename = await create_full_backup_zip(db)
-        return FileResponse(
-            path=str(zip_path),
+        async with audio_files.change_lock:
+            zip_path, filename = await create_full_backup_zip(db)
+        return audio_files.LeasedAudioResponse(
+            path=zip_path,
             filename=filename,
             media_type="application/zip",
         )

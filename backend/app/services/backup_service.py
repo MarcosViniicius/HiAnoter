@@ -29,6 +29,9 @@ from ..config import (
     update_settings,
 )
 from ..models import (
+    Flashcard,
+    Project,
+    ProjectGroup,
     Recording,
     RecordingDocument,
     SummaryVersion,
@@ -242,6 +245,22 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
     trans_rows = (await db.execute(select(TranscriptionVersion).order_by(TranscriptionVersion.created_at.asc()))).scalars().all()
     sum_rows = (await db.execute(select(SummaryVersion).order_by(SummaryVersion.created_at.asc()))).scalars().all()
     doc_rows = (await db.execute(select(RecordingDocument).order_by(RecordingDocument.created_at.asc()))).scalars().all()
+    library_data = {
+        "groups": [
+            {"id": row.id, "name": row.name, "created_at": _serialize_datetime(row.created_at)}
+            for row in (await db.scalars(select(ProjectGroup).order_by(ProjectGroup.id))).all()
+        ],
+        "projects": [
+            {"id": row.id, "name": row.name, "group_id": row.group_id, "glossary": row.glossary,
+             "created_at": _serialize_datetime(row.created_at)}
+            for row in (await db.scalars(select(Project).order_by(Project.id))).all()
+        ],
+        "cards": [
+            {"id": row.id, "recording_id": row.recording_id, "front": row.front, "back": row.back,
+             "due_at": _serialize_datetime(row.due_at), "interval_days": row.interval_days}
+            for row in (await db.scalars(select(Flashcard).order_by(Flashcard.id))).all()
+        ],
+    }
 
     recordings_data = []
     for r in rec_rows:
@@ -269,6 +288,10 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
             "created_at": _serialize_datetime(r.created_at),
             "icon": r.icon,
             "mindmap_json": r.mindmap_json,
+            "project_id": r.project_id,
+            "transcription_context": r.transcription_context,
+            "transcription_terms": r.transcription_terms,
+            "visual_overrides": r.visual_overrides,
             "active_transcription_id": r.active_transcription_id,
             "active_summary_id": r.active_summary_id,
             "transcription_provider": r.transcription_provider,
@@ -304,6 +327,7 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
             "version_number": sm.version_number,
             "style": sm.style,
             "model_name": sm.model_name,
+            "provider": sm.provider,
             "summary_markdown": sm.summary_markdown,
             "mindmap_json": sm.mindmap_json,
             "action_items": sm.action_items,
@@ -349,6 +373,7 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
         zf.writestr("data/transcription_versions.json", json.dumps(transcriptions_data, ensure_ascii=False, indent=2))
         zf.writestr("data/summary_versions.json", json.dumps(summaries_data, ensure_ascii=False, indent=2))
         zf.writestr("data/recording_documents.json", json.dumps(documents_data, ensure_ascii=False, indent=2))
+        zf.writestr("data/library.json", json.dumps(library_data, ensure_ascii=False, indent=2))
 
         # Escreve configurações do ambiente
         settings_export = export_settings(include_secrets=False)
@@ -591,6 +616,7 @@ async def restore_full_backup_zip(
             trans_data = json.loads(zf.read("data/transcription_versions.json").decode("utf-8"))
             sums_data = json.loads(zf.read("data/summary_versions.json").decode("utf-8"))
             docs_data = json.loads(zf.read("data/recording_documents.json").decode("utf-8"))
+            library = json.loads(zf.read("data/library.json")) if "data/library.json" in zf.namelist() else None
 
             # 5. Estratégia de conflito: se "clean", apaga gravações existentes
             if conflict_strategy == "clean":
@@ -598,6 +624,19 @@ async def restore_full_backup_zip(
                 await db.execute(delete(SummaryVersion))
                 await db.execute(delete(TranscriptionVersion))
                 await db.execute(delete(Recording))
+                if library is not None:
+                    await db.execute(delete(Project))
+                    await db.execute(delete(ProjectGroup))
+                await db.flush()
+
+            for section, table, timestamp, columns in (
+                ("groups", ProjectGroup, "created_at", ("name",)),
+                ("projects", Project, "created_at", ("name", "group_id", "glossary")),
+            ):
+                for row in (library or {}).get(section, []):
+                    values = {column: row[column] for column in columns}
+                    values[timestamp] = _parse_datetime(row.get(timestamp)) or dt.datetime.now(dt.timezone.utc)
+                    await db.merge(table(id=row["id"], **values))
                 await db.flush()
 
             # 6. Reconstitui gravações no banco
@@ -652,6 +691,10 @@ async def restore_full_backup_zip(
                         created_at=_parse_datetime(r.get("created_at")) or dt.datetime.now(dt.timezone.utc),
                         icon=r.get("icon"),
                         mindmap_json=r.get("mindmap_json"),
+                        project_id=r.get("project_id"),
+                        transcription_context=r.get("transcription_context"),
+                        transcription_terms=r.get("transcription_terms"),
+                        visual_overrides=r.get("visual_overrides"),
                         active_transcription_id=r.get("active_transcription_id"),
                         active_summary_id=r.get("active_summary_id"),
                         transcription_provider=r.get("transcription_provider"),
@@ -712,6 +755,7 @@ async def restore_full_backup_zip(
                         version_number=int(sm.get("version_number") or 1),
                         style=sm.get("style") or "ABSTRACT",
                         model_name=sm.get("model_name") or "",
+                        provider=sm.get("provider"),
                         summary_markdown=sm.get("summary_markdown"),
                         mindmap_json=sm.get("mindmap_json"),
                         action_items=sm.get("action_items"),
@@ -757,6 +801,12 @@ async def restore_full_backup_zip(
                     )
                     db.add(new_d)
 
+            for row in (library or {}).get("cards", []):
+                await db.merge(Flashcard(
+                    id=row["id"], recording_id=row["recording_id"], front=row["front"], back=row["back"],
+                    due_at=_parse_datetime(row.get("due_at")) or dt.datetime.now(dt.timezone.utc),
+                    interval_days=row.get("interval_days", 0),
+                ))
             await db.commit()
 
         logger.info(

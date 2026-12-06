@@ -3,35 +3,44 @@
   --edge-right: env(safe-area-inset-right, 0px);
   --edge-bottom: env(safe-area-inset-bottom, 0px);
   --edge-left: env(safe-area-inset-left, 0px);
-  --liquid-gutter: clamp(0.5rem, 2vw, 1rem);
+  --liquid-gutter: clamp(0.875rem, 2.8vw, 2rem);
+  --liquid-content: 75rem;
+  --liquid-panel-radius: 1.5rem;
   --liquid-sheet-radius: clamp(1.125rem, 3vw, 1.75rem);
   --liquid-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --liquid-press: 180ms var(--liquid-ease);
   --liquid-rim: rgb(var(--bg-surface) / 0.8);
   --liquid-wash: rgb(var(--accent-line) / 0.3);
-  --liquid-glass: rgb(var(--bg-surface) / 0.88);
-  --liquid-panel-sheen: linear-gradient(150deg, rgb(var(--bg-surface)) 25%, rgb(var(--bg-surface2) / 0.72));
-  --liquid-shadow: 0 1px 2px rgb(34 26 15 / 0.05), 0 12px 28px -20px rgb(42 34 18 / 0.28);
+  --liquid-panel-sheen: linear-gradient(155deg, transparent 55%, rgb(var(--bg-surface2) / 0.32));
+  --liquid-shadow: 0 1px 2px rgb(34 26 15 / 0.04);
   --liquid-shadow-float: 0 20px 70px -26px rgb(27 23 16 / 0.42), 0 4px 12px rgb(27 23 16 / 0.09);
 }
 
 .dark, [data-theme="dark"] {
   --liquid-rim: rgb(245 235 212 / 0.07);
   --liquid-wash: rgb(var(--accent-line) / 0.2);
-  --liquid-shadow: 0 1px 2px rgb(0 0 0 / 0.16), 0 12px 28px -20px rgb(0 0 0 / 0.6);
+  --liquid-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
   --liquid-shadow-float: 0 20px 70px -26px rgb(0 0 0 / 0.74), 0 4px 12px rgb(0 0 0 / 0.18);
 }
 
-.liquid-shell {
-  background-image: radial-gradient(ellipse at 78% 0%, var(--liquid-wash), transparent 54%);
+.liquid-container {
+  width: min(var(--liquid-content), calc(100% - 2 * var(--liquid-gutter)));
+  margin-inline: auto;
+}
+
+.liquid-page {
+  padding-block: clamp(1rem, 2.6vw, 2rem) clamp(2.5rem, 5vw, 4rem);
 }
 
 .liquid-topbar {
-  margin: calc(var(--edge-top) + 0.375rem) max(var(--liquid-gutter), var(--edge-right)) 0 max(var(--liquid-gutter), var(--edge-left));
-  padding: 0.3rem clamp(0.375rem, 2vw, 1rem);
-  border-radius: var(--liquid-sheet-radius);
-  background-color: var(--liquid-glass);
-  box-shadow: inset 0 1px var(--liquid-rim), var(--liquid-shadow);
+  margin-block-start: var(--edge-top);
+  padding-inline: var(--edge-left) var(--edge-right);
+  background: rgb(var(--bg-paper));
+}
+
+.liquid-topbar-inner {
+  min-block-size: clamp(3.75rem, 5vw, 4.25rem);
+  padding-block: 0.375rem;
 }
 
 .liquid-workspace {
@@ -45,15 +54,14 @@
   width: calc(100% - var(--toast-right) - max(1rem, var(--edge-left)));
 }
 
-body:has(.liquid-settings) .liquid-toast-stack {
-  bottom: calc(max(1rem, var(--edge-bottom)) + 4.5rem);
+body:has(.settings-page) .liquid-toast-stack {
+  bottom: calc(max(1rem, var(--edge-bottom)) + 5.5rem);
 }
 
 .liquid-dialog-header {
   padding: 0.5rem clamp(0.75rem, 2vw, 1.25rem);
 }
 
-.liquid-settings .app-modal-footer,
 .liquid-fullscreen-dialog .app-modal-footer {
   padding-bottom: 0.625rem;
 }
@@ -62,10 +70,45 @@ body:has(.liquid-settings) .liquid-toast-stack {
   padding: var(--edge-top) var(--edge-right) var(--edge-bottom) var(--edge-left);
 }
 
-.liquid-settings {
-  inset: max(0.375rem, var(--edge-top)) max(0.375rem, var(--edge-right))
-    max(0.375rem, var(--edge-bottom)) max(0.375rem, var(--edge-left));
-  border-radius: var(--liquid-sheet-radius);
+.settings-workspace {
+  scroll-padding-block: 4.5rem 6rem;
+}
+
+.settings-columns,
+.settings-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .settings-columns {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1.5rem;
+  }
+}
+
+.settings-content .settings-engine-options > .border-line.bg-surface {
+  padding: clamp(1rem, 2vw, 1.25rem);
+  border-radius: 1.5rem;
+  background-image: var(--liquid-panel-sheen);
+  box-shadow: inset 0 1px var(--liquid-rim), var(--liquid-shadow);
+}
+
+.settings-content :where(h2, h3),
+.liquid-sheet :where(h2),
+.app-modal-frame :where(h2) {
+  font-family: "Fraunces Variable", Georgia, serif;
+  font-size: clamp(1.125rem, 2vw, 1.375rem);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.settings-content :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"]), [role="combobox"]) {
+  min-block-size: 3.125rem;
 }
 
 .liquid-segmented {
@@ -98,41 +141,40 @@ body:has(.liquid-settings) .liquid-toast-stack {
 
 .liquid-control {
   transition: background-color var(--liquid-press), border-color var(--liquid-press),
-    color var(--liquid-press), box-shadow var(--liquid-press), scale var(--liquid-press);
-}
-
-.liquid-control:active {
-  scale: 0.985;
+    color var(--liquid-press), box-shadow var(--liquid-press), scale var(--liquid-press), translate var(--liquid-press);
 }
 
 .liquid-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  min-block-size: clamp(17.5rem, 30vw, 25rem);
+  border: 1px solid rgb(122 202 172 / 0.33);
   color: #f4fcf7;
   background:
-    radial-gradient(ellipse at 90% 4%, rgb(134 233 191 / 0.35), transparent 54%),
-    radial-gradient(ellipse at 42% 136%, rgb(0 33 30 / 0.8), transparent 68%),
-    linear-gradient(112deg, #103f37 0%, #145e50 54%, #167765 100%);
-  box-shadow: inset 0 1px 0 rgb(222 254 236 / 0.23), 0 20px 36px -24px rgb(7 76 62 / 0.72);
-}
-
-.dark .liquid-hero {
-  background:
-    radial-gradient(ellipse at 90% 4%, rgb(96 205 163 / 0.33), transparent 54%),
-    radial-gradient(ellipse at 48% 136%, rgb(0 23 23 / 0.72), transparent 71%),
-    linear-gradient(112deg, #102f29 0%, #145244 55%, #126252 100%);
+    radial-gradient(ellipse at 89% 9%, rgb(57 133 109 / 0.6), transparent 58%),
+    linear-gradient(113deg, #10322e 3%, #15463b 65%, #185e4d);
+  box-shadow: 0 14px 34px rgb(8 23 17 / 0.13);
 }
 
 .liquid-hero-body {
-  padding: clamp(1.125rem, 4.4vw, 3.35rem);
+  z-index: 1;
+  min-width: 0;
+  align-self: center;
+  padding: clamp(1.125rem, 4.1vw, 3.125rem);
 }
 
 .liquid-hero-title {
-  font-size: clamp(1.8rem, 5.9vw, 4rem);
-  line-height: 1.05;
+  font-size: clamp(1.8rem, 4.9vw, 4.2rem);
+  line-height: 1.1;
   text-wrap: balance;
 }
 
 .liquid-hero-caption {
   color: #d9f2e7;
+}
+
+.liquid-hero-date {
+  color: #b8e0d1;
 }
 
 .liquid-hero-edit {
@@ -153,47 +195,143 @@ body:has(.liquid-settings) .liquid-toast-stack {
   border: 1px solid rgb(255 255 255 / 0.67);
   color: #123f36;
   background-color: #d7f2e6;
-  background-image: linear-gradient(160deg, rgb(255 255 255 / 0.77) 5%, transparent 90%);
-  box-shadow: inset 0 1px rgb(255 255 255 / 0.52), 0 8px 18px -8px rgb(0 26 22 / 0.48);
 }
 
 .liquid-hero-action:hover {
   background-color: #edfff5;
 }
 
-.liquid-hero-plus {
-  background-color: #d0eadf;
-  box-shadow: inset 0 1px rgb(255 255 255 / 0.72);
-}
-
-.liquid-logomark {
-  position: absolute;
-  top: 0.125rem;
-  right: -0.5rem;
-  display: grid;
-  width: clamp(6.3rem, 29vw, 24rem);
-  aspect-ratio: 1;
-  place-items: center;
-  pointer-events: none;
-  opacity: 0.76;
-}
-
-.liquid-logomark::before {
-  position: absolute;
-  inset: -26%;
-  content: "";
-  background: radial-gradient(ellipse, rgb(140 250 208 / 0.21), transparent 62%);
-}
-
-.liquid-logomark-tile {
+.liquid-hero-signal {
   position: relative;
-  filter: drop-shadow(0 14px 18px rgb(0 27 22 / 0.32));
+  display: grid;
+  place-items: center;
+  min-inline-size: 0;
+  margin: clamp(1rem, 2.2vw, 1.75rem) clamp(1rem, 2.2vw, 1.75rem) clamp(1rem, 2.2vw, 1.75rem) 0;
+  overflow: hidden;
+  border: 1px solid rgb(183 246 221 / 0.15);
+  border-radius: var(--liquid-panel-radius);
+  background: radial-gradient(ellipse at 56% 48%, rgb(135 224 173 / 0.15), transparent 67%),
+    linear-gradient(145deg, rgb(12 44 41 / 0.66), rgb(29 85 73 / 0.4));
+}
+
+.liquid-hero-signal::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: linear-gradient(rgb(209 248 227 / 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(209 248 227 / 0.07) 1px, transparent 1px);
+  background-size: 1.625rem 1.625rem;
+  mask-image: radial-gradient(ellipse, black, transparent 83%);
+}
+
+.liquid-hero-mark {
+  position: absolute;
+  inset: 0.5rem 0.65rem auto auto;
+  z-index: 1;
+  filter: drop-shadow(0 9px 16px rgb(7 27 20 / 0.5));
+}
+
+.liquid-signal-bars {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: clamp(1px, 0.32vw, 5px);
+  inline-size: 88%;
+  block-size: clamp(3.875rem, 11vw, 8.125rem);
+}
+
+.liquid-signal-bars i {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  border-radius: 99px;
+  background: rgb(160 239 212 / 0.68);
+}
+
+.liquid-signal-ticks {
+  position: absolute;
+  inset: auto 1rem 0.85rem;
+  display: flex;
+  justify-content: space-between;
+  color: #c4ecdc;
+  font-size: 0.6875rem;
+}
+
+.liquid-metrics-note {
+  display: block;
+  padding: 0.5rem 0.875rem;
+  border-bottom: 1px solid rgb(var(--border-line));
+}
+
+.liquid-metrics-grid {
+  display: flex;
+}
+
+.liquid-metric {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding: 0.875rem clamp(0.6rem, 2vw, 1.25rem);
+}
+
+.liquid-metric + .liquid-metric {
+  border-inline-start: 1px solid rgb(var(--border-line));
+}
+
+.liquid-metric strong {
+  color: rgb(var(--text-ink));
+  font-family: "Fraunces Variable", Georgia, serif;
+  font-size: clamp(1.125rem, 2.3vw, 1.5rem);
+  font-weight: 650;
+  line-height: 1;
+}
+
+.liquid-home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1.5rem;
+}
+
+.liquid-section-title {
+  font-family: "Fraunces Variable", Georgia, serif;
+  font-size: clamp(1.45rem, 2.5vw, 1.875rem);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+}
+
+.liquid-result-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.liquid-result-row:focus-visible {
+  outline-offset: -3px;
+}
+
+.liquid-draft-card {
+  border-top-color: rgb(var(--accent-line));
+}
+
+.liquid-draft-card .liquid-signal-bars {
+  inline-size: 100%;
+  block-size: 2rem;
+}
+
+.liquid-draft-card .liquid-signal-bars i {
+  background: rgb(var(--accent-ink) / 0.58);
+}
+
+:is(.settings-content, .liquid-detail, .liquid-sheet, .app-modal-frame)
+  :where(section, article, fieldset, div).rounded-2xl.border.bg-surface {
+  border-radius: var(--liquid-panel-radius);
 }
 
 .liquid-surface,
-.settings-content :where(section, article, fieldset).border-line.bg-surface,
-.settings-content :where(div).rounded-2xl.border-line.bg-surface,
-.liquid-detail :where(section, article).border-line.bg-surface {
+:is(.settings-content, .liquid-detail, .liquid-sheet, .app-modal-frame)
+  :where(section, article, fieldset).border-line.bg-surface {
   background-image: var(--liquid-panel-sheen);
   box-shadow: inset 0 1px var(--liquid-rim), var(--liquid-shadow);
 }
@@ -202,24 +340,58 @@ body:has(.liquid-settings) .liquid-toast-stack {
   box-shadow: inset 0 1px var(--liquid-rim), inset 0 0 0 1px rgb(var(--accent-line) / 0.6);
 }
 
-.liquid-library-heading {
-  padding: clamp(1rem, 3vw, 1.75rem);
-  background: radial-gradient(ellipse at top right, var(--liquid-wash), transparent 68%), var(--liquid-panel-sheen);
+.liquid-page-title {
+  font-size: clamp(1.875rem, 4.6vw, 3.375rem);
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.liquid-detail-title {
+  font-size: clamp(1.45rem, 3.4vw, 2.8rem);
+  line-height: 1.12;
+  overflow-wrap: anywhere;
 }
 
 .liquid-library-card {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 128px;
+  contain-intrinsic-block-size: auto 92px;
 }
 
-.liquid-library-card:hover {
-  box-shadow: inset 0 1px var(--liquid-rim), 0 14px 28px -20px rgb(12 100 80 / 0.45);
+.liquid-library-card[aria-pressed="true"] {
+  background-color: rgb(var(--accent-soft));
 }
 
-.liquid-tabbar,
-.liquid-settings-tabs {
-  background-color: rgb(var(--bg-surface) / 0.97);
-  box-shadow: inset 0 1px var(--liquid-rim), var(--liquid-shadow);
+.liquid-tabbar, .liquid-settings-tabs {
+  background-color: rgb(var(--bg-paper));
+}
+
+.liquid-tab-strip {
+  scrollbar-width: none;
+}
+
+.liquid-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.liquid-tab-scroll {
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border: 1px solid rgb(var(--border-line));
+  border-radius: 0.875rem;
+  background-color: rgb(var(--bg-surface));
+  color: rgb(var(--accent-ink));
+}
+
+.liquid-tab-scroll[aria-disabled="true"] {
+  color: rgb(var(--text-ink-faint));
+  opacity: 0.52;
+  cursor: default;
+}
+
+.liquid-tab-scroll[aria-disabled="false"]:hover {
+  background-color: rgb(var(--accent-soft));
 }
 
 .liquid-tabbar button[aria-selected="true"],
@@ -229,31 +401,59 @@ body:has(.liquid-settings) .liquid-toast-stack {
 }
 
 .liquid-settings-tabs {
-  margin: 0.75rem 0.75rem 0;
-  border: 1px solid rgb(var(--border-line));
-  border-radius: 1.25rem;
-  padding: 0.25rem;
+  border-bottom: 1px solid rgb(var(--border-line));
+  padding-block: 0.25rem 0.625rem;
 }
 
 .liquid-settings-tabs button {
-  border-radius: 1rem;
+  border-radius: 0.875rem;
 }
 
 .app-modal-frame,
 .liquid-sheet,
-.workspace-menu,
-.liquid-popover {
-  background-image: linear-gradient(155deg, rgb(var(--bg-surface)) 0%, rgb(var(--bg-paper)) 94%);
+.workspace-menu {
+  background-image: var(--liquid-panel-sheen);
   box-shadow: inset 0 1px var(--liquid-rim), var(--liquid-shadow-float);
 }
 
+.liquid-popover {
+  background-color: rgb(var(--bg-surface));
+  box-shadow: var(--liquid-shadow-float);
+}
+
+.app-modal-frame {
+  border-radius: var(--liquid-sheet-radius);
+}
+
+.app-modal-frame :where(header, footer) {
+  background-color: rgb(var(--bg-surface));
+}
+
+.app-modal-frame :where(input, textarea).border-line,
+.liquid-sheet :where(input, textarea).border-line,
+.settings-content :where(input, textarea).border-line {
+  border-radius: 0.875rem;
+}
+
 .liquid-veil {
-  background-color: rgb(22 25 20 / 0.46);
-  backdrop-filter: blur(4px);
+  background-color: rgb(8 14 12 / 0.58);
+  backdrop-filter: blur(3px);
 }
 
 .liquid-select-trigger {
-  background-image: var(--liquid-panel-sheen);
+  border-radius: 0.875rem;
+}
+
+.liquid-chart-metrics > div:nth-child(even) {
+  border-inline-start: 1px solid rgb(var(--border-line));
+}
+
+.liquid-chart-metrics > div:nth-child(n + 3) {
+  border-block-start: 1px solid rgb(var(--border-line));
+}
+
+.liquid-chart-bar {
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--diagram-root-start) 66%, transparent), rgb(var(--accent-ink) / 0.23));
 }
 
 .engine-picker {
@@ -277,9 +477,12 @@ body:has(.liquid-settings) .liquid-toast-stack {
 }
 
 .workspace-menu {
-  margin: max(var(--liquid-gutter), var(--edge-top)) max(var(--liquid-gutter), var(--edge-right))
-    max(var(--liquid-gutter), var(--edge-bottom)) max(var(--liquid-gutter), var(--edge-left));
-  height: auto;
+  padding: var(--edge-top) var(--edge-right) var(--edge-bottom) var(--edge-left);
+}
+
+.workspace-menu-content {
+  width: min(100% - 2 * var(--liquid-gutter), 40rem);
+  margin-inline: auto;
 }
 
 .workspace-menu header {
@@ -295,39 +498,60 @@ body:has(.liquid-settings) .liquid-toast-stack {
     padding: max(1rem, var(--edge-top)) max(1rem, var(--edge-right))
       max(1rem, var(--edge-bottom)) max(1rem, var(--edge-left));
   }
-  .liquid-settings {
-    inset: max(0.75rem, var(--edge-top)) max(0.75rem, var(--edge-right)) max(0.75rem, var(--edge-bottom)) auto;
-    width: min(37.5rem, calc(100% - max(0.75rem, var(--edge-right)) - max(0.75rem, var(--edge-left))));
+  .liquid-chart-metrics > div:nth-child(n + 2) {
+    border-inline-start: 1px solid rgb(var(--border-line));
+    border-block-start: 0;
   }
-  .liquid-hero-body { min-height: 16.5rem; padding-right: 34%; }
-  .liquid-logomark { right: 0; top: 50%; translate: 0 -50%; opacity: 1; }
-  .liquid-metrics { gap: 0; }
-  .liquid-metrics > span:not(.rounded-full) { flex: 1; justify-content: center; }
-  .liquid-metrics > span + span:not(.rounded-full) { border-inline-start: 1px solid rgb(var(--border-line)); }
-  .liquid-settings-tabs { margin-inline: 1.5rem; }
+}
+
+@media (min-width: 768px) {
+  .liquid-home-grid { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
 }
 
 @media (max-width: 639px) {
-  .liquid-hero-body { padding-top: 1.4rem; }
-  .liquid-hero-heading { max-inline-size: calc(100% - clamp(2.75rem, 14vw, 6rem)); }
+  .liquid-hero { grid-template-columns: minmax(0, 1fr); min-block-size: 16rem; }
+  .liquid-hero-body { padding: 1.4rem clamp(1rem, 5vw, 1.5rem); }
+  .liquid-hero-heading { max-inline-size: calc(100% - clamp(1.6rem, 14vw, 4rem)); }
   .liquid-hero-title { text-wrap: wrap; }
-  .liquid-logomark {
-    top: -0.625rem;
-    mask-image: linear-gradient(270deg, black 48%, transparent 100%);
+  .liquid-hero-signal {
+    position: absolute;
+    inset: 0 0 0 25%;
+    margin: 0;
+    border: 0;
+    opacity: 0.78;
+    mask-image: linear-gradient(90deg, transparent, black 75%);
   }
+  .liquid-hero-signal .liquid-signal-bars { inline-size: 100%; margin-inline-start: 35%; block-size: 7.5rem; opacity: 0.55; }
+  .liquid-signal-ticks { display: none; }
+  .liquid-metric { flex-direction: column; align-items: flex-start; gap: 0.3rem; padding-block: 0.625rem; overflow-wrap: anywhere; }
+  .liquid-result-row { grid-template-columns: auto minmax(0, 1fr); }
+  .liquid-result-state { grid-column: 2; justify-self: start; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .liquid-logomark-tile { animation: liquid-logo-arrive 660ms var(--liquid-ease); }
+  .liquid-hero { animation: liquid-sheet-arrive 330ms var(--liquid-ease); }
+  .liquid-hero-mark { animation: liquid-logo-arrive 660ms var(--liquid-ease); }
+  .liquid-hero-signal .liquid-signal-bars i { animation: liquid-signal-arrive 620ms var(--liquid-ease) both; }
+  .liquid-control:active { scale: 0.985; }
+  .liquid-chart-bar { animation: liquid-chart-arrive 440ms var(--liquid-ease); transform-origin: left center; }
   .workspace-menu { animation: liquid-menu-arrive 260ms var(--liquid-ease); }
   .app-modal-frame, .liquid-sheet { animation: liquid-sheet-arrive 250ms var(--liquid-ease); }
-  .liquid-settings { animation-name: liquid-settings-arrive; }
   .liquid-popover { animation: liquid-sheet-arrive 170ms var(--liquid-ease); }
   .liquid-veil { animation: fadeIn 190ms ease-out; }
 
   @keyframes liquid-logo-arrive {
     from { opacity: 0; transform: translate(14px, 7px) rotate(9deg) scale(0.91); }
     to { opacity: 1; transform: none; }
+  }
+
+  @keyframes liquid-signal-arrive {
+    from { opacity: 0.18; scale: 1 0.12; }
+    to { opacity: 1; scale: 1; }
+  }
+
+  @keyframes liquid-chart-arrive {
+    from { opacity: 0.48; scale: 0.28 1; }
+    to { opacity: 1; scale: 1; }
   }
 
   @keyframes liquid-menu-arrive {
@@ -340,8 +564,11 @@ body:has(.liquid-settings) .liquid-toast-stack {
     to { opacity: 1; transform: none; }
   }
 
-  @keyframes liquid-settings-arrive {
-    from { opacity: 0; transform: translateX(22px); }
-    to { opacity: 1; transform: none; }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .liquid-action:not(:disabled):hover,
+  .liquid-hero-action:hover {
+    translate: 0 -1px;
   }
 }

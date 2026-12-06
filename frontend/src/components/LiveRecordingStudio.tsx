@@ -34,20 +34,28 @@ import { getRecordingProfile, RECORDING_PROFILES } from "@/lib/recording-profile
 import { cn } from "@/lib/utils";
 import { createUploadSession, runUploadSession } from "@/lib/upload-session";
 import { PermissionPrompt } from "./PermissionPrompt";
+import { enqueueOfflineCapture } from "@/lib/offline-transcription";
+import { getAdMobStatus } from "@/lib/admob";
+import { useOfflineConnection } from "@/hooks/useOfflineConnection";
+import { ApiError } from "@/lib/api";
+import { SessionContextFields } from "./SessionContextFields";
 
 export function LiveRecordingStudio({
   transcriptOnly = false,
   onCompleted,
+  onQueued,
   onOpenSettings: _onOpenSettings,
 }: {
   transcriptOnly?: boolean;
   onCompleted: (recordingId: string) => void;
+  onQueued: () => void;
   onOpenSettings?: () => void;
 }) {
   useUiLanguage();
   const queryClient = useQueryClient();
   const engines = useProcessingEngines();
   const { data: settingsData } = engines.settings;
+  const offline = useOfflineConnection();
   const currentLanguage = (settingsData?.settings.find((s) => s.key === "whisper_language")?.value as string) || "";
   const processRecording = useProcessRecording();
   const volumeLevel = useLiveVolume();
@@ -61,6 +69,7 @@ export function LiveRecordingStudio({
     selectedStyle,
     languageOverride,
     audioPreprocessing,
+    transcriptionDetails,
     recordingProfile,
     isNativeRecorder,
     isStudioOpen,
@@ -83,6 +92,7 @@ export function LiveRecordingStudio({
     setSelectedStyle,
     setLanguageOverride,
     setAudioPreprocessing,
+    setTranscriptionDetails,
     closeStudio,
     clearError,
   } = useLiveRecording();
@@ -202,7 +212,7 @@ export function LiveRecordingStudio({
     }
     setFinishError(null);
     try {
-      await startRecording();
+      await startRecording(undefined, undefined, isReady);
     } catch {
       // Error handled in context
     }
@@ -232,7 +242,7 @@ export function LiveRecordingStudio({
   };
 
   const handleFinalize = async (processImmediately = true) => {
-    if (finishingRef.current) return;
+    if (finishingRef.current || (offline && attemptRef.current)) return;
     finishingRef.current = true;
     setIsFinishing(true);
     setFinishError(null);
@@ -245,17 +255,44 @@ export function LiveRecordingStudio({
       }
       setPendingSession(sessionData);
 
+      const notes = sessionData.notes.length ? [{
+        key: "session-notes",
+        docType: "text",
+        filename: tr("Anotações da Sessão ao Vivo"),
+        contentText: sessionData.notes.map((n) => `[${formatDuration(n.timestamp)}] ${n.text}`).join("\n\n"),
+      }] : [];
+      if (canQueueOffline) {
+        await enqueueOfflineCapture({
+          audio: sessionData.audioFile,
+          continuationFiles: sessionData.continuationFiles,
+          title: sessionData.title.trim() || tr("Gravação ao vivo"),
+          files: sessionData.documents,
+          notes,
+          process: processImmediately,
+          settings: {
+            summary_style: sessionData.summaryStyle,
+            transcription_provider: settingsData ? engines.transcription?.id : undefined,
+            whisper_model: settingsData ? engines.transcription?.model : undefined,
+            llm_provider: transcriptOnly ? "none" : settingsData ? generationProvider : undefined,
+            language: sessionData.languageOverride ?? (settingsData ? currentLanguage : undefined),
+            audio_preprocessing: String(sessionData.audioPreprocessing),
+            project_id: sessionData.transcriptionDetails.project_id ?? undefined,
+            transcription_context: sessionData.transcriptionDetails.transcription_context ?? undefined,
+            transcription_terms: sessionData.transcriptionDetails.transcription_terms ?? undefined,
+          },
+        });
+        await acknowledgeRecording();
+        resetCompletedSession();
+        onQueued();
+        return;
+      }
       attemptRef.current ??= {
         processImmediately,
         files: sessionData.documents,
-        notes: sessionData.notes.length ? [{
-          key: "session-notes",
-          docType: "text",
-          filename: tr("Anotações da Sessão ao Vivo"),
-          contentText: sessionData.notes.map((n) => `[${formatDuration(n.timestamp)}] ${n.text}`).join("\n\n"),
-        }] : [],
+        notes,
         uploadAudio: () => uploadRecording.mutateAsync({
           file: sessionData.audioFile,
+          continuationFiles: sessionData.continuationFiles,
           title: sessionData.title.trim() || undefined,
           deferred: true,
           summaryStyle: sessionData.summaryStyle,
@@ -263,6 +300,7 @@ export function LiveRecordingStudio({
           llmProvider: generationProvider,
           language: sessionData.languageOverride ?? currentLanguage,
           audioPreprocessing: sessionData.audioPreprocessing,
+          sessionContext: sessionData.transcriptionDetails,
           whisperModel: engines.transcription?.model,
         }),
         uploadFile: (recordingId, file) => uploadDocument.mutateAsync({ recordingId, file }),
@@ -271,29 +309,37 @@ export function LiveRecordingStudio({
           step === "audio" ? tr("Enviando gravação…") : step === "process" ? tr("Iniciando transcrição…") : tr("Salvando {0}…", { 0: label }),
         ),
       };
+      let waitingForAds = false;
       const recordingId = await runUploadSession(uploadSessionRef.current, {
         ...attemptRef.current,
-        process: attemptRef.current.processImmediately ? (id) => processRecording.mutateAsync({
-          id, summaryStyle: sessionData.summaryStyle, language: sessionData.languageOverride ?? currentLanguage,
-          transcriptionProvider: settingsData ? engines.transcription?.id : undefined,
-          whisperModel: settingsData ? engines.transcription?.model : undefined,
-          llmProvider: generationProvider,
-          audioPreprocessing: sessionData.audioPreprocessing,
-        }) : undefined,
+        process: attemptRef.current.processImmediately ? async (id) => {
+          const ads = getAdMobStatus();
+          const sponsored = engines.transcription?.id === "hianoter" || generationProvider === "hianoter";
+          if (ads.supported && sponsored && !ads.working) {
+            waitingForAds = true;
+            return;
+          }
+          try {
+            await processRecording.mutateAsync({
+              id, summaryStyle: sessionData.summaryStyle, language: sessionData.languageOverride ?? currentLanguage,
+              transcriptionProvider: settingsData ? engines.transcription?.id : undefined,
+              whisperModel: settingsData ? engines.transcription?.model : undefined,
+              llmProvider: generationProvider,
+              audioPreprocessing: sessionData.audioPreprocessing,
+            });
+          } catch (error) {
+            if (!sponsored || !(error instanceof ApiError) || error.status !== 400 || !/anúncios/i.test(error.message)) throw error;
+            waitingForAds = true;
+          }
+        } : undefined,
       });
       await acknowledgeRecording();
       await queryClient.invalidateQueries({ queryKey: ["recording", recordingId] });
       await queryClient.invalidateQueries({ queryKey: ["recording_documents", recordingId] });
       await queryClient.invalidateQueries({ queryKey: ["recordings"] });
-      setPendingSession(null);
-      uploadSessionRef.current = createUploadSession();
-      attemptRef.current = null;
-      autoSwitchedHydratedDocsRef.current = false;
-      setNoteInput("");
-      engines.setAudio(undefined);
-      engines.setGeneration(undefined);
-      closeStudio();
+      resetCompletedSession();
       onCompleted(recordingId);
+      if (waitingForAds) toast.success(tr("Gravação salva. Processe quando o anúncio carregar ou escolha outro motor."));
     } catch (err: any) {
       setFinishError(err?.message || "Não foi possível concluir o envio. Tente novamente.");
       toast.error(tr("Falha ao finalizar gravação"), {
@@ -303,6 +349,20 @@ export function LiveRecordingStudio({
       finishingRef.current = false;
       setIsFinishing(false);
     }
+  };
+
+  const settingsFailure = engines.settings.error;
+  const canQueueOffline = !attemptRef.current && (offline || settingsFailure instanceof TypeError ||
+    (settingsFailure instanceof ApiError && settingsFailure.status >= 500));
+  const resetCompletedSession = () => {
+    setPendingSession(null);
+    uploadSessionRef.current = createUploadSession();
+    attemptRef.current = null;
+    autoSwitchedHydratedDocsRef.current = false;
+    setNoteInput("");
+    engines.setAudio(undefined);
+    engines.setGeneration(undefined);
+    closeStudio();
   };
 
   return (
@@ -420,8 +480,10 @@ export function LiveRecordingStudio({
                 </p>
               )}
               {!isFinishing && !isCompiling && <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />}
-              {!isFinishing && !isCompiling && (pendingSession ? <Button onClick={() => void handleFinalize(true)}>{tr("Tentar enviar novamente")}</Button> : <div className="flex flex-wrap gap-3">
-                <Button onClick={() => void handleFinalize(true)}>{tr(transcriptOnly ? "Salvar e transcrever" : "Salvar e Processar")}</Button>
+              {!isFinishing && !isCompiling && <SessionContextFields value={transcriptionDetails} onChange={setTranscriptionDetails} disabled={Boolean(attemptRef.current)} />}
+              {!isFinishing && !isCompiling && (pendingSession && !canQueueOffline ? <Button disabled={offline} onClick={() => void handleFinalize(true)}>{tr("Tentar enviar novamente")}</Button> : <div className="flex flex-wrap gap-3">
+                {isReady && !pendingSession && <Button onClick={() => void handleStart()}>{tr("Retomar gravação")}</Button>}
+                <Button onClick={() => void handleFinalize(true)}>{tr(canQueueOffline ? "Adicionar à fila offline" : transcriptOnly ? "Salvar e transcrever" : "Salvar e Processar")}</Button>
                 <Button variant="surface" onClick={() => void handleFinalize(false)}>{tr("Salvar como Rascunho")}</Button>
               </div>)}
             </section>
@@ -446,6 +508,7 @@ export function LiveRecordingStudio({
               <section className="rounded-xl border border-line bg-surface p-3 space-y-3">
                 <ProcessingEngineFields engines={engines} transcriptOnly={transcriptOnly} />
                 <TranscriptionLanguageSelect value={languageOverride ?? currentLanguage} onChange={setLanguageOverride} />
+                <SessionContextFields value={transcriptionDetails} onChange={setTranscriptionDetails} />
               </section>
 
               <section aria-label={tr("Perfil de captação")} className="rounded-xl border border-line bg-surface p-3.5 space-y-2.5">
@@ -596,7 +659,7 @@ export function LiveRecordingStudio({
                       className="min-h-11 flex-1 rounded-xl shadow-soft sm:min-h-10 sm:flex-initial"
                     >
                       <Square className="h-4 w-4 mr-1 fill-current" />
-                      {tr(transcriptOnly ? "Salvar e transcrever" : "Finalizar e Processar")}
+                      {tr(canQueueOffline ? "Adicionar à fila offline" : transcriptOnly ? "Salvar e transcrever" : "Finalizar e Processar")}
                     </Button>
 
                     <Button
@@ -679,6 +742,7 @@ export function LiveRecordingStudio({
           </div>}
 
           <AudioPreprocessingOption checked={audioPreprocessing} onChange={setAudioPreprocessing} disabled={isFinishing || Boolean(pendingSession)} />
+          <SessionContextFields value={transcriptionDetails} onChange={setTranscriptionDetails} disabled={isFinishing || Boolean(pendingSession)} />
 
           {/* Multimodal Context Tabs During Recording */}
           <div className="min-w-0 space-y-3">
@@ -818,9 +882,9 @@ export function LiveRecordingStudio({
                         key={doc.id}
                         className="flex items-center justify-between rounded-xl border border-line bg-surface p-2.5 text-xs"
                       >
-                        <div className="flex items-center gap-2 truncate">
+                        <div className="flex items-center gap-2 [overflow-wrap:anywhere]">
                           <FileText className="h-3.5 w-3.5 text-accent-ink shrink-0" />
-                          <span className="truncate font-medium text-ink">{doc.name}</span>
+                          <span className="[overflow-wrap:anywhere] font-medium text-ink">{doc.name}</span>
                           <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-faint">
                             {doc.type}
                           </span>

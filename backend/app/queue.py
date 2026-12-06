@@ -37,6 +37,9 @@ class PipelineQueue:
     def is_pending(self, recording_id: str) -> bool:
         return recording_id in self._pending
 
+    def has_work(self) -> bool:
+        return bool(self._pending or self._active)
+
     def _drop(self, recording_id: str) -> None:
         self._pending.pop(recording_id, None)
         try:

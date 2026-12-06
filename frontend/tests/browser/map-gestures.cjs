@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
 const { runCase, detail } = require('./fixture.cjs');
 const { artifacts } = require('./runtime.cjs');
 const path = require('node:path');
@@ -40,6 +41,11 @@ async function pinch(cdp, x, y, scale = 1.65) {
       await viewport.scrollIntoViewIfNeeded();
       const box = await viewport.boundingBox(), center = { x: box.x + box.width / 2, y: Math.min(650, Math.max(200, box.y + box.height / 2)) };
       const before = await transform(svg);
+      if (mode === 'Radial 360°' && process.env.PROBE_MAP_GESTURES !== '1') {
+        const root = await viewport.locator('[data-node-id="root"] > rect').last().boundingBox();
+        assert.ok(root.width >= 170 && root.x >= box.x && root.x + root.width <= box.x + box.width,
+          'the radial map opens at a readable scale with its root inside the viewport');
+      }
       await pinch(cdp, center.x, center.y);
       await paint(page);
       const after = await transform(svg);
@@ -65,6 +71,11 @@ async function pinch(cdp, x, y, scale = 1.65) {
         await swipe(cdp, cx, cy, 120);
         await paint(page);
         assert.deepEqual(await transform(svg), cancelled, 'cancelled touches must not leave a drag active');
+        if (mode === 'Radial 360°') {
+          await page.getByTitle('Ajustar mapa à tela', { exact: true }).click();
+          await paint(page);
+          assert.ok((await transform(svg)).zoom < before.zoom, 'fit to screen restores the wider overview');
+        }
         await viewport.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(artifacts, mode === 'Árvore' ? 'tree-touch-mobile.png' : 'map-touch-mobile.png') });
         console.log('PASS:', mode, 'pinch zoom, page scroll and cancellation on mobile');
@@ -141,6 +152,13 @@ async function pinch(cdp, x, y, scale = 1.65) {
       const downloadPromise = page.waitForEvent('download');
       await page.getByTitle('Exportar Imagem PNG em Alta Resolução', { exact: true }).click();
       const download = await downloadPromise; assert.ok(download.suggestedFilename().endsWith('.png')); assert.equal(await download.failure(), null);
+      const svgDownload = page.waitForEvent('download');
+      await page.getByTitle('Exportar Vetor SVG', { exact: true }).click();
+      const exported = await readFile(await (await svgDownload).path(), 'utf8');
+      const rootColor = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--diagram-root-start').trim());
+      assert.ok(rootColor && exported.includes(`stop-color="${rootColor}"`), 'SVG embeds the themed gradient');
+      assert.doesNotMatch(exported, /var\(--diagram-/, 'SVG colors are independent of the app stylesheet');
       await page.getByTitle('Tela Cheia', { exact: true }).click(); await paint(page);
       await page.screenshot({ path: path.join(artifacts, mode === 'Árvore' ? 'tree-desktop-fullscreen.png' : 'map-desktop-fullscreen.png') });
       await page.keyboard.press('Escape');

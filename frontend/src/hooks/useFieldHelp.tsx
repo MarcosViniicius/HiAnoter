@@ -1,7 +1,12 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { SettingItem } from "@/types";
 
-const FieldHelpContext = createContext<Record<string, string>>({});
+type ActiveHelp = { id: string; pinned: boolean } | null;
+const FieldHelpContext = createContext<{
+  fields: Record<string, Pick<SettingItem, "help" | "label">>;
+  active: ActiveHelp;
+  setActive: Dispatch<SetStateAction<ActiveHelp>>;
+}>({ fields: {}, active: null, setActive: () => {} });
 
 /** Disponibiliza os textos de `help` dos campos (vindos de /api/settings) para os cards. */
 export function FieldHelpProvider({
@@ -11,16 +16,19 @@ export function FieldHelpProvider({
   items: SettingItem[];
   children: ReactNode;
 }) {
-  const map = useMemo(() => {
-    const out: Record<string, string> = {};
+  const fields = useMemo(() => {
+    const out: Record<string, Pick<SettingItem, "help" | "label">> = {};
     for (const item of items) {
-      if (item.help) out[item.key] = item.help;
+      if (item.help) out[item.key] = item;
     }
     return out;
   }, [items]);
-  return <FieldHelpContext.Provider value={map}>{children}</FieldHelpContext.Provider>;
+  const [active, setActive] = useState<ActiveHelp>(null);
+  const value = useMemo(() => ({ fields, active, setActive }), [fields, active]);
+  return <FieldHelpContext.Provider value={value}>{children}</FieldHelpContext.Provider>;
 }
 
-export function useFieldHelp(key: string): string | undefined {
-  return useContext(FieldHelpContext)[key];
+export function useFieldHelp(key: string) {
+  const { fields, active, setActive } = useContext(FieldHelpContext);
+  return { field: fields[key], active, setActive };
 }

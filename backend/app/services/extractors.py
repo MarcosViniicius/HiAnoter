@@ -9,6 +9,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -98,29 +99,34 @@ def extract_text_from_pptx(content: bytes, filename: str = "slides.pptx") -> str
     return f"[Apresentação de Slides: {filename}]"
 
 
+@lru_cache(maxsize=1)
+def _ocr_languages() -> str | None:
+    import pytesseract
+
+    installed = pytesseract.get_languages()
+    return "+".join(language for language in ("por", "eng") if language in installed) or None
+
+
 def extract_text_from_image(content: bytes, filename: str = "imagem.png") -> str:
-    """OCR opcional de imagens (lousa, slide, print). Sem tesseract, degrada suave."""
-    size_kb = round(len(content) / 1024, 1)
+    """Extract text with optional local Tesseract, including sparse board and slide text."""
     try:
-        import io as _io
+        import pytesseract
+        from PIL import Image, ImageOps
 
-        import pytesseract  # type: ignore
-        from PIL import Image  # type: ignore
-
-        image = Image.open(_io.BytesIO(content))
-        text = (pytesseract.image_to_string(image) or "").strip()
-        if text:
-            return f"[Texto extraído por OCR de {filename} ({size_kb} KB)]\n{text}"
+        languages = _ocr_languages()
+        with Image.open(io.BytesIO(content)) as source:
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((2800, 2800))
+            normalized = ImageOps.autocontrast(ImageOps.grayscale(image))
+        text = pytesseract.image_to_string(normalized, lang=languages, timeout=10).strip()
+        if not text:
+            text = pytesseract.image_to_string(normalized, lang=languages, config="--psm 11", timeout=10).strip()
+        return text
     except ImportError:
-        logger.info("[extractors] OCR indisponível (instale pytesseract + tesseract) para %s", filename)
-    except Exception as exc:  # noqa: BLE001
+        logger.debug("[extractors] OCR opcional indisponível para %s", filename)
+    except Exception as exc:
         logger.warning("[extractors] falha no OCR de %s: %s", filename, exc)
-
-    return (
-        f"[Imagem / Foto anexada: {filename} ({size_kb} KB)]\n"
-        "(Esta imagem contém diagramas, lousa ou esquemas visuais vinculados à aula/gravação. "
-        "Instale o OCR (pytesseract + tesseract) para extrair o texto automaticamente.)"
-    )
+    return ""
 
 
 def extract_text_from_document(filename: str, content: bytes) -> str:

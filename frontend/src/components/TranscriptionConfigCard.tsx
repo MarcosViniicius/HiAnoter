@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { TRANSCRIPTION_PROVIDERS } from "@/lib/transcription";
 import type { SettingsResponse } from "@/types";
 import { CloudTranscriptionSettings } from "./CloudTranscriptionSettings";
+import { ApiKeyHelp } from "./ApiKeyHelp";
 
 const LEGACY_LOCAL_MODEL_MAP: Record<string, string> = {
   tiny: "tiny-q5_1",
@@ -222,6 +223,7 @@ export function TranscriptionConfigCard({
             onChange={(val) => onChange("whisper_model", val)}
             options={LOCAL_WHISPER_MODELS}
           />
+          <ApiKeyHelp provider="local" />
           {androidEngine && (
             <p className="text-[10px] leading-relaxed text-ink-faint">
               {tr("O whisper.cpp usa a CPU do aparelho com modelos quantizados leves. O primeiro uso exige download; depois funciona offline. Sugestões: base-q5_1 (~60 MB), small-q5_1 (~190 MB) ou large-v3-turbo-q5_0 (~574 MB) para máxima qualidade.")}
@@ -235,11 +237,13 @@ export function TranscriptionConfigCard({
       {/* 3. Idioma de Transcrição */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
-            <Globe2 className="h-3.5 w-3.5 text-accent-ink" />
-            <span>{tr("Idioma do áudio")}</span>
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1">
+              <Globe2 className="h-3.5 w-3.5 text-accent-ink" />
+              <span>{tr("Idioma do áudio")}</span>
+            </label>
             <FieldHelp k="whisper_language" />
-          </label>
+          </span>
         </div>
         <Select
           value={currentLanguage}
@@ -269,7 +273,7 @@ export function TranscriptionConfigCard({
             {/* Status do Hardware Detectado */}
             {device && (
               <div className="flex items-center justify-between rounded-xl bg-surface border border-line px-3 py-2 text-xs shadow-soft">
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-2 [overflow-wrap:anywhere]">
                   {device.device === "cuda" || device.device === "rocm" ? (
                     <Zap className="h-3.5 w-3.5 text-accent-ink shrink-0" />
                   ) : device.device === "vulkan" || device.device === "metal" ? (
@@ -277,7 +281,7 @@ export function TranscriptionConfigCard({
                   ) : (
                     <Cpu className="h-3.5 w-3.5 text-ink-soft shrink-0" />
                   )}
-                  <span className="font-medium text-ink truncate">
+                  <span className="font-medium text-ink [overflow-wrap:anywhere]">
                     {device.device !== "cpu"
                       ? `${device.engine === "whisper-cpp" ? "whisper.cpp" : "faster-whisper"} · ${device.gpu_name ?? device.device}`
                       : `CPU · ${device.compute_type}`}
@@ -292,11 +296,13 @@ export function TranscriptionConfigCard({
 
             {/* Dispositivo */}
             <div className="space-y-1.5">
-              <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
-                <Zap className="h-3.5 w-3.5 text-accent-ink" />
-                <span>{tr("Dispositivo de Aceleração:")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
+                  <Zap className="h-3.5 w-3.5 text-accent-ink" />
+                  <span>{tr("Dispositivo de Aceleração:")}</span>
+                </label>
                 <FieldHelp k="whisper_device" />
-              </label>
+              </span>
               <Select
                 value={currentDevice}
                 onChange={(val) => onChange("whisper_device", val)}
@@ -306,11 +312,13 @@ export function TranscriptionConfigCard({
 
             {/* Modo de Velocidade */}
             <div className="space-y-1.5">
-              <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
-                <Sliders className="h-3.5 w-3.5 text-accent-ink" />
-                <span>{tr("Preset de Velocidade & Fidelidade:")}</span>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <label className="text-[11px] font-bold text-ink flex items-center gap-1.5">
+                  <Sliders className="h-3.5 w-3.5 text-accent-ink" />
+                  <span>{tr("Preset de Velocidade & Fidelidade:")}</span>
+                </label>
                 <FieldHelp k="whisper_mode" />
-              </label>
+              </span>
               <Select
                 value={currentSpeedMode}
                 onChange={(val) => onChange("whisper_mode", val)}
@@ -322,7 +330,10 @@ export function TranscriptionConfigCard({
             {currentSpeedMode === "custom" && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-line">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">Beam Size (1..5): <FieldHelp k="whisper_beam_size" /></label>
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <label className="text-[10px] font-semibold text-ink-soft">Beam Size (1..5):</label>
+                    <FieldHelp k="whisper_beam_size" />
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -333,7 +344,10 @@ export function TranscriptionConfigCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">{tr("Threads CPU (0=Auto):")}{" "}<FieldHelp k="whisper_cpu_threads" /></label>
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <label className="text-[10px] font-semibold text-ink-soft">{tr("Threads CPU (0=Auto):")}</label>
+                    <FieldHelp k="whisper_cpu_threads" />
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -344,7 +358,10 @@ export function TranscriptionConfigCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-semibold text-ink-soft">Multi-pass Fallback: <FieldHelp k="whisper_temperature_fallback" /></label>
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <label className="text-[10px] font-semibold text-ink-soft">Multi-pass Fallback:</label>
+                    <FieldHelp k="whisper_temperature_fallback" />
+                  </span>
                   <Select
                     value={values["whisper_temperature_fallback"] === "true" || values["whisper_temperature_fallback"] === "1" ? "true" : "false"}
                     onChange={(val) => onChange("whisper_temperature_fallback", val)}

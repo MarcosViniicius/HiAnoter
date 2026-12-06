@@ -20,10 +20,12 @@ from .routes import auth as auth_router
 from .routes import backup as backup_router
 from .routes import freellmapi as freellmapi_router
 from .routes import health as health_router
+from .routes import library as library_router
 from .routes import recordings as recordings_router
 from .routes import settings as settings_router
 from .routes import storage as storage_router
 from .services import auth as auth_service
+from .services import storage as storage_service
 
 logger = logging.getLogger("hinoter.main")
 
@@ -74,6 +76,7 @@ async def lifespan(app: FastAPI):
 
     await queue.start()
     eviction_task = asyncio.create_task(_model_eviction_loop())
+    automatic_compaction_task = asyncio.create_task(storage_service.automatic_compaction_loop())
     for _rid in pending_ids:
         queue.enqueue(_rid)
     if pending_ids:
@@ -84,7 +87,8 @@ async def lifespan(app: FastAPI):
     finally:
         freellmapi_service.deactivate()
         eviction_task.cancel()
-        await asyncio.gather(eviction_task, return_exceptions=True)
+        automatic_compaction_task.cancel()
+        await asyncio.gather(eviction_task, automatic_compaction_task, return_exceptions=True)
         try:
             await queue.stop()
         except asyncio.CancelledError:
@@ -127,6 +131,7 @@ app.include_router(health_router.router)
 app.include_router(auth_router.router)
 app.include_router(freellmapi_router.router)
 app.include_router(recordings_router.router)
+app.include_router(library_router.router)
 app.include_router(settings_router.router)
 app.include_router(backup_router.router)
 app.include_router(storage_router.router)

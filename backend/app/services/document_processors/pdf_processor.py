@@ -330,7 +330,8 @@ def process_pdf_document(
         page_elements.sort(key=lambda e: (e.bbox[1] if e.bbox else 0, e.bbox[0] if e.bbox else 0))
 
         # Detecta se a página foi escaneada / precisa de OCR
-        is_scanned = page_text_len < 20 and len(page_elements) == 0
+        has_text = page_text_len > 0 or any(isinstance(element, TableElement) and element.markdown for element in page_elements)
+        is_scanned = not has_text
         if is_scanned:
             diag.scanned_pages += 1
             diag.warnings.append(f"Página {page_num} parece ser imagem digitalizada sem camada de texto nativa.")
@@ -340,7 +341,7 @@ def process_pdf_document(
             width=width,
             height=height,
             page_image_rel_path=page_img_rel,
-            has_text=page_text_len > 0,
+            has_text=has_text,
             is_scanned=is_scanned,
             elements=page_elements,
         )

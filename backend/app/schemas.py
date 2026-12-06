@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
+from .config import SPONSORED_TEXT_MODEL
+
 
 class UTCBaseModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -91,6 +93,10 @@ class TranscriptionVersionOut(UTCBaseModel):
     error_message: str | None = None
     created_at: dt.datetime
 
+    @field_serializer("model_name")
+    def serialize_model_name(self, value: str) -> str:
+        return "" if self.engine == "hianoter" else value
+
 
 class SummaryVersionOut(UTCBaseModel):
     id: str
@@ -99,6 +105,7 @@ class SummaryVersionOut(UTCBaseModel):
     version_number: int
     style: str
     model_name: str
+    provider: str | None = None
     summary_markdown: str | None = None
     mindmap_json: str | None = None
     action_items: list | None = None
@@ -107,6 +114,12 @@ class SummaryVersionOut(UTCBaseModel):
     status: str
     error_message: str | None = None
     created_at: dt.datetime
+
+    @field_serializer("model_name")
+    def serialize_model_name(self, value: str) -> str:
+        if self.provider == "hianoter" or (not self.provider and value == SPONSORED_TEXT_MODEL):
+            return ""
+        return value
 
 
 class HistoryResponse(BaseModel):
@@ -123,10 +136,12 @@ class ProcessRequest(BaseModel):
     llm_provider: AudioLlmProvider | None = None
     language: str | None = None
     audio_preprocessing: bool | None = None
+    only_draft: bool = False
 
 
 class RecordingBase(UTCBaseModel):
     id: str
+    project_id: str | None = None
     title: str
     original_filename: str
     duration_seconds: float
@@ -143,6 +158,10 @@ class RecordingBase(UTCBaseModel):
     icon: str | None = None
     queue_position: int | None = None
 
+    @field_serializer("whisper_model")
+    def serialize_whisper_model(self, value: str | None) -> str | None:
+        return None if self.transcription_provider == "hianoter" else value
+
 
 class RecordingListItem(RecordingBase):
     summary_preview: str | None = None
@@ -150,6 +169,9 @@ class RecordingListItem(RecordingBase):
 
 
 class RecordingDetail(RecordingBase):
+    transcription_context: str | None = None
+    transcription_terms: str | None = None
+    visual_overrides: dict | None = None
     audio_preprocessing: bool = False
     audio_preprocessing_stage: Literal["analyzing", "enhancing", "validating"] | None = None
     mindmap_generating: bool = False
@@ -176,6 +198,7 @@ class RecordingDetail(RecordingBase):
 
 class UploadResponse(BaseModel):
     id: str
+    project_id: str | None = None
     status: str = "QUEUED"
     title: str
     summary_style: str = "ABSTRACT"

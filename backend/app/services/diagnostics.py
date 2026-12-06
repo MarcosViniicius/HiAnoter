@@ -80,6 +80,8 @@ async def _check_transcription(settings: Settings) -> tuple[bool, str]:
             return False, "Configure a URL base e o modelo da API de transcrição."
         if provider not in ("custom", "hianoter") and not is_real_secret(cfg["api_key"]):
             return False, f"Configure uma chave válida para {provider}."
+        if provider == "hianoter":
+            return True, "API do HiAnoter configurada para transcrição. Este teste não envia áudio."
         return True, f"Configuração presente: {provider} · {cfg['model']}. Este teste não envia áudio."
     from .. import device as device_mod
     info = await asyncio.to_thread(device_mod.get_current)
@@ -97,7 +99,10 @@ async def _check_llm(settings: Settings) -> tuple[bool, str]:
         return await router_service.probe(cfg["model"])
     if cfg["provider"] not in ("custom", "hianoter") and not is_real_secret(cfg["api_key"]):
         return False, f"Configure a chave da IA de resumo/chat ({cfg['provider']})."
-    return await _ping_llm(cfg["base_url"], cfg["api_key"], cfg["model"])
+    ok, detail = await _ping_llm(cfg["base_url"], cfg["api_key"], cfg["model"])
+    if cfg["provider"] == "hianoter":
+        detail = "A API do HiAnoter aceitou a chamada de teste." if ok else "A API do HiAnoter não concluiu o teste. Tente novamente mais tarde."
+    return ok, detail
 
 
 async def run_diagnostics(settings: Settings | None = None) -> dict:

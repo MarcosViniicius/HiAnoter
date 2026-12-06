@@ -383,7 +383,7 @@ export const SummaryPanel = memo(function SummaryPanel({
                 </span>
               )}
             </div>
-            <h2 className="font-serif text-2xl font-semibold tracking-tight text-ink sm:text-[1.9rem] leading-snug">
+            <h2 className="liquid-section-title [overflow-wrap:anywhere]">
               {recording.title}
             </h2>
           </div>
@@ -394,7 +394,7 @@ export const SummaryPanel = memo(function SummaryPanel({
               variant="primary"
               size="sm"
               onClick={() => setChatOpen(true)}
-              className="text-xs shadow-soft font-semibold min-h-[38px] sm:min-h-[36px] flex-1 sm:flex-initial justify-center"
+              className="min-h-11 grow justify-center text-xs font-semibold shadow-soft sm:grow-0"
               title={tr("Abrir Assistente para tirar dúvidas sobre esta gravação")}
             >
               <MessageSquareHeart className="h-4 w-4 mr-1.5" />

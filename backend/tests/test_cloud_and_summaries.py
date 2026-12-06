@@ -276,11 +276,19 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             async with async_session() as db:
                 recording = await db.get(Recording, rid)
                 self.assertEqual(recording.llm_provider, "gemini")
+                from app.models import Project
+                project = Project(name="Biologia", glossary=["mitose", "citocinese"])
+                db.add(project)
+                await db.flush()
+                recording.project_id = project.id
+                recording.transcription_context = "Divisão celular"
+                recording.transcription_terms = "cromátide"
                 recording.file_path = str(DATA / "not-read-by-mock.wav")
                 with patch.object(pipeline, "get_settings", return_value=s), patch.object(pipeline, "ensure_model", new=AsyncMock(side_effect=AssertionError("must not load a local model"))), patch.object(pipeline, "publish_state", new=AsyncMock()), patch.object(pipeline, "POLL_INTERVAL", 0), patch.object(transcription, "transcribe_cloud", new=AsyncMock(return_value=("Fala", [{"start": 0, "end": 2, "text": "Fala"}], 2))) as cloud:
                     await pipeline._run_transcription(recording, db, provider="groq", language="fr")
                     self.assertEqual(cloud.call_args.kwargs["provider"], "groq")
                     self.assertEqual(cloud.call_args.kwargs["language"], "fr")
+                    self.assertEqual(cloud.call_args.kwargs["prompt"], "Divisão celular. cromátide, mitose, citocinese")
         await engine.dispose()
 
     async def test_automatic_summary_uses_the_session_provider_and_can_be_skipped(self):

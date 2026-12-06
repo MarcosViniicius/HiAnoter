@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BookOpen,
   BrainCircuit,
+  Layers,
   Clock,
   FileAudio,
   FileText,
@@ -43,10 +44,15 @@ import { buildDefaultSummaryAiPatch, buildDefaultTranscriptionPatch } from "@/li
 import { EngineConfigurationDialog, ProcessingEngineFields, useProcessingEngines } from "./ProcessingEngineFields";
 import { AudioDownloadButton } from "./AudioDownloadButton";
 import { useToast } from "./ui/toast";
+import { AdPlacement } from "./AdPlacement";
+import { useAdMobStatus } from "@/lib/admob";
 import { NotionExportCard } from "./NotionExportCard";
+import { SessionExportButton } from "./SessionExportButton";
+import { SessionContextEditor } from "./SessionContextEditor";
 
 const SummaryPanel = lazy(() => import("./SummaryPanel").then((m) => ({ default: m.SummaryPanel })));
 const MindmapPanel = lazy(() => import("./MindmapPanel").then((m) => ({ default: m.MindmapPanel })));
+const FlashcardPanel = lazy(() => import("./FlashcardPanel").then((m) => ({ default: m.FlashcardPanel })));
 
 export function DetailView({
   recordingId,
@@ -82,6 +88,7 @@ export function DetailView({
       label: docsCount > 0 ? tr("Documentos ({0})", { 0: docsCount }) : tr("Documentos"),
       icon: <Sparkles className="h-4 w-4" />,
     },
+    { id: "estudo", label: "Flashcards", icon: <Layers className="h-4 w-4" /> },
   ], [docsCount, uiLanguage]);
 
   // Mantém a aba Resumo como inicial por padrão, permitindo troca livre
@@ -136,7 +143,7 @@ export function DetailView({
   const hasAudio = Boolean(recording.duration_seconds > 0 && !isMaterialsSession);
 
   return (
-    <div className="liquid-detail mx-auto w-full max-w-5xl space-y-3 px-3 pb-24 pt-3 sm:space-y-5 sm:px-6 sm:pb-16 sm:pt-6 lg:px-8">
+    <div className="liquid-detail liquid-container space-y-3 pb-24 pt-3 sm:space-y-5 sm:pt-6">
       <DetailHeader recording={recording} onDelete={handleDelete} isDeleting={deleteMutation.isPending} />
 
       <div className="space-y-3.5 sm:space-y-6">
@@ -215,8 +222,10 @@ export function DetailView({
                     recordingId={recording.id}
                     documents={recording.documents ?? []}
                   />
+                  <div className="mt-3"><SessionContextEditor key={recording.id} recording={recording} /></div>
                 </div>
               )}
+              {tab === "estudo" && <FlashcardPanel recording={recording} />}
               </Suspense>
             </ErrorBoundary>
             </div>
@@ -233,6 +242,7 @@ export function DetailView({
             documents={recording.documents ?? []}
           />
         )}
+        {(isDraft || isFailed) && <SessionContextEditor recording={recording} />}
       </div>
 
       <TranscribeModal
@@ -268,11 +278,16 @@ function DetailHeader({
     Boolean(recording.original_file_path || recording.file_path || recording.original_filename);
 
   return (
-    <header className="liquid-surface space-y-1.5 rounded-3xl border border-line bg-surface p-3 sm:space-y-2 sm:px-6 sm:py-4">
+    <header className="space-y-2 border-b border-line pb-3 sm:space-y-3 sm:pb-4">
+      <h1 className="liquid-detail-title flex items-start gap-2 font-serif font-semibold tracking-tight text-ink sm:items-center">
+        {recording.icon && <span className="mt-0.5 shrink-0 text-lg sm:mt-0 sm:text-2xl">{recording.icon}</span>}
+        <span className="min-w-0 flex-1">{recording.title}</span>
+      </h1>
+
       <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <StatusBadge status={recording.status} />
-          <span className="hidden text-xs font-medium text-ink-soft sm:inline">
+          <span className="text-xs font-medium text-ink-soft">
             {tr(styleMeta.title)}
           </span>
           {recording.retry_count > 0 && (
@@ -299,23 +314,18 @@ function DetailHeader({
         </div>
       </div>
 
-      <h1 className="flex items-start gap-2 break-words font-serif text-lg font-semibold leading-snug tracking-tight text-ink sm:items-center sm:text-[2rem] sm:leading-tight">
-        {recording.icon && <span className="shrink-0 text-lg sm:text-2xl mt-0.5 sm:mt-0">{recording.icon}</span>}
-        <span className="flex-1 min-w-0">{recording.title}</span>
-      </h1>
-
       <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 text-xs text-ink-soft">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 min-w-0">
           <span className="inline-flex max-w-[13rem] sm:max-w-full min-w-0 items-center gap-1.5 text-xs">
             {recording.execution_mode === "MATERIALS" ? (
               <>
                 <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
-                <span className="truncate">{tr("Sessão por Documentos")}</span>
+                <span className="[overflow-wrap:anywhere]">{tr("Sessão por Documentos")}</span>
               </>
             ) : (
               <>
                 <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
-                <span className="truncate">{recording.original_filename}</span>
+                <span className="[overflow-wrap:anywhere]">{recording.original_filename}</span>
               </>
             )}
           </span>
@@ -337,7 +347,10 @@ function DetailHeader({
             </span>
           )}
         </div>
-        {canDownloadAudio && <AudioDownloadButton recordingId={recording.id} />}
+        <div className="flex flex-wrap items-center gap-2">
+          {canDownloadAudio && <AudioDownloadButton recordingId={recording.id} />}
+          <SessionExportButton recording={recording} />
+        </div>
       </div>
     </header>
   );
@@ -378,7 +391,10 @@ function DraftState({ recording }: { recording: Recording }) {
   const processMutation = useProcessRecording();
   const [style, setStyle] = useState<SummaryStyle>((recording.summary_style as SummaryStyle) || "ABSTRACT");
   const { transcription, generation } = engines;
-  const canProcess = Boolean(engines.settings.data && !engines.settings.error && (isMaterials ? generation : transcription?.configured));
+  const ads = useAdMobStatus();
+  const needsAd = ads.supported && (generation?.id === "hianoter" || (!isMaterials && transcription?.id === "hianoter"));
+  const canProcess = Boolean(engines.settings.data && !engines.settings.error &&
+    (isMaterials ? generation : transcription?.configured) && (!needsAd || ads.working));
 
   const handleStart = async () => {
     if (!canProcess) return;
@@ -403,6 +419,12 @@ function DraftState({ recording }: { recording: Recording }) {
 
   return (
     <section className="space-y-4 sm:space-y-5 rounded-2xl border border-line bg-surface p-4 sm:p-7 shadow-soft">
+      {needsAd && <>
+        <AdPlacement placement="home" />
+        {!ads.working && <p role="status" className="text-sm text-ink-soft">
+          {tr("O rascunho está salvo. Aguarde o anúncio ou escolha outro motor para processar.")}
+        </p>}
+      </>}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -465,7 +487,8 @@ function Transcribing({ recording }: { recording: Recording }) {
   const stage = recording.audio_preprocessing_stage;
   const stageLabel = stage ? { analyzing: tr("Analisando áudio"), enhancing: tr("Aplicando ajustes"), validating: tr("Validando áudio") }[stage] : null;
   const isCloud = Boolean(recording.transcription_provider && recording.transcription_provider !== "local");
-  const modelName = isCloud
+  const isSponsored = recording.transcription_provider === "hianoter";
+  const modelLabel = isSponsored ? tr("API do HiAnoter") : isCloud
     ? (recording.whisper_model || recording.transcription_provider || "Nuvem")
     : (recording.whisper_model || "Whisper Local");
 
@@ -481,10 +504,10 @@ function Transcribing({ recording }: { recording: Recording }) {
             <Sparkles className="h-5 w-5 animate-pulse" />
           </span>
           <div>
-            <h3 className="text-sm sm:text-base font-bold text-ink flex items-center gap-2">
+            <h3 className="text-sm sm:text-base font-bold text-ink flex flex-wrap items-center gap-2">
               <span>{stageLabel ?? (isCloud ? tr("Transcrevendo via Nuvem") : tr("Transcrevendo Localmente"))}</span>
               <span className="rounded-md bg-accent/20 px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold text-accent-ink">
-                {modelName}
+                {modelLabel}
               </span>
             </h3>
             <p className="text-xs text-ink-soft mt-0.5">
@@ -508,7 +531,9 @@ function Transcribing({ recording }: { recording: Recording }) {
       <div className="flex items-center justify-between pt-1 text-[11px] text-ink-faint">
         <span className="flex items-center gap-1.5">
           <span className="flex h-2 w-2 rounded-full bg-accent animate-ping" />
-          {stageLabel ? tr("Preparação no servidor do HiAnoter") : isCloud ? tr("Provedor {0}", { 0: recording.transcription_provider }) : tr("Processamento local")}
+          {stageLabel ? tr("Preparação no servidor do HiAnoter") :
+            isSponsored ? tr("Processamento em nuvem") :
+            isCloud ? tr("Provedor {0}", { 0: recording.transcription_provider }) : tr("Processamento local")}
         </span>
         <span className="font-mono">{pct === 100 ? tr("Concluindo…") : tr("Em andamento")}</span>
       </div>

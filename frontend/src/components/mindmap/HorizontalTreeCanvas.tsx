@@ -21,6 +21,7 @@ import {
   wrapSvgText,
 } from "@/lib/mindmap";
 import { NodeInspectorCard } from "./NodeInspectorCard";
+import { MindmapPaint } from "./MindmapPaint";
 
 export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
   data,
@@ -301,18 +302,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
           }}
           className="overflow-visible w-full h-full pointer-events-none"
         >
-          <defs>
-            <linearGradient id="treeRootGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#0f766e" />
-              <stop offset="100%" stopColor="#115e59" />
-            </linearGradient>
-            <filter id="treeNodeShadow" x="-15%" y="-20%" width="130%" height="150%">
-              <feDropShadow dx="0" dy="4" stdDeviation="6" floodColor="#0f172a" floodOpacity="0.09" />
-            </filter>
-            <filter id="treeRootShadow" x="-20%" y="-25%" width="140%" height="160%">
-              <feDropShadow dx="0" dy="8" stdDeviation="12" floodColor="#0f766e" floodOpacity="0.26" />
-            </filter>
-          </defs>
+          <MindmapPaint prefix="tree" />
 
           {/* Connections anchored cleanly to right -> left card ports */}
           <g className="pointer-events-none">
@@ -328,7 +318,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                       fill="none"
                       stroke={c.color}
                       strokeWidth="6.5"
-                      strokeOpacity="0.12"
+                      strokeOpacity="0.09"
                       strokeLinecap="round"
                     />
                   )}
@@ -336,12 +326,12 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                     d={pathData}
                     fill="none"
                     stroke={c.color}
-                    strokeWidth={c.level === 1 ? 2.8 : 2}
-                    strokeOpacity={c.level === 1 ? 0.85 : 0.65}
+                    strokeWidth={c.level === 1 ? 2.3 : 1.6}
+                    strokeOpacity={c.level === 1 ? 0.78 : 0.62}
                     strokeLinecap="round"
                   />
                   {/* Subtle connection port dot on target edge */}
-                  <circle cx={c.to.x} cy={c.to.y} r="3.2" fill={c.color} />
+                  <circle cx={c.to.x} cy={c.to.y} r="2.5" fill={c.color} />
                 </g>
               );
             })}
@@ -374,9 +364,9 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                       y={-hh - 6}
                       width={n.width + 12}
                       height={n.height + 12}
-                      rx="30"
+                      rx="35"
                       fill="none"
-                      stroke="#14b8a6"
+                      stroke="var(--diagram-root-rim)"
                       strokeWidth="1.5"
                       strokeOpacity={isSelected ? "0.7" : "0.24"}
                     />
@@ -385,17 +375,17 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                       y={-hh}
                       width={n.width}
                       height={n.height}
-                      rx="24"
+                      rx="29"
                       fill="url(#treeRootGrad)"
-                      stroke="#2dd4bf"
-                      strokeWidth={isSelected ? "2.5" : "1.8"}
+                      stroke="var(--diagram-root-rim)"
+                      strokeWidth={isSelected ? "2.5" : "1.5"}
                       filter="url(#treeRootShadow)"
                     />
                     <text
                       x="0"
                       y={-hh + 25}
                       textAnchor="middle"
-                      fill="#99f6e4"
+                      fill="var(--diagram-root-meta)"
                       fontSize="11"
                       fontWeight="700"
                       letterSpacing="1.1"
@@ -410,10 +400,10 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                         x="0"
                         y={lines.length === 1 ? 12 : idx === 0 ? 4 : 24}
                         textAnchor="middle"
-                        fill="#ffffff"
+                        fill="var(--diagram-root-ink)"
                         fontSize="15"
                         fontWeight="800"
-                        fontFamily="serif"
+                        fontFamily="'Fraunces Variable', Georgia, serif"
                         className="pointer-events-none"
                       >
                         {line}
@@ -449,29 +439,28 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                       y={-hh}
                       width={n.width}
                       height={n.height}
-                      rx="16"
-                      fill="var(--diagram-card)"
-                      stroke={n.color}
-                      strokeOpacity={isSelected ? "1" : "0.65"}
-                      strokeWidth={isSelected ? "2.6" : "1.8"}
+                      rx="22"
+                      fill="url(#treeBranchGrad)"
+                      stroke={isSelected ? n.color : "var(--diagram-border)"}
+                      strokeWidth={isSelected ? "2.6" : "1.5"}
                       filter="url(#treeNodeShadow)"
                     />
                     <rect
-                      x={-hw + 2}
-                      y={-hh + 9}
-                      width="5"
-                      height={n.height - 18}
-                      rx="2.5"
+                      x={-hw + 4}
+                      y={-hh + 13}
+                      width="3"
+                      height={n.height - 26}
+                      rx="1.5"
                       fill={n.color}
                     />
                     {n.order !== undefined && (
                       <g transform={`translate(${-hw + 25}, ${-hh + 21})`}>
-                        <circle cx="0" cy="0" r="11.5" fill={n.color} />
+                        <circle cx="0" cy="0" r="11.5" fill="var(--diagram-pill-bg)" stroke={n.color} strokeWidth="1.2" />
                         <text
                           x="0"
                           y="4"
                           textAnchor="middle"
-                          fill="#ffffff"
+                          fill="var(--diagram-ink)"
                           fontSize="11"
                           fontWeight="800"
                           fontFamily="sans-serif"
@@ -490,7 +479,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                         fill="var(--diagram-ink)"
                         fontSize="13.5"
                         fontWeight="700"
-                        fontFamily="serif"
+                        fontFamily="'Fraunces Variable', Georgia, serif"
                         className="pointer-events-none"
                       >
                         {line}
@@ -580,7 +569,7 @@ export const HorizontalTreeCanvas = memo(function HorizontalTreeCanvas({
                     y={-hh}
                     width={n.width}
                     height={n.height}
-                    rx="13"
+                    rx="17"
                     fill="var(--diagram-card-sub)"
                     stroke={isSelected ? n.color : "var(--diagram-border)"}
                     strokeWidth={isSelected ? "2.2" : "1.4"}

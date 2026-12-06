@@ -146,7 +146,7 @@ export function QuickScrollWidget() {
                   )}
                 >
                   <ChevronRight className="h-3 w-3 text-ink-faint group-hover:text-accent-ink shrink-0" />
-                  <span className="truncate">{h.text}</span>
+                  <span className="[overflow-wrap:anywhere]">{h.text}</span>
                 </button>
               ))
             ) : (

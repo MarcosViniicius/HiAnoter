@@ -11,6 +11,7 @@ automaticamente quando voltarem a ser necessários.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..config import get_settings
 
@@ -27,6 +29,11 @@ logger = logging.getLogger("hinoter.models_cache")
 
 USAGE_FILENAME = ".usage.json"
 _write_lock = threading.Lock()
+_removal_lock = asyncio.Lock()
+
+
+class ModelInUse(RuntimeError):
+    pass
 
 
 def models_dir() -> Path:
@@ -90,6 +97,8 @@ def discover() -> dict[str, Path]:
     if not base.exists():
         return found
     for child in base.iterdir():
+        if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+            continue
         name = child.name
         if child.is_dir() and name.startswith("models--"):
             repo = name.split("--")[-1]  # ex.: faster-whisper-small
@@ -111,7 +120,7 @@ def _size_of(path: Path) -> int:
     total = 0
     for p in path.rglob("*"):
         try:
-            if p.is_file():
+            if not p.is_symlink() and p.is_file():
                 total += p.stat().st_size
         except OSError:
             continue
@@ -136,6 +145,61 @@ def _loaded_keys() -> set[str]:
         return loaded_model_keys()
     except Exception:  # noqa: BLE001
         return set()
+
+
+def _models_busy() -> bool:
+    from ..queue import queue
+    from .transcription import model_cache_busy
+
+    return queue.has_work() or model_cache_busy()
+
+
+async def list_models() -> list[dict]:
+    models = discover()
+    usage = load_usage()
+    busy = _models_busy()
+    loaded = _loaded_keys()
+    return await asyncio.to_thread(lambda: [
+        {"key": key, "bytes": _size_of(path), "last_used": usage.get(key), "in_use": busy or key in loaded}
+        for key, path in sorted(models.items())
+    ])
+
+
+def _delete_quarantined_model(path: Path) -> int:
+    size = _size_of(path)
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    return size
+
+
+async def remove_model(key: str) -> dict:
+    async with _removal_lock:
+        base = models_dir().resolve()
+        path = discover().get(key)
+        if path is None or path.resolve().parent != base or path.is_symlink():
+            raise FileNotFoundError(key)
+        if _models_busy() or key in _loaded_keys():
+            raise ModelInUse(key)
+        # Detach the cache entry before yielding so a new job can safely re-download it.
+        quarantine = base / f".remove-model-{uuid4().hex}"
+        path.rename(quarantine)
+        try:
+            freed = await asyncio.to_thread(_delete_quarantined_model, quarantine)
+        except OSError:
+            if not path.exists() and quarantine.exists():
+                quarantine.rename(path)
+            raise
+        with _write_lock:
+            usage = load_usage()
+            if key in usage and not path.exists():
+                del usage[key]
+                try:
+                    _write_usage(usage)
+                except OSError:
+                    pass
+        return {"key": key, "freed_bytes": freed}
 
 
 async def evict_unused(
@@ -171,8 +235,6 @@ async def evict_unused(
     if extra_keep:
         keep |= extra_keep
 
-    base_resolved = base.resolve()
-
     def _last_used(key: str, path: Path) -> float:
         val = usage.get(key)
         if val is not None:
@@ -207,24 +269,13 @@ async def evict_unused(
 
     for key, path, _last in candidates:
         try:
-            if not str(path.resolve()).startswith(str(base_resolved)):
-                continue
-            size = _size_of(path)
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
+            size = (await remove_model(key))["freed_bytes"]
             result["removed"].append(key)
             result["freed_bytes"] += size
             logger.info("[models] removido modelo sem uso: %s (%.1f MB)", key, size / 1_048_576)
+        except ModelInUse:
+            result["kept"].append(key)
         except OSError as exc:
             logger.warning("[models] nao consegui remover %s: %s", key, exc)
 
-    if result["removed"]:
-        with _write_lock:
-            remaining = {k: v for k, v in load_usage().items() if k not in result["removed"]}
-            try:
-                _write_usage(remaining)
-            except OSError:
-                pass
     return result

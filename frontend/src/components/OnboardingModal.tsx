@@ -2,7 +2,7 @@ import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowRight, Upload, User, X } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { buildPatch, useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { api } from "@/lib/api";
@@ -12,6 +12,7 @@ import { DefaultEngineSettings } from "./DefaultEngineSettings";
 import { getSummaryAiChoices, getTranscriptionChoices, settingsValues } from "@/lib/engine-choices";
 import { UsageModeOptions, type UsageMode } from "./UsageModeOptions";
 import { InterfaceLanguageSelect } from "./InterfaceLanguageSelect";
+import { AutoCompactionControl } from "./AutoCompactionControl";
 
 export function OnboardingModal({ open, onClose, isReview = false }: {
   open: boolean;
@@ -33,6 +34,9 @@ export function OnboardingModal({ open, onClose, isReview = false }: {
   const nameId = useId();
   const busy = updateSettings.isPending || importing;
   const stored = settingsValues(data);
+  const supportsAutoCompaction = "auto_compact_days" in stored;
+  const audioFormats = useQuery({ queryKey: ["audio-formats"], queryFn: api.audioFormats, staleTime: 60_000,
+    enabled: open && step === "preferences" && supportsAutoCompaction, retry: false });
   const available = data?.sponsored_available === true;
   const legacySponsored = stored.usage_mode === "sponsored";
   const sponsoredAudio = stored.default_transcription_provider ? stored.default_transcription_provider === "hianoter" : legacySponsored;
@@ -182,6 +186,9 @@ export function OnboardingModal({ open, onClose, isReview = false }: {
                   disabled={busy}
                   preset={mode === "sponsored" ? "sponsored" : "own"}
                 />
+                {supportsAutoCompaction && audioFormats.data?.storage_formats?.length !== 0 && <AutoCompactionControl
+                  value={values.auto_compact_days} onChange={value => setValue("auto_compact_days", value)}
+                  disabled={busy} onboarding />}
               </>
             )}
             {error && <p role="alert" className="text-sm text-danger-fg">{error}</p>}

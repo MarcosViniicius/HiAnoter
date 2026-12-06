@@ -5,13 +5,100 @@ const { artifacts } = require('./runtime.cjs');
 
 (async () => {
   await runCase({ mobile: true, configure: context => context.addInitScript(() => {
+    localStorage.setItem('hinoter_theme', 'dark');
+  }) }, async ({ page, context }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await openAppSettings(page);
+    const settings = page.getByRole('region', { name: 'Configurações', exact: true });
+    const audio = settings.getByLabel('Padrão de transcrição', { exact: true });
+    const ai = settings.getByLabel('Padrão de geração com IA', { exact: true });
+
+    const checkGuide = async (field, url, text) => {
+      await field.waitFor();
+      const id = await field.getAttribute('aria-describedby');
+      assert.ok(id, 'the input is associated with its provider instructions');
+      const help = page.locator(`[id=${JSON.stringify(id)}]`);
+      assert.match(await help.innerText(), text);
+      const link = help.locator('..').getByRole('link');
+      if (!url) {
+        assert.equal(await link.count(), 0);
+        return;
+      }
+      assert.equal(await link.getAttribute('href'), url);
+      assert.equal(await link.getAttribute('target'), '_blank');
+      assert.match(await link.getAttribute('rel'), /\bnoopener\b/);
+    };
+
+    for (const [id, name, url, instructions] of [
+      ['openrouter', 'OpenRouter', 'https://openrouter.ai/keys', /clique em Create/],
+      ['openai', 'OpenAI', 'https://platform.openai.com/api-keys', /Create new secret key/],
+      ['groq', 'Groq', 'https://console.groq.com/keys', /escolha seu projeto/],
+    ]) {
+      await chooseOption(audio, id);
+      await checkGuide(settings.getByLabel(`Chave de API · ${name}`, { exact: true }), url, instructions);
+    }
+    const groq = settings.getByRole('link', { name: 'Obter chave no GroqCloud' });
+    await groq.focus();
+    assert.ok(await groq.evaluate(link => link === document.activeElement));
+    const tapTarget = await groq.boundingBox();
+    assert.ok(tapTarget.height >= 44 && tapTarget.x >= 0 && tapTarget.x + tapTarget.width <= 320);
+    for (const name of ['Exportações & Backups', 'Salvar Configurações']) {
+      assert.ok(await settings.getByRole('button', { name, exact: true }).evaluate(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }), `${name} must stay above the focused form card`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'api-key-help-mobile.png'), animations: 'disabled' });
+    await context.route('https://console.groq.com/keys', route => route.fulfill({ body: 'GroqCloud' }));
+    const [panel] = await Promise.all([page.waitForEvent('popup'), groq.press('Enter')]);
+    await panel.waitForURL('https://console.groq.com/keys');
+    await panel.close();
+    await settings.waitFor();
+
+    const generationKey = settings.getByLabel('Chave de API', { exact: true });
+    await chooseOption(ai, 'gemini');
+    await checkGuide(generationKey, 'https://aistudio.google.com/app/apikey', /escolha um projeto/);
+    await chooseOption(ai, 'freellmapi');
+    assert.equal(await generationKey.count(), 0);
+    await settings.getByRole('button', { name: /Servidor externo/ }).click();
+    await settings.getByLabel('URL da API', { exact: true }).fill('https://llm.example.test/instance/v1?temp=example');
+    await checkGuide(generationKey, 'https://llm.example.test/instance/', /chave unificada/);
+    await chooseOption(ai, 'custom');
+    await checkGuide(generationKey, 'https://docs.ollama.com/api/authentication', /Ollama local/);
+    await settings.getByLabel('URL da API', { exact: true }).fill('https://api.deepseek.com/v1');
+    await checkGuide(generationKey, 'https://platform.deepseek.com/api_keys', /DeepSeek/);
+    await settings.getByLabel('URL da API', { exact: true }).fill('https://api.example.test/v1');
+    await checkGuide(generationKey, null, /peça uma ao administrador/);
+
+    await checkGuide(settings.getByLabel('Token de integração do Notion', { exact: true }),
+      'https://www.notion.so/profile/integrations', /conexão interna/);
+    await chooseOption(audio, 'local');
+    await settings.getByText('O Whisper Local usa um modelo baixado no aparelho e dispensa chave de API.').waitFor();
+
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await chooseOption(settings.getByLabel('Idioma da interface', { exact: true }), 'en');
+    const english = page.getByRole('region', { name: 'Settings', exact: true });
+    await english.getByText(/Local Whisper uses a model downloaded/).waitFor();
+    await checkGuide(english.getByLabel('Notion integration token', { exact: true }),
+      'https://www.notion.so/profile/integrations', /Create an internal connection/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await english.getByRole('button', { name: /^Light\b/ }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await english.getByRole('link', { name: 'Create a Notion integration' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(artifacts, 'api-key-help-desktop.png'), animations: 'disabled' });
+    console.log('PASS: localized API key instructions and provider dashboards on mobile, tablet and desktop');
+  });
+
+  await runCase({ mobile: true, configure: context => context.addInitScript(() => {
     window.notificationRequests = 0;
     Object.defineProperty(Notification, 'permission', { get: () => window.notificationRequests ? 'denied' : 'default' });
     Notification.requestPermission = async () => { window.notificationRequests++; return 'denied'; };
   }) }, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await openAppSettings(page);
-    const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
+    const settings = page.getByRole('region', { name: 'Configurações', exact: true });
     const engine = settings.getByLabel('Padrão de transcrição');
     await engine.scrollIntoViewIfNeeded();
     await engine.press('ArrowDown');
@@ -101,13 +188,13 @@ const { artifacts } = require('./runtime.cjs');
     assert.equal(calls.filter(call => call.method === 'PATCH').length, 1);
 
     await openAppSettings(page);
-    const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
+    const settings = page.getByRole('region', { name: 'Configurações', exact: true });
     await chooseOption(settings.getByLabel('Padrão de transcrição'), 'local');
     await chooseOption(settings.getByLabel('Padrão de geração com IA'), 'gemini');
     await settings.getByLabel('Chave de API', { exact: true }).fill('test-gemini-credential');
     await settings.getByRole('button', { name: 'Salvar Configurações', exact: true }).click();
     await page.getByText('Configurações salvas com sucesso.', { exact: true }).waitFor();
-    await settings.getByRole('button', { name: 'Fechar configurações', exact: true }).click();
+    await page.getByRole('button', { name: 'Voltar das configurações', exact: true }).click();
     const menu = await openMenu(page);
     await menu.getByRole('button', { name: 'Início', exact: true }).click();
     await page.locator('[data-ad-placement="home"]').waitFor({ state: 'attached' });
@@ -157,6 +244,11 @@ const { artifacts } = require('./runtime.cjs');
       await page.screenshot({ path: path.join(artifacts, 'workspace-home-' + device + '.png'), animations: 'disabled' });
 
       const menu = await openMenu(page);
+      await menu.waitFor();
+      const menuBox = await menu.boundingBox();
+      const viewport = page.viewportSize();
+      assert.ok(menuBox && Math.abs(menuBox.width - viewport.width) < 2 && Math.abs(menuBox.height - viewport.height) < 2,
+        "the menu fills the viewport on desktop and mobile");
       const theme = menu.getByRole('switch', { name: 'Tema escuro' });
       assert.equal(await theme.getAttribute('aria-checked'), 'true');
       await theme.click();
@@ -269,10 +361,10 @@ const { artifacts } = require('./runtime.cjs');
     for (const [width, height] of [[768, 1024], [1024, 768]]) {
       await page.setViewportSize({ width, height });
       await openAppSettings(page);
-      const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
+      const settings = page.getByRole('region', { name: 'Configurações', exact: true });
       assert.ok(await settings.evaluate(panel => panel.scrollWidth <= panel.clientWidth));
       await page.screenshot({ path: path.join(artifacts, `liquid-settings-${width}.png`), animations: 'disabled' });
-      await settings.getByRole('button', { name: 'Fechar configurações' }).click();
+      await page.getByRole('button', { name: 'Voltar das configurações' }).click();
     }
 
     const menu = await openMenu(page);

@@ -16,6 +16,7 @@ from ..config import get_settings
 from ..database import async_session
 from ..events import hub
 from ..models import Recording, RecordingStatus, SummaryVersion, new_id
+from .document_processors.vision import snapshot_document
 from .summarize import (
     generate_standalone_mindmap,
     summarize_materials,
@@ -125,7 +126,9 @@ async def run_summary_job(
                     additional_instructions=additional_instructions,
                     llm_provider=llm_provider,
                 )
-            effective_model = str(get_settings().get_effective_llm_config(llm_provider)["model"])
+            effective = None
+            if not result.get("generation_model") or not result.get("generation_provider"):
+                effective = get_settings().get_effective_llm_config(llm_provider)
             sv_id = new_id()
             db.add(
                 SummaryVersion(
@@ -134,7 +137,8 @@ async def run_summary_job(
                     transcription_version_id=transcription_version_id,
                     version_number=next_version,
                     style=style,
-                    model_name=effective_model,
+                    model_name=result.get("generation_model") or effective["model"],
+                    provider=result.get("generation_provider") or effective["provider"],
                     summary_markdown=result["summary_markdown"],
                     mindmap_json=result.get("mindmap_json"),
                     action_items=result["action_items"],
@@ -199,14 +203,7 @@ async def gather_and_run_summary(
             raw_text = rec.raw_transcript or ""
             segments = rec.transcript_segments or []
 
-        docs = [
-            {
-                "filename": d.filename,
-                "doc_type": d.doc_type,
-                "content_text": d.content_text or f"[{d.doc_type.upper()}: {d.filename}]",
-            }
-            for d in (rec.documents or [])
-        ]
+        docs = [snapshot_document(doc) for doc in rec.documents]
         is_materials_only = rec.execution_mode == "MATERIALS" or (
             not raw_text.strip() and bool(docs)
         )

@@ -11,6 +11,7 @@ import type {
   UploadResponse,
 } from "@/types";
 import { resolveApiBase } from "@/lib/native";
+import type { ChartEntry, Flashcard, MindmapNode, Project, ProjectGroup, SessionContext } from "@/types";
 
 const TOKEN_KEY = "hinoter_token";
 const LOCK_ON_START_KEY = "hinoter_lock_on_start";
@@ -84,7 +85,7 @@ function mergeAuthHeaders(init?: RequestInit): RequestInit {
   return { ...init, headers };
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -92,8 +93,8 @@ class ApiError extends Error {
   }
 }
 
-async function http<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${resolveApiBase()}${url}`, mergeAuthHeaders(init));
+async function http<T>(url: string, init?: RequestInit, base = resolveApiBase()): Promise<T> {
+  const resp = await fetch(`${base}${url}`, mergeAuthHeaders(init));
   if (resp.status === 401) {
     const interruptedUpload = init?.method === "POST" && init.body instanceof FormData && url.startsWith("/api/recordings/");
     window.dispatchEvent(new CustomEvent("hinoter:unauthorized", { detail: { interruptedUpload } }));
@@ -118,7 +119,29 @@ async function http<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+function jsonRequest(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
 export const api = {
+  projects: () => http<Project[]>("/api/library/projects"),
+  projectGroups: () => http<ProjectGroup[]>("/api/library/groups"),
+  createProjectGroup: (name: string) => http<ProjectGroup>("/api/library/groups", jsonRequest("POST", { name })),
+  saveProject: (id: string, project: Pick<Project, "name" | "group_id" | "glossary">) =>
+    http<Project>(id ? `/api/library/projects/${id}` : "/api/library/projects", jsonRequest(id ? "PUT" : "POST", project)),
+  updateSession: (id: string, values: SessionContext & { mindmap?: MindmapNode | null; chart?: ChartEntry[] | null }) =>
+    http<Recording>(`/api/library/sessions/${id}`, jsonRequest("PATCH", values)),
+  flashcards: (id: string) => http<Flashcard[]>(`/api/library/sessions/${id}/cards`),
+  generateFlashcards: (id: string, llmProvider?: string) => http<Flashcard[]>(`/api/library/sessions/${id}/cards/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ llm_provider: llmProvider }),
+  }),
+  saveFlashcard: (recordingId: string, cardId: string, values: Pick<Flashcard, "front" | "back">) =>
+    http<Flashcard>(cardId ? `/api/library/cards/${cardId}` : `/api/library/sessions/${recordingId}/cards`, jsonRequest(cardId ? "PUT" : "POST", values)),
+  reviewFlashcard: (cardId: string, rating: "again" | "good" | "easy") =>
+    http<Flashcard>(`/api/library/cards/${cardId}/review?rating=${rating}`, { method: "POST" }),
+  deleteFlashcard: (cardId: string) => http<void>(`/api/library/cards/${cardId}`, { method: "DELETE" }),
   health: () => http<Health>("/api/health"),
 
   // ---------------------------------------------------------------- autenticação
@@ -140,6 +163,10 @@ export const api = {
 
   // ---------------------------------------------------------------- armazenamento
   storageUsage: () => http<import("@/types").StorageUsage>("/api/storage/usage"),
+  audioFormats: () => http<import("@/types").AudioFormats>("/api/storage/audio-formats"),
+  storageModels: () => http<{ models: import("@/types").StoredModel[] }>("/api/storage/models"),
+  removeStoredModel: (key: string) =>
+    http<{ key: string; freed_bytes: number }>(`/api/storage/models/${encodeURIComponent(key)}`, { method: "DELETE" }),
   storageCompact: (targetFormat?: string) =>
     http<import("@/types").StorageCompactResult>("/api/storage/compact", {
       method: "POST",
@@ -151,17 +178,22 @@ export const api = {
       }),
     }),
 
-  recordings: (params?: { q?: string; limit?: number; offset?: number }) => {
+  recordings: (params?: { q?: string; limit?: number; offset?: number; project_id?: string; group_id?: string;
+    start_date?: string; end_date?: string; status_filter?: string; materials_only?: boolean }) => {
     const query = new URLSearchParams();
     if (params?.q) query.set("q", params.q);
     if (params?.limit != null) query.set("limit", String(params.limit));
     if (params?.offset != null) query.set("offset", String(params.offset));
+    for (const key of ["project_id", "group_id", "start_date", "end_date", "status_filter", "materials_only"] as const) {
+      if (params?.[key]) query.set(key, String(params[key]));
+    }
     const qs = query.toString() ? `?${query.toString()}` : "";
     return http<Recording[]>(`/api/recordings${qs}`);
   },
   recording: (id: string, signal?: AbortSignal) => http<Recording>(`/api/recordings/${id}`, { signal }),
   audioUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio`),
-  audioDownloadUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio/download`),
+  audioDownloadUrl: (id: string, format: import("@/types").AudioDownloadFormat = "original") =>
+    withToken(`${resolveApiBase()}/api/recordings/${id}/audio/download${format === "original" ? "" : `?format=${encodeURIComponent(format)}`}`),
   cancelTranscription: (id: string) => http<Recording>(`/api/recordings/${id}/transcription/cancel`, { method: "POST" }),
   streamUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/stream`),
   eventsStreamUrl: () => withToken(`${resolveApiBase()}/api/recordings/events/stream`),
@@ -182,10 +214,13 @@ export const api = {
       language?: string;
       audioPreprocessing?: boolean;
       onProgress?: (pct: number, loaded: number, total: number) => void;
+      sessionContext?: SessionContext;
+      continuationFiles?: File[];
     },
   ): Promise<UploadResponse> {
     const form = new FormData();
     form.append("file", file);
+    for (const part of options?.continuationFiles ?? []) form.append("audio_parts", part);
 
     const query = new URLSearchParams();
     if (options?.title) query.set("title", options.title);
@@ -196,6 +231,10 @@ export const api = {
     if (options?.whisperModel) query.set("whisper_model", options.whisperModel);
     if (options?.language !== undefined) query.set("language", options.language);
     if (options?.audioPreprocessing) query.set("audio_preprocessing", "true");
+    const context = options?.sessionContext;
+    if (context?.project_id) query.set("project_id", context.project_id);
+    if (context?.transcription_context) form.append("transcription_context", context.transcription_context);
+    if (context?.transcription_terms) form.append("transcription_terms", context.transcription_terms);
     const queryString = query.toString() ? `?${query.toString()}` : "";
     const endpoint = `/api/recordings/upload${queryString}`;
 
@@ -244,6 +283,32 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  uploadOfflineCapture: (base: string, id: string, audio: File, attachments: File[],
+    notes: Array<{ filename: string; doc_type: string; content_text: string }>, settings: Record<string, string>,
+    continuationFiles: File[] = []) => {
+    const { transcription_context, transcription_terms, ...parameters } = settings;
+    const query = new URLSearchParams({ ...parameters, deferred: "true", offline_id: id });
+    const body = new FormData();
+    body.append("file", audio);
+    for (const part of continuationFiles) body.append("audio_parts", part);
+    for (const file of attachments) body.append("attachments", file);
+    if (transcription_context) body.append("transcription_context", transcription_context);
+    if (transcription_terms) body.append("transcription_terms", transcription_terms);
+    body.append("notes_json", JSON.stringify(notes));
+    return http<UploadResponse>(`/api/recordings/upload?${query}`, { method: "POST", body }, base);
+  },
+
+  processOfflineCapture: (base: string, id: string, {
+    summary_style, transcription_provider, whisper_model, llm_provider, language, audio_preprocessing,
+  }: Record<string, string>) =>
+    http<Recording>(`/api/recordings/${id}/process`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        summary_style, transcription_provider, whisper_model, llm_provider, language, audio_preprocessing, only_draft: true,
+      }),
+    }, base),
+
   process: (id: string, payload?: { summary_style?: string; transcription_provider?: string; whisper_model?: string; llm_provider?: string; language?: string; audio_preprocessing?: boolean }) =>
     http<Recording>(`/api/recordings/${id}/process`, {
       method: "POST",
@@ -283,6 +348,13 @@ export const api = {
 
   documents: (recordingId: string) =>
     http<RecordingDocument[]>(`/api/recordings/${recordingId}/documents`),
+
+  originalDocument: async (recordingId: string, docId: string) => {
+    const url = `${resolveApiBase()}/api/recordings/${encodeURIComponent(recordingId)}/documents/${encodeURIComponent(docId)}/original`;
+    const response = await fetch(url, mergeAuthHeaders());
+    if (!response.ok) throw new ApiError(response.status, `HTTP ${response.status}`);
+    return response.blob();
+  },
 
   documentManifest: (recordingId: string, docId: string) =>
     http<import("@/types").DocumentManifest>(`/api/recordings/${recordingId}/documents/${docId}/manifest`),

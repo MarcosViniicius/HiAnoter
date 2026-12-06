@@ -16,7 +16,7 @@ import {
 import { useGenerateMindmap } from "@/hooks/queries";
 import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
-import type { MindmapNode, Recording } from "@/types";
+import type { ChartEntry, MindmapNode, Recording } from "@/types";
 import { RadialMindmapCanvas } from "./mindmap/RadialMindmapCanvas";
 import { HorizontalTreeCanvas } from "./mindmap/HorizontalTreeCanvas";
 import { OutlineView } from "./mindmap/OutlineView";
@@ -24,6 +24,7 @@ import { MermaidStudioView } from "./mindmap/MermaidStudioView";
 import { MINDMAP_COLORS, normalizeMindmap } from "@/lib/mindmap";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { EngineConfigurationDialog, GenerationEngineField, useProcessingEngines } from "./ProcessingEngineFields";
+import { VisualizationEditor } from "./mindmap/VisualizationEditor";
 
 export const MindmapPanel = memo(function MindmapPanel({
   recording,
@@ -34,13 +35,14 @@ export const MindmapPanel = memo(function MindmapPanel({
   const [viewMode, setViewMode] = useState<"radial" | "horizontal" | "chart" | "outline" | "mermaid">("radial");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [choosingEngine, setChoosingEngine] = useState(false);
+  const [editing, setEditing] = useState<"mindmap" | "chart" | null>(null);
   const engines = useProcessingEngines({ generation: recording.llm_provider }, false);
   const panelRef = useRef<HTMLDivElement>(null);
   const closeFullscreen = () => {
     setIsFullscreen(false);
     requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>("[data-map-fullscreen]")?.focus({ preventScroll: true }));
   };
-  useFocusTrap(isFullscreen && !engines.configuration, panelRef, closeFullscreen);
+  useFocusTrap(isFullscreen && !engines.configuration && !editing, panelRef, closeFullscreen);
   useEffect(() => {
     if (!isFullscreen) return;
     const previous = document.body.style.overflow;
@@ -56,9 +58,12 @@ export const MindmapPanel = memo(function MindmapPanel({
 
   const effectiveMindmapJson = recording.mindmap_json || activeSv?.mindmap_json;
   const effectiveSummaryMarkdown = recording.summary_markdown || activeSv?.summary_markdown;
+  const customMap = recording.visual_overrides?.mindmap;
+  const customChart = recording.visual_overrides?.chart;
 
   // Parse mindmap from recording
   const mindmapData: MindmapNode | null = useMemo(() => {
+    if (customMap) return normalizeMindmap(customMap);
     // 1. Check if mindmap_json is a rich, valid mindmap (more than 1 branch)
     if (effectiveMindmapJson) {
       try {
@@ -94,7 +99,12 @@ export const MindmapPanel = memo(function MindmapPanel({
     }
 
     return null;
-  }, [recording.id, effectiveMindmapJson, effectiveSummaryMarkdown, recording.title]);
+  }, [recording.id, effectiveMindmapJson, effectiveSummaryMarkdown, recording.title, customMap]);
+  const visualMap = mindmapData ?? { name: recording.title, subbranches: [] };
+  const automaticChart = (visualMap.subbranches ?? []).map((branch) => ({ name: branch.name, value: countNodes(branch) }));
+  const editor = editing && <VisualizationEditor recordingId={recording.id} mode={editing} map={visualMap}
+    chart={customChart ?? automaticChart} customized={editing === "mindmap" ? Boolean(customMap) : Boolean(customChart)}
+    onClose={() => setEditing(null)} />;
 
   const handleGenerate = () => {
     const provider = engines.generation?.id;
@@ -103,7 +113,7 @@ export const MindmapPanel = memo(function MindmapPanel({
     }
   };
 
-  if (!mindmapData) {
+  if (!mindmapData && !customChart) {
     return (
       <div className="flex flex-col items-center justify-center gap-6 rounded-3xl border-2 border-dashed border-accent/30 bg-surface/80 p-8 sm:p-12 text-center animate-fade-in shadow-soft">
         <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-accent text-white shadow-soft">
@@ -124,9 +134,14 @@ export const MindmapPanel = memo(function MindmapPanel({
             <Sparkles className="h-4 w-4" />
             {tr("Gerar Mapa Mental com IA")}
           </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="surface" className="min-h-11" onClick={() => setEditing("mindmap")}>{tr("Criar mapa manualmente")}</Button>
+            <Button variant="surface" className="min-h-11" onClick={() => { setViewMode("chart"); setEditing("chart"); }}>{tr("Editar dados do gráfico")}</Button>
+          </div>
         </div>
         {generateMindmapMutation.error && <p role="alert" className="text-sm text-danger-fg">{generateMindmapMutation.error.message}</p>}
         <EngineConfigurationDialog engines={engines} />
+        {editor}
       </div>
     );
   }
@@ -144,15 +159,16 @@ export const MindmapPanel = memo(function MindmapPanel({
     >
       {/* Mindmap Toolbar */}
       <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 border-b border-line pb-3 xl:grid-cols-[auto_minmax(0,1fr)_auto]">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
+          <h2 className="liquid-section-title flex items-center gap-2 text-ink">
             <BrainCircuit className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
             {tr("Mapa mental")}
           </h2>
 
-          <div aria-label={tr("Modo do mapa")} role="group" className="col-span-2 row-start-2 flex min-w-0 flex-wrap gap-1 rounded-xl border border-line bg-surface2 p-1 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-max">
+          <div aria-label={tr("Modo do mapa")} role="group" className="liquid-segmented col-span-2 row-start-2 flex min-w-0 flex-wrap gap-1 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-max">
             <button
               type="button"
               onClick={() => setViewMode("radial")}
+              aria-pressed={viewMode === "radial"}
               className={cn(
                 "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "radial"
@@ -166,6 +182,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             <button
               type="button"
               onClick={() => setViewMode("horizontal")}
+              aria-pressed={viewMode === "horizontal"}
               className={cn(
                 "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "horizontal"
@@ -179,6 +196,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             <button
               type="button"
               onClick={() => setViewMode("chart")}
+              aria-pressed={viewMode === "chart"}
               className={cn(
                 "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "chart"
@@ -192,6 +210,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             <button
               type="button"
               onClick={() => setViewMode("outline")}
+              aria-pressed={viewMode === "outline"}
               className={cn(
                 "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "outline"
@@ -205,6 +224,7 @@ export const MindmapPanel = memo(function MindmapPanel({
             <button
               type="button"
               onClick={() => setViewMode("mermaid")}
+              aria-pressed={viewMode === "mermaid"}
               className={cn(
                 "flex min-h-11 sm:min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition-colors xl:flex-initial",
                 viewMode === "mermaid"
@@ -250,6 +270,13 @@ export const MindmapPanel = memo(function MindmapPanel({
         </div>
       </div>
 
+      <div className="flex flex-wrap gap-2">
+        <Button variant="surface" size="sm" className="min-h-11"
+          onClick={() => setEditing(viewMode === "chart" ? "chart" : "mindmap")}>
+          {tr(viewMode === "chart" ? "Editar dados do gráfico" : "Editar mapa mental")}
+        </Button>
+      </div>
+      {editor}
       {generateMindmapMutation.error && <p role="alert" className="text-sm text-danger-fg">{generateMindmapMutation.error.message}</p>}
       {choosingEngine && <div className="flex flex-wrap items-end gap-3 rounded-xl border border-line p-3">
         <div className="min-w-0 flex-1 basis-56">
@@ -264,7 +291,7 @@ export const MindmapPanel = memo(function MindmapPanel({
       <div className={cn("relative w-full overflow-hidden rounded-2xl", isFullscreen && "flex-1 min-h-0 overflow-y-auto overscroll-contain")}>
         {viewMode === "radial" && (
           <RadialMindmapCanvas
-            data={mindmapData}
+            data={visualMap}
             title={recording.title}
             icon={recording.icon || "🧠"}
             fullscreen={isFullscreen}
@@ -273,7 +300,7 @@ export const MindmapPanel = memo(function MindmapPanel({
 
         {viewMode === "horizontal" && (
           <HorizontalTreeCanvas
-            data={mindmapData}
+            data={visualMap}
             title={recording.title}
             icon={recording.icon || "🧠"}
             fullscreen={isFullscreen}
@@ -282,21 +309,22 @@ export const MindmapPanel = memo(function MindmapPanel({
 
         {viewMode === "chart" && (
           <TopicDistributionChart
-            data={mindmapData}
+            data={visualMap}
+            entries={customChart}
             actionItemsCount={recording.action_items?.length ?? 0}
           />
         )}
 
         {viewMode === "outline" && (
           <OutlineView
-            data={mindmapData}
+            data={visualMap}
             icon={recording.icon || "📚"}
           />
         )}
 
         {viewMode === "mermaid" && (
           <MermaidStudioView
-            data={mindmapData}
+            data={visualMap}
             title={recording.title}
           />
         )}
@@ -318,92 +346,89 @@ function maxDepth(node: MindmapNode, depth = 1): number {
 
 function TopicDistributionChart({
   data,
+  entries,
   actionItemsCount,
 }: {
   data: MindmapNode;
+  entries?: ChartEntry[];
   actionItemsCount: number;
 }) {
   useUiLanguage();
   const branches = data.subbranches ?? [];
-  const stats = branches.map((branch, idx) => ({
-    branch,
-    weight: countNodes(branch),
-    color: branch.color || MINDMAP_COLORS[idx % MINDMAP_COLORS.length],
+  const stats = (entries ?? branches.map((branch) => ({ name: branch.name, value: countNodes(branch) }))).map((entry, idx) => ({
+    branch: entries ? { name: entry.name, subbranches: [] } : branches[idx],
+    weight: entry.value,
+    color: (!entries && branches[idx].color) || MINDMAP_COLORS[idx % MINDMAP_COLORS.length],
   }));
   const totalWeight = stats.reduce((sum, item) => sum + item.weight, 0) || 1;
   const maxWeight = Math.max(...stats.map((item) => item.weight), 1);
   const depth = maxDepth(data);
+  const metrics = [
+    { label: "Eixos principais", value: branches.length },
+    { label: "Conceitos mapeados", value: branches.reduce((total, branch) => total + countNodes(branch), 0) },
+    { label: "Profundidade", value: depth },
+    { label: "Itens de ação", value: actionItemsCount },
+  ];
 
   return (
-    <div className="space-y-5 rounded-2xl border border-line bg-paper/70 p-4 sm:p-6">
-      {/* KPI strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="rounded-xl border border-line bg-surface p-3">
-          <p className="text-[11px] font-medium text-ink-soft">{tr("Eixos principais")}</p>
-          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{branches.length}</p>
-        </div>
-        <div className="rounded-xl border border-line bg-surface p-3">
-          <p className="text-[11px] font-medium text-ink-soft">{tr("Conceitos mapeados")}</p>
-          <p className="mt-1 font-mono text-xl font-bold text-accent-ink tabular-nums">{totalWeight}</p>
-        </div>
-        <div className="rounded-xl border border-line bg-surface p-3">
-          <p className="text-[11px] font-medium text-ink-soft">{tr("Profundidade")}</p>
-          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{depth}</p>
-        </div>
-        <div className="rounded-xl border border-line bg-surface p-3">
-          <p className="text-[11px] font-medium text-ink-soft">{tr("Itens de ação")}</p>
-          <p className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">{actionItemsCount}</p>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <dl className="liquid-chart-metrics grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-paper sm:grid-cols-4">
+        {metrics.map(({ label, value }) => (
+          <div key={label} className="flex min-w-0 flex-col-reverse gap-1 px-3 py-2.5 sm:px-4 sm:py-3">
+            <dt className="text-xs font-medium text-ink-soft [overflow-wrap:anywhere]">{tr(label)}</dt>
+            <dd className="font-serif text-xl font-semibold leading-none text-ink tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
 
       {/* Horizontal proportional bar chart */}
-      <div className="space-y-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+      <div className="liquid-surface space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h3 className="font-serif text-xl font-semibold leading-tight text-ink">
             {tr("Distribuição de tópicos")}
           </h3>
-          <span className="text-[11px] text-ink-faint">
+          <span className="text-xs text-ink-soft">
             {tr("Proporção de pontos por tema")}
           </span>
         </div>
 
         {/* Segmented stacked bar */}
-        <div className="flex h-3 w-full overflow-hidden rounded-full bg-subtle gap-0.5">
+        <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
           {stats.map((item, idx) => (
             <div
               key={idx}
               style={{
-                width: `${Math.max(4, (item.weight / totalWeight) * 100)}%`,
+                width: `${(item.weight / totalWeight) * 100}%`,
                 backgroundColor: item.color,
               }}
               title={`${item.branch.name}: ${Math.round((item.weight / totalWeight) * 100)}%`}
-              className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
+              className="liquid-chart-bar h-full first:rounded-l-full last:rounded-r-full"
             />
           ))}
         </div>
 
-        <div className="space-y-2.5 pt-1">
+        <div className="space-y-3.5">
           {stats.map((item, idx) => {
             const pct = Math.round((item.weight / totalWeight) * 100);
-            const barWidth = Math.max(8, Math.round((item.weight / maxWeight) * 100));
+            const barWidth = Math.round((item.weight / maxWeight) * 100);
             return (
-              <div key={idx} className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs">
+              <div key={idx} className="space-y-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
                   <span className="flex items-center gap-2 min-w-0 font-semibold text-ink">
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
                       style={{ backgroundColor: item.color }}
                       aria-hidden="true"
                     />
-                    <span className="truncate">{item.branch.name}</span>
+                    <span className="[overflow-wrap:anywhere]">{item.branch.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-soft">
+                  <span className="text-xs tabular-nums text-ink-soft">
                     {item.weight} {item.weight === 1 ? tr("ponto") : tr("pontos")} · {pct}%
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+                <div className="h-3 w-full overflow-hidden rounded-full bg-subtle">
                   <div
-                    className="h-full rounded-full transition-all duration-500"
+                    className="liquid-chart-bar h-full rounded-full"
                     style={{ width: `${barWidth}%`, backgroundColor: item.color }}
                   />
                 </div>
@@ -418,12 +443,14 @@ function TopicDistributionChart({
         {stats.map((item, idx) => (
           <div
             key={idx}
-            className="rounded-2xl border border-line bg-surface p-3.5 space-y-2 shadow-sm"
-            style={{ borderTopWidth: "3px", borderTopColor: item.color }}
+            className="liquid-surface space-y-2 rounded-2xl border border-line bg-surface p-3.5 sm:p-4"
           >
             <div className="flex items-start justify-between gap-2">
-              <h4 className="font-serif text-sm font-bold text-ink leading-snug">
-                {item.branch.name}
+              <h4 className="flex min-w-0 items-baseline gap-2 font-serif text-base font-semibold leading-snug text-ink">
+                <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: item.color }} aria-hidden="true" />
+                <span className="[overflow-wrap:anywhere]">
+                  {item.branch.name}
+                </span>
               </h4>
               <span className="shrink-0 rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-soft">
                 {Math.round((item.weight / totalWeight) * 100)}%

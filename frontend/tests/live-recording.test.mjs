@@ -121,6 +121,23 @@ test("OS stop preserves the file until upload acknowledgement", async t => {
   await service.acknowledge(); assert.equal(service.getStatus(), "idle"); await service.start(); assert.equal(recorders.length, 2);
 });
 
+test("reopening an interrupted session retains earlier audio even if microphone access fails first", async t => {
+  let requests = 0;
+  const { service, recorders } = environment(t, async () => {
+    if (++requests === 2) throw new DOMException("Denied", "NotAllowedError");
+    return stream();
+  });
+  await service.start();
+  recorders[0].data("first");
+  await service.stop();
+  await assert.rejects(service.continueRecording(), /Acesso ao microfone negado/);
+  assert.equal(service.getStatus(), "ready");
+  await service.continueRecording();
+  recorders[1].data("second");
+  const files = await service.finalizeParts();
+  assert.deepEqual(await Promise.all(files.map(file => file.text())), ["firsttail", "secondtail"]);
+});
+
 test("an interrupted microphone keeps the last audio chunk and explains the interruption", async t => {
   const microphone = stream(), { service, recorders } = environment(t, async () => microphone); const errors = [];
   service.on("error", error => errors.push(error)); await service.start(); recorders[0].data("header");

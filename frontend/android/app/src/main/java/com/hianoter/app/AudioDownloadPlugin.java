@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 
 @CapacitorPlugin(name = "HiAnoterAudioDownload")
 public final class AudioDownloadPlugin extends Plugin {
+    private static final int CONVERTED_READ_TIMEOUT_MS = 11 * 60 * 1000;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     @PluginMethod
@@ -36,6 +37,7 @@ public final class AudioDownloadPlugin extends Plugin {
             try {
                 connection = open(call, "HEAD");
                 String encoded = connection.getHeaderField("X-HiAnoter-Filename");
+                if (encoded != null) call.getData().put("expectedFilename", encoded);
                 String filename = encoded == null ? "hianoter-audio" : URLDecoder.decode(encoded, "UTF-8");
                 String contentType = connection.getContentType();
                 int dot = filename.lastIndexOf('.');
@@ -73,6 +75,10 @@ public final class AudioDownloadPlugin extends Plugin {
             HttpURLConnection connection = null;
             try {
                 connection = open(call, "GET");
+                String expected = call.getString("expectedFilename", "");
+                if (!expected.isEmpty() && !expected.equals(connection.getHeaderField("X-HiAnoter-Filename"))) {
+                    throw new IOException("Audio export changed while choosing the destination");
+                }
                 try (InputStream in = connection.getInputStream();
                      OutputStream out = getContext().getContentResolver().openOutputStream(destination, "w")) {
                     if (out == null) throw new IOException("Cannot open selected file");
@@ -96,7 +102,10 @@ public final class AudioDownloadPlugin extends Plugin {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         try {
             connection.setConnectTimeout(10000);
-            connection.setReadTimeout(30000);
+            String format = Uri.parse(url.toString()).getQueryParameter("format");
+            boolean converted = "GET".equals(method) && format != null && !format.isEmpty()
+                    && !"original".equals(format) && !"stored".equals(format);
+            connection.setReadTimeout(converted ? CONVERTED_READ_TIMEOUT_MS : 30000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod(method);
             if (connection.getResponseCode() != 200) throw new IOException("Audio unavailable");

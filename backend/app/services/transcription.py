@@ -93,6 +93,20 @@ _wcpp_lock: asyncio.Lock | None = None
 _wcpp_model: Any | None = None
 _wcpp_model_name: str | None = None
 _active_jobs = 0
+_active_model_loads = 0
+
+
+def _load_with_cache_guard(load, *args):
+    global _active_model_loads
+    _active_model_loads += 1
+    try:
+        return load(*args)
+    finally:
+        _active_model_loads -= 1
+
+
+def model_cache_busy() -> bool:
+    return bool(_active_jobs or _active_model_loads)
 
 
 def _l1() -> asyncio.Lock:
@@ -139,7 +153,7 @@ async def _fw_ensure(model_name: str) -> Any:
         if _fw_model is not None and _fw_model_name == model_name:
             return _fw_model
         try:
-            model = await asyncio.to_thread(_load_fw, target.device, target.compute_type, model_name)
+            model = await asyncio.to_thread(_load_with_cache_guard, _load_fw, target.device, target.compute_type, model_name)
         except Exception as exc:  # noqa: BLE001
             if target.device in ("cuda", "vulkan"):
                 logger.error(
@@ -154,7 +168,7 @@ async def _fw_ensure(model_name: str) -> Any:
                 cur.notes = f"Falha no carregamento {target.device} ({type(exc).__name__}); fallback p/ CPU/int8"
                 device_mod.set_current(cur)
                 try:
-                    model = await asyncio.to_thread(_load_fw, "cpu", "int8", model_name)
+                    model = await asyncio.to_thread(_load_with_cache_guard, _load_fw, "cpu", "int8", model_name)
                 except Exception as exc2:  # noqa: BLE001
                     raise RuntimeError(
                         f"Falha ao carregar o modelo Whisper ({get_settings().whisper_model}): {exc2}."
@@ -194,7 +208,7 @@ async def _wcpp_ensure(model_name: str) -> Any:
         if _wcpp_model is not None and _wcpp_model_name == model_name:
             return _wcpp_model
         try:
-            _wcpp_model = await asyncio.to_thread(_load_wcpp, model_name)
+            _wcpp_model = await asyncio.to_thread(_load_with_cache_guard, _load_wcpp, model_name)
             _wcpp_model_name = model_name
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
@@ -215,7 +229,7 @@ def _wav_duration(path: str) -> float:
 
 
 def _transcribe_wc(model: Any, path: str, on_progress: ProgressCallback | None, language: str | None = None,
-                   should_stop: Callable[[], bool] | None = None) -> tuple[str, list[dict], float]:
+                   should_stop: Callable[[], bool] | None = None, prompt: str = "") -> tuple[str, list[dict], float]:
     wav_dur = _wav_duration(path)
 
     def new_segment(seg: Any) -> None:
@@ -232,6 +246,7 @@ def _transcribe_wc(model: Any, path: str, on_progress: ProgressCallback | None, 
         language=language or "auto",
         new_segment_callback=new_segment,
         abort_callback=should_stop,
+        **({"initial_prompt": prompt} if prompt else {}),
     )
     if not segments:
         return "", [], wav_dur
@@ -327,10 +342,14 @@ async def ensure_model(model_name: str | None = None) -> Any:
 def loaded_model_keys() -> set[str]:
     """Chaves ``engine:modelo`` atualmente carregadas em memória (não expirar)."""
     keys: set[str] = set()
+    from .ggml_models import canonical_ggml_stem, faster_whisper_model_name
+
     if _fw_model is not None:
         keys.add(f"faster-whisper:{_fw_model_name}")
+        keys.add(f"faster-whisper:{faster_whisper_model_name(_fw_model_name)}")
     if _wcpp_model is not None:
         keys.add(f"whisper-cpp:{_wcpp_model_name}")
+        keys.add(f"whisper-cpp:{canonical_ggml_stem(_wcpp_model_name)}")
     return keys
 
 
@@ -355,6 +374,7 @@ def _transcribe_sync(
     language: str | None = None, model: Any = None,
     model_name: str | None = None, engine: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    prompt: str = "",
 ) -> tuple[str, list[dict], float]:
     """Blocante — roda dentro de asyncio.to_thread (ver pipeline)."""
     _touch_activity()
@@ -385,13 +405,14 @@ def _transcribe_sync(
             _resolve_threads(),
             on_progress,
             should_stop=should_stop,
+            prompt=prompt,
         )
 
     if engine == "whisper-cpp":
         model = model if model is not None else _wcpp_model
         if model is None:
             raise RuntimeError("Modelo whisper.cpp não inicializado.")
-        return _transcribe_wc(model, str(path), on_progress, language, should_stop)
+        return _transcribe_wc(model, str(path), on_progress, language, should_stop, prompt)
 
     model = model if model is not None else _fw_model
     if model is None:
@@ -407,6 +428,8 @@ def _transcribe_sync(
         }
         if not speed["fallback"]:
             kwargs["temperature"] = 0.0  # uma passada só = mais rápido
+        if prompt:
+            kwargs["initial_prompt"] = prompt
         return model.transcribe(str(path), **kwargs)
 
     try:
@@ -435,6 +458,7 @@ async def transcribe_cloud(
     on_progress: ProgressCallback | None = None,
     *,
     provider: str = "openrouter",
+    prompt: str = "",
 ) -> tuple[str, list[dict], float]:
     """Transcrição em APIs de áudio compatíveis com OpenAI, com compressão e divisão em blocos."""
     import math
@@ -491,6 +515,10 @@ async def transcribe_cloud(
 
     def failure_message(response: httpx.Response) -> str:
         code = response.status_code
+        if provider == "hianoter":
+            if code == 429:
+                return "O limite do modo patrocinado foi atingido. O áudio continua salvo; tente novamente mais tarde."
+            return f"A API do HiAnoter não pôde transcrever o áudio (HTTP {code}). O áudio continua salvo; tente novamente mais tarde."
         common = {
             401: f"A chave da API de {provider} está inválida ou expirada. Confira as configurações.",
             402: f"O provedor {provider} recusou a transcrição por saldo ou cota. Confira os limites da conta.",
@@ -517,6 +545,8 @@ async def transcribe_cloud(
         }
         if data["response_format"] == "diarized_json":
             data["chunking_strategy"] = "auto"
+        elif prompt:
+            data["prompt"] = prompt
         effective_language = normalize_language(language)
         if effective_language:
             language_field = "languages[]" if provider == "openai" and model_name.startswith("gpt-transcribe") else "language"
@@ -546,6 +576,9 @@ async def transcribe_cloud(
                 await asyncio.sleep(_cloud_retry_delay(attempt))
                 continue
 
+            if resp.status_code in (400, 422) and "prompt" in data and "prompt" in api_error(resp).lower() and attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                data.pop("prompt")
+                continue
             if resp.status_code in (400, 422) and data.get("response_format") == "verbose_json" and any(term in api_error(resp).lower() for term in ("response_format", "verbose_json", "response format")) and attempt + 1 < CLOUD_MAX_ATTEMPTS:
                 data["response_format"] = "json"
                 logger.info("[transcribe-cloud] %s rejeitou verbose_json; tentando json", provider)

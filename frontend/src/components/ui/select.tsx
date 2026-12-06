@@ -258,7 +258,7 @@ export function Select<T extends string = string>({
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-accent hover:bg-accent-soft/40 transition-colors text-left"
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-accent" />
-            <span className="truncate">
+            <span className="[overflow-wrap:anywhere]">
               {tr("Usar modelo manual")} <strong className="font-mono">{searchQuery.trim()}</strong>
             </span>
           </button>
@@ -295,8 +295,8 @@ export function Select<T extends string = string>({
                   </span>
                 )}
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate">{opt.label}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="[overflow-wrap:anywhere]">{opt.label}</span>
                     {opt.badge && (
                       <span
                         className={cn(
@@ -311,7 +311,7 @@ export function Select<T extends string = string>({
                   {opt.description && (
                     <p
                       className={cn(
-                        "mt-0.5 truncate text-xs leading-tight text-ink-soft",
+                        "mt-0.5 [overflow-wrap:anywhere] text-xs leading-tight text-ink-soft",
                       )}
                     >
                       {opt.description}
@@ -352,11 +352,11 @@ export function Select<T extends string = string>({
           triggerClassName,
         )}
       >
-        <div className="flex items-center gap-2 truncate text-left">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-left">
           {selectedOption?.icon && (
             <span className="shrink-0 text-accent">{selectedOption.icon}</span>
           )}
-          <span className="truncate font-medium">
+          <span className="[overflow-wrap:anywhere] font-medium">
             {selectedOption ? selectedOption.label : value ? value : placeholder}
           </span>
           {selectedOption?.badge && (
@@ -371,11 +371,11 @@ export function Select<T extends string = string>({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {loading && <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" />}
           <ChevronDown
             className={cn(
-              "h-4 w-4 text-ink-faint transition-transform duration-200",
+              "h-4 w-4 text-accent-ink transition-transform duration-200 motion-reduce:transition-none",
               isOpen && "rotate-180 text-accent",
             )}
           />

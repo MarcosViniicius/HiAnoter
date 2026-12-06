@@ -18,6 +18,7 @@ async function runCase(options, test) {
   const settings = [
     ['llm_provider', 'openrouter'], ['transcription_provider', options.cloud ? 'openrouter' : 'local'], ['whisper_model', 'tiny'], ['whisper_language', 'en'], ['theme', 'light'],
     ['default_transcription_provider', ''], ['default_llm_provider', ''],
+    ['freellmapi_mode', 'embedded'], ['freellmapi_base_url', 'http://localhost:3001/v1'], ['freellmapi_model', 'auto'], ['freellmapi_api_key', ''],
     ['openai_llm_model', ''], ['gemini_llm_model', ''], ['custom_llm_model', ''],
     ['openai_llm_base_url', ''], ['gemini_llm_base_url', ''], ['custom_llm_base_url', ''],
     ['gemini_api_key', ''], ['custom_llm_api_key', ''],
@@ -25,16 +26,37 @@ async function runCase(options, test) {
     ['openrouter_whisper_model', 'openai/whisper-large-v3-turbo'], ['openai_transcription_model', 'gpt-transcribe'], ['groq_transcription_model', 'whisper-large-v3-turbo'],
     ['custom_transcription_model', ''], ['custom_transcription_base_url', ''],
   ].map(([key, value]) => ({ key, value, group: 'Teste', label: key, type: key.endsWith('_api_key') ? 'secret' : 'str', secret: key.endsWith('_api_key'), set: !key.endsWith('_api_key') || Boolean(value), requires_restart: false, help: '' }));
+  for (const [key, label, help] of options.fieldHelp ?? []) {
+    settings.push({ key, label, help, value: '', group: 'Teste', type: 'str', secret: false, set: true, requires_restart: false });
+  }
   if (options.cloud) settings.find(item => item.key === 'openrouter_api_key').set = true;
+  const storedModels = [...(options.storage?.models ?? [])];
+  if (options.storage) settings.push({ key: 'auto_compact_days', value: 0, group: 'Armazenamento', label: 'Compactação automática', type: 'int', set: true });
   const json = (res, data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const body = await new Promise(resolve => { const pieces = []; req.on('data', part => pieces.push(part)); req.on('end', () => resolve(Buffer.concat(pieces).toString())); });
     const call = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, token: req.headers['x-auth-token'], modelKey: req.headers['x-llm-api-key'], modelBase: req.headers['x-llm-base-url'] };
     calls.push(call);
+    if (options.library && url.pathname.startsWith('/api/library/')) {
+      return options.library({ call, res, json, records });
+    }
     if (url.pathname === '/api/auth/status') return json(res, { enabled: Boolean(options.expireUpload), password_set: false, static_token_set: Boolean(options.expireUpload) });
     if (url.pathname === '/api/health') return json(res, { status: 'ok', version: 'test', device: { engine: 'faster-whisper', device: 'cpu', compute_type: 'int8' }, whisper_model: 'tiny', max_upload_mb: 300, ffmpeg_available: true, audio_preprocessing_available: options.audioProcessingAvailable ?? true });
     if (url.pathname === '/api/settings/test' && options.diagnostics) return options.diagnostics({ call, res, json });
+    if (options.storage && url.pathname === '/api/storage/audio-formats') return json(res, options.storage.formats);
+    if (options.storage && url.pathname === '/api/storage/usage') {
+      return json(res, { data_dir: 'test-data', audio_format: options.storage.formats.storage_formats[0], keep_original_upload: true,
+        total_bytes: 1000, categories: [], ...options.storage.formats });
+    }
+    if (options.storage && url.pathname === '/api/storage/models') return json(res, { models: storedModels });
+    if (options.storage && req.method === 'DELETE' && url.pathname.startsWith('/api/storage/models/')) {
+      const key = decodeURIComponent(url.pathname.split('/').at(-1));
+      const index = storedModels.findIndex(model => model.key === key && !model.in_use);
+      if (index === -1) return json(res, { detail: 'Modelo indisponível' }, 409);
+      const [model] = storedModels.splice(index, 1);
+      return json(res, { key, freed_bytes: model.bytes });
+    }
     if (url.pathname === '/api/settings') {
       if (req.method === 'PATCH') {
         for (const [key, value] of Object.entries(JSON.parse(body).values)) {
@@ -64,7 +86,10 @@ async function runCase(options, test) {
     }
     if (url.pathname === '/api/recordings/upload') {
       if (options.expireUpload && call.token !== 'test-renewed-token') return json(res, { detail: 'Sessão expirada no envio' }, 401);
-      const rec = detail('saved-' + (records.length + 1), url.searchParams.get('title') || 'Áudio importado');
+      const offlineId = url.searchParams.get('offline_id');
+      const prior = offlineId && records.find(record => record.id === offlineId);
+      if (prior) return json(res, prior, 201);
+      const rec = detail(offlineId || 'saved-' + (records.length + 1), url.searchParams.get('title') || 'Áudio importado');
       rec.audio_preprocessing = url.searchParams.get('audio_preprocessing') === 'true';
       rec.language = url.searchParams.get('language');
       rec.transcription_provider = url.searchParams.get('transcription_provider') || rec.transcription_provider;
@@ -114,8 +139,33 @@ async function runCase(options, test) {
         return json(res, rec);
       }
       if (action === 'documents') return json(res, rec.documents);
-      if (action === 'history') return json(res, { transcriptions: [], summaries: [] });
-      if (action === 'audio') { res.writeHead(204); res.end(); return; }
+      if (action?.endsWith('/original') && options.exportImage) {
+        res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(options.exportImage); return;
+      }
+      if (action === 'history') return json(res, {
+        transcriptions: rec.transcription_versions, summaries: rec.summary_versions,
+        active_transcription_id: rec.active_transcription_id, active_summary_id: rec.active_summary_id,
+      });
+      if (action === 'audio/download' && options.storage) {
+        const format = url.searchParams.get('format');
+        const name = format === 'mp3' ? 'gravacao.mp3' : 'gravacao.wav';
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"` });
+        res.end('mock audio');
+        return;
+      }
+      if (action === 'audio') {
+        if (options.audioData) {
+          const total = options.audioData.length;
+          const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+          const start = range ? Number(range[1]) : 0;
+          const end = range && range[2] ? Math.min(Number(range[2]), total - 1) : total - 1;
+          const headers = { 'Content-Type': 'audio/wav', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
+          if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+          res.writeHead(range ? 206 : 200, headers);
+          res.end(options.audioData.subarray(start, end + 1));
+        } else { res.writeHead(204); res.end(); }
+        return;
+      }
       if (!action) return json(res, rec);
     }
     if (url.pathname.startsWith('/api/')) return json(res, {});

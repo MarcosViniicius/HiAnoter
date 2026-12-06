@@ -2,16 +2,19 @@ import { tr, useUiLanguage } from "@/lib/ui-language";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownWideNarrow, HardDrive, Layers, Music, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { StorageCategory } from "@/types";
 import { Button } from "./ui/button";
 import { useToast } from "./ui/toast";
+import { useConfirm } from "./ui/confirm-dialog";
+import { AutoCompactionControl } from "./AutoCompactionControl";
 
 const AUDIO_FORMATS: Array<{ id: string; title: string; description: string }> = [
   { id: "flac", title: "FLAC", description: "Lossless · ~50% menor que WAV" },
   { id: "opus", title: "Opus", description: "Voz · ~10× menor (lossy leve)" },
   { id: "wav", title: "WAV", description: "PCM sem compressão (maior)" },
+  { id: "m4a", title: "M4A (AAC)", description: "Formato compacto para voz no Android." },
 ];
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -43,9 +46,10 @@ export function StorageCard({
   });
 
   const compactMutation = useMutation({
-    mutationFn: (target: string) => api.storageCompact(target),
+    mutationFn: (target: string | undefined) => api.storageCompact(target),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["storage-usage"] });
+      queryClient.invalidateQueries({ queryKey: ["storage-models"] });
       const parts = [
         `${formatBytes(res.freed_bytes)} liberados`,
         res.converted ? `${res.converted} áudio(s) convertido(s)` : null,
@@ -54,15 +58,21 @@ export function StorageCard({
         res.orphan_dirs_removed ? `${res.orphan_dirs_removed} pasta(s) órfã(s)` : null,
         res.orphan_files_removed ? `${res.orphan_files_removed} arquivo(s) órfão(s)` : null,
         res.temp_backups_removed ? `${res.temp_backups_removed} temporário(s)` : null,
+        res.convert_errors?.length ? tr("Alguns áudios ficaram sem conversão.") : null,
       ].filter(Boolean);
-      toast.success("Compactação concluída", { description: parts.join(" · ") || "Nada a compactar." });
+      toast.success(tr(res.convert_errors?.length ? "Compactação concluída com avisos" : "Compactação concluída"), {
+        description: parts.join(" · "),
+      });
     },
     onError: (err: any) => {
       toast.error("Falha ao compactar", { description: err?.message || "Erro desconhecido" });
     },
   });
 
-  const currentFormat = values["audio_format"] || usageQuery.data?.audio_format || "flac";
+  const offeredFormats = usageQuery.data?.storage_formats ?? ["flac", "opus", "wav"];
+  const selectedFormat = values["audio_format"];
+  const currentFormat = offeredFormats.includes(selectedFormat) ? selectedFormat : usageQuery.data?.audio_format || offeredFormats[0];
+  const canConvert = offeredFormats.length > 0;
   const keepOriginal = (values["keep_original_upload"] ?? String(usageQuery.data?.keep_original_upload ?? true)) === "true";
   const retentionDays = Number(values["model_retention_days"] ?? 30) || 0;
 
@@ -81,18 +91,23 @@ export function StorageCard({
           <div>
             <h3 className="text-xs sm:text-sm font-bold text-ink">{tr("Formato do áudio armazenado")}</h3>
             <p className="text-[11px] text-ink-soft">
-              {tr("Vale para novas gravações. Use “Compactar” abaixo para converter o acervo existente.")}
+              {offeredFormats.length === 1 && offeredFormats[0] === "m4a"
+                ? tr("No Android, a compactação usa M4A para áudios compatíveis. O gravador nativo também usa M4A.")
+                : canConvert ? tr("Vale para novas gravações. Use “Compactar” abaixo para converter o acervo existente.")
+                : tr("A limpeza está disponível. A conversão de áudio precisa de um motor de mídia no servidor.")}
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {AUDIO_FORMATS.map((opt) => {
+          {AUDIO_FORMATS.filter((opt) => offeredFormats.includes(opt.id)).map((opt) => {
             const selected = currentFormat === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
+                disabled={offeredFormats.length < 2}
+                aria-pressed={selected}
                 onClick={() => onChange("audio_format", opt.id)}
                 className={cn(
                   "flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-all touch-tap",
@@ -138,6 +153,16 @@ export function StorageCard({
         </div>
       </div>
 
+      {"auto_compact_days" in values && <div className="space-y-2">
+        <AutoCompactionControl value={values.auto_compact_days}
+          onChange={value => onChange("auto_compact_days", value)} disabled={!canConvert} />
+        <p className="px-1 text-xs text-ink-soft">
+          {tr("Usa o formato salvo e respeita a opção de manter o áudio original.")}
+        </p>
+        {usageQuery.data?.last_auto_compaction_at && <p className="px-1 text-xs text-ink-soft">
+          {tr("Última compactação automática em {0}", { 0: formatDate(usageQuery.data.last_auto_compaction_at) })}
+        </p>}
+      </div>}
       {/* Uso de disco */}
       <div className="rounded-2xl border border-accent/30 bg-surface p-4 sm:p-5 shadow-soft space-y-4">
         <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
@@ -147,7 +172,7 @@ export function StorageCard({
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-ink">{tr("Uso de disco")}</h3>
-              <p className="text-[11px] text-ink-soft font-mono truncate max-w-[240px]" title={usageQuery.data?.data_dir}>
+              <p className="text-[11px] text-ink-soft font-mono [overflow-wrap:anywhere] max-w-[240px]" title={usageQuery.data?.data_dir}>
                 {usageQuery.data?.data_dir || "—"}
               </p>
             </div>
@@ -206,11 +231,11 @@ export function StorageCard({
             variant="primary"
             size="sm"
             loading={compactMutation.isPending}
-            onClick={() => compactMutation.mutate(currentFormat)}
+            onClick={() => compactMutation.mutate(canConvert ? currentFormat : undefined)}
             className="justify-center"
           >
             {!compactMutation.isPending && <ArrowDownWideNarrow className="h-3.5 w-3.5 mr-1.5" />}
-            {tr("Compactar agora (→")}{" "}{currentFormat.toUpperCase()})
+            {canConvert ? tr("Compactar agora (→ {0})", { 0: currentFormat?.toUpperCase() ?? "" }) : tr("Limpar armazenamento")}
           </Button>
           <span className="inline-flex items-center gap-1.5 text-[10.5px] text-ink-faint">
             <Layers className="h-3.5 w-3.5" />
@@ -224,6 +249,54 @@ export function StorageCard({
           )}
         </div>
       </div>
+      <LocalModels />
     </div>
+  );
+}
+
+function LocalModels() {
+  const confirm = useConfirm();
+  const toast = useToast();
+  const client = useQueryClient();
+  const models = useQuery({ queryKey: ["storage-models"], queryFn: api.storageModels });
+  const removal = useMutation({
+    mutationFn: api.removeStoredModel,
+    onError: () => { void client.invalidateQueries({ queryKey: ["storage-models"] }); },
+    onSuccess: ({ freed_bytes }) => {
+      void client.invalidateQueries({ queryKey: ["storage-models"] });
+      void client.invalidateQueries({ queryKey: ["storage-usage"] });
+      toast.success(tr("Modelo local removido."), { description: tr("{0} liberados", { 0: formatBytes(freed_bytes) }) });
+    },
+  });
+
+  const remove = async (key: string) => {
+    if (await confirm({
+      title: tr("Remover modelo local?"),
+      description: tr("{0} será removido do armazenamento. Você pode baixar o modelo novamente quando precisar.", { 0: key }),
+      confirmLabel: tr("Remover modelo"), cancelLabel: tr("Cancelar"), tone: "danger",
+    })) removal.mutate(key);
+  };
+
+  return (
+    <section className="space-y-3 rounded-2xl border border-line bg-surface p-4 shadow-soft sm:p-5">
+      <h3 className="font-serif text-base font-semibold text-ink">{tr("Modelos locais baixados")}</h3>
+      {models.isPending && <p role="status" className="text-sm text-ink-soft">{tr("Carregando modelos locais…")}</p>}
+      {models.error && <p role="alert" className="text-sm text-danger-fg">{models.error.message}</p>}
+      {removal.error && <p role="alert" className="text-sm text-danger-fg">{removal.error.message}</p>}
+      {models.data && !models.data.models?.length && <p className="text-sm text-ink-soft">{tr("Nenhum modelo local baixado.")}</p>}
+      <ul className="divide-y divide-line">
+        {models.data?.models?.map(model => <li key={model.key} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <div className="min-w-0 flex-1 basis-36">
+            <p className="text-sm font-semibold text-ink [overflow-wrap:anywhere]">{model.key}</p>
+            <p className="text-xs text-ink-soft">{formatBytes(model.bytes)}</p>
+          </div>
+          {model.in_use ? <span className="rounded-lg bg-accent-soft px-2 py-1 text-xs font-medium text-accent-ink">{tr("Em uso")}</span> :
+            model.in_use === false && <Button type="button" size="sm" variant="surface" className="min-h-11 text-danger-fg"
+              aria-label={tr("Remover modelo {0}", { 0: model.key })} disabled={removal.isPending} onClick={() => void remove(model.key)}>
+              <Trash2 className="size-4" aria-hidden="true" />{tr("Remover")}
+            </Button>}
+        </li>)}
+      </ul>
+    </section>
   );
 }

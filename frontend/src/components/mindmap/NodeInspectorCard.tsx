@@ -44,7 +44,7 @@ export function NodeInspectorCard({
               {breadcrumbs.map((crumb, idx) => (
                 <span key={idx} className="inline-flex items-center gap-0.5 max-w-[120px]">
                   {idx > 0 && <ChevronRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />}
-                  <span className="truncate">{crumb}</span>
+                  <span className="[overflow-wrap:anywhere]">{crumb}</span>
                 </span>
               ))}
             </div>

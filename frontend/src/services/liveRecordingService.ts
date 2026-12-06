@@ -33,10 +33,14 @@ export class LiveRecordingService {
   private resolveStop: ((file: File | null) => void) | null = null;
   private finalizationTimer: number | null = null;
   private finalFile: File | null = null;
+  private completedParts: File[] = [];
   private captureError: string | null = null;
   private profile: RecordingProfileId = loadSavedRecordingProfile();
   private usingNative = false;
   private nativeFilePath: string | null = null;
+  private completedNativePaths: string[] = [];
+  private nativeBaseName = "";
+  private nativePartNumber = 0;
   private nativeListenerCleanups: Array<() => void> = [];
   private mediaStream: MediaStream | null = null;
   private mediaRecorder: MediaRecorder | null = null;
@@ -57,9 +61,11 @@ export class LiveRecordingService {
   private recordingSessionId = "";
   private outputFilename = "";
   private backupWarningEmitted = false;
+  private recoveryPending = typeof indexedDB !== "undefined" || nativeAudioRecorder.isAvailable();
+  private recoveryTask: Promise<void>;
 
   constructor() {
-    void this.restoreBackup();
+    this.recoveryTask = this.restoreBackup().finally(() => { this.recoveryPending = false; });
     if (typeof navigator !== "undefined" && navigator.serviceWorker) {
       navigator.serviceWorker.addEventListener("message", event => {
         const command = event.data as RecordingNotificationCommand;
@@ -143,17 +149,38 @@ export class LiveRecordingService {
   }
 
   public start(deviceId?: string, profile?: RecordingProfileId): Promise<void> {
+    if (this.recoveryPending) {
+      return this.recoveryTask.then(() => this.status === "idle" ? this.start(deviceId, profile) : undefined);
+    }
+    return this.startCapture(deviceId, profile, false);
+  }
+
+  public continueRecording(deviceId?: string, profile?: RecordingProfileId): Promise<void> {
+    return this.startCapture(deviceId, profile, true);
+  }
+
+  private startCapture(deviceId: string | undefined, profile: RecordingProfileId | undefined, continuing: boolean): Promise<void> {
     if (profile) this.setProfile(profile);
     if (this.status === "starting" && this.startPromise) return this.startPromise;
-    if (this.status !== "idle") return Promise.resolve();
+    if (continuing ? this.status !== "ready" || !this.finalFile : this.status !== "idle") return Promise.resolve();
     const id = ++this.generation;
     this.backup.cancelRecovery();
-    this.recordingSessionId = `recording-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    this.backupWarningEmitted = false;
+    if (continuing) {
+      this.completedParts.push(this.finalFile!);
+      if (this.nativeFilePath) this.completedNativePaths.push(this.nativeFilePath);
+      this.accumulatedMs = Math.max(this.accumulatedMs, this.elapsedSeconds * 1000);
+    } else {
+      this.recordingSessionId = `recording-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      this.backupWarningEmitted = false;
+      this.accumulatedMs = 0;
+      this.elapsedSeconds = 0;
+      this.nativeBaseName = `gravacao_ao_vivo_${this.recordingSessionId}`;
+      this.nativePartNumber = 0;
+      this.emit("durationChange", 0);
+    }
     this.finalFile = null; this.stopPromise = null; this.captureError = null; this.chunks = [];
     this.usingNative = false; this.nativeFilePath = null;
-    this.accumulatedMs = 0; this.segmentStart = null; this.elapsedSeconds = 0;
-    this.emit("durationChange", 0);
+    this.segmentStart = null;
     this.setStatus("starting");
     const task = nativeAudioRecorder.isAvailable()
       ? this.startNative(id)
@@ -163,8 +190,11 @@ export class LiveRecordingService {
       this.releaseWebResources();
       this.releaseNativeListeners();
       this.usingNative = false;
-      void this.backup.clear(this.recordingSessionId).catch(() => {});
-      this.setStatus("idle");
+      if (continuing) this.restoreLastPart();
+      else {
+        void this.backup.clear(this.recordingSessionId).catch(() => {});
+        this.setStatus("idle");
+      }
       const message = this.microphoneError(error);
       this.emit("error", message);
       throw new Error(message);
@@ -173,8 +203,7 @@ export class LiveRecordingService {
   }
 
   private async startNative(id: number) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    this.outputFilename = `gravacao_ao_vivo_${stamp}.m4a`;
+    this.outputFilename = `${this.nativeBaseName}--parte-${++this.nativePartNumber}.m4a`;
     this.releaseNativeListeners();
 
     const volumeHandle = await nativeAudioRecorder.onVolume(level => {
@@ -259,7 +288,8 @@ export class LiveRecordingService {
     this.mediaRecorder = recorder;
     const extension = this.fileExtension(recorder.mimeType);
     this.outputFilename = `gravacao_ao_vivo_${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
-    void this.backup.begin(this.recordingSessionId, recorder.mimeType, this.outputFilename).catch(() => { if (id === this.generation) this.warnBackup(); });
+    if (this.completedParts.length) this.backup.beginContinuation(recorder.mimeType, this.outputFilename);
+    else void this.backup.begin(this.recordingSessionId, recorder.mimeType, this.outputFilename).catch(() => { if (id === this.generation) this.warnBackup(); });
     recorder.ondataavailable = event => {
       if (id !== this.generation || !event.data?.size) return;
       this.updateDuration(); this.chunks.push(event.data);
@@ -268,7 +298,7 @@ export class LiveRecordingService {
     recorder.onstop = () => this.finishWeb(id);
     recorder.onerror = () => {
       if (id !== this.generation) return;
-      this.captureError = "O navegador interrompeu o microfone. O áudio capturado foi preservado; salve a gravação antes de iniciar outra.";
+      this.captureError = "O navegador interrompeu o microfone. O áudio capturado foi preservado.";
       void this.stop();
     };
     for (const track of stream.getAudioTracks()) {
@@ -279,7 +309,7 @@ export class LiveRecordingService {
       });
       track.addEventListener("ended", () => {
         if (id !== this.generation || !["recording", "paused"].includes(this.status)) return;
-        this.captureError = "O microfone foi desconectado ou interrompido pelo sistema. Salve o áudio capturado e confira a conexão do microfone.";
+        this.captureError = "O microfone foi desconectado ou interrompido pelo sistema. O áudio capturado foi preservado.";
         void this.stop();
       }, { once: true });
     }
@@ -333,8 +363,13 @@ export class LiveRecordingService {
       this.setStatus("recording");
       this.startTimer();
       this.setPlaybackState("playing");
-      void nativeAudioRecorder.resume().catch(() => {
-        this.emit("error", "Não foi possível retomar o microfone. Finalize para salvar o áudio capturado.");
+      const generation = this.generation;
+      void nativeAudioRecorder.resume().then(({ resumed }) => {
+        if (!resumed) throw new Error("Microfone indisponível");
+      }).catch(() => {
+        if (generation !== this.generation || this.status !== "recording") return;
+        this.captureError = "O microfone não pôde ser reaberto. O áudio capturado foi preservado.";
+        void this.stop();
       });
       void this.updateForegroundNative("Sua gravação continua em segundo plano.");
       return;
@@ -354,7 +389,7 @@ export class LiveRecordingService {
     if (this.finalFile) return Promise.resolve(this.finalFile);
     if (this.stopPromise) return this.stopPromise;
     if (this.status === "idle") return Promise.resolve(null);
-    if (this.status === "starting") { this.cancel(); return Promise.resolve(null); }
+    if (this.status === "starting") return Promise.resolve(null);
     const id = this.generation;
     this.setStatus("finishing"); this.stopTimer(); this.stopVolumeMonitoring();
     if (this.usingNative) {
@@ -402,7 +437,8 @@ export class LiveRecordingService {
         this.nativeFilePath = null;
       }
       if (id !== this.generation) return null;
-      this.setStatus(this.finalFile ? "ready" : "idle");
+      if (!this.finalFile && this.completedParts.length) this.restoreLastPart();
+      else this.setStatus(this.finalFile ? "ready" : "idle");
       if (this.captureError || !this.finalFile) {
         this.emit("error", this.captureError || "O microfone não produziu áudio. Confira a permissão e inicie uma nova gravação.");
       }
@@ -412,7 +448,8 @@ export class LiveRecordingService {
       this.releaseNativeListeners();
       this.usingNative = false;
       void this.stopForegroundNative();
-      this.setStatus("idle");
+      if (this.completedParts.length) this.restoreLastPart();
+      else this.setStatus("idle");
       this.emit("error", error?.message || "Não foi possível finalizar a gravação nativa.");
       return null;
     }
@@ -435,21 +472,42 @@ export class LiveRecordingService {
     const blob = new Blob(this.chunks, { type: mime });
     this.finalFile = blob.size ? new File([blob], this.outputFilename, { type: mime }) : null;
     this.chunks = []; this.releaseWebResources();
-    if (this.finalFile) void this.backup.finish(this.elapsedSeconds).catch(() => this.warnBackup());
+    if (this.finalFile || this.completedParts.length) void this.backup.finish(this.elapsedSeconds).catch(() => this.warnBackup());
     else void this.backup.clear(this.recordingSessionId).catch(() => {});
-    this.setStatus(this.finalFile ? "ready" : "idle");
+    if (!this.finalFile && this.completedParts.length) this.restoreLastPart();
+    else this.setStatus(this.finalFile ? "ready" : "idle");
     if (this.captureError || !this.finalFile) this.emit("error", this.captureError || "O microfone não produziu áudio. Confira a permissão e inicie uma nova gravação.");
     this.resolveStop?.(this.finalFile); this.resolveStop = null;
+  }
+
+  private restoreLastPart() {
+    this.finalFile = this.completedParts.pop() ?? null;
+    this.nativeFilePath = this.completedNativePaths.pop() ?? null;
+    this.setStatus(this.finalFile ? "ready" : "idle");
+  }
+
+  public cancelContinuation(): boolean {
+    if (this.status !== "starting" || !this.completedParts.length) return false;
+    ++this.generation;
+    this.cancelStart?.();
+    this.cancelStart = null;
+    this.startPromise = null;
+    this.restoreLastPart();
+    return true;
+  }
+
+  public async finalizeParts(): Promise<File[]> {
+    const last = await this.stop();
+    return last ? [...this.completedParts, last] : [];
   }
 
   /** Release a finished recording only after the resumable upload succeeds. */
   public async acknowledge(): Promise<void> {
     if (this.status !== "ready") return;
-    const pendingPath = this.nativeFilePath;
+    const pendingPaths = [...this.completedNativePaths, this.nativeFilePath];
     this.nativeFilePath = null;
-    if (pendingPath && nativeAudioRecorder.isAvailable()) {
-      await nativeAudioRecorder.deleteFile(pendingPath).catch(() => {});
-    }
+    this.completedNativePaths = [];
+    await Promise.all(pendingPaths.map(path => path ? nativeAudioRecorder.deleteFile(path).catch(() => {}) : undefined));
     await this.backup.clear(this.recordingSessionId);
     this.resetSession();
   }
@@ -466,6 +524,8 @@ export class LiveRecordingService {
     const recorder = this.mediaRecorder;
     const wasNative = this.usingNative;
     const pendingPath = this.nativeFilePath;
+    const earlierPaths = this.completedNativePaths;
+    this.completedNativePaths = [];
     this.usingNative = false;
     this.nativeFilePath = null;
     this.releaseNativeListeners();
@@ -475,9 +535,11 @@ export class LiveRecordingService {
     } else if (pendingPath && nativeAudioRecorder.isAvailable()) {
       void nativeAudioRecorder.deleteFile(pendingPath).catch(() => {});
     }
+    for (const path of earlierPaths) void nativeAudioRecorder.deleteFile(path).catch(() => {});
     try { if (recorder && recorder.state !== "inactive") recorder.stop(); } catch {}
     this.startPromise = null; this.stopPromise = null; this.finalFile = null;
     this.chunks = [];
+    this.completedParts = [];
     this.accumulatedMs = 0; this.segmentStart = null; this.elapsedSeconds = 0;
     this.emit("durationChange", 0); this.setStatus("idle");
     this.recordingSessionId = "";
@@ -508,25 +570,33 @@ export class LiveRecordingService {
       if (nativeAudioRecorder.isAvailable()) {
         const pending = await nativeAudioRecorder.getPending();
         if (pending?.filePath && pending.sizeBytes > 0 && this.status === "idle") {
-          const fileName = pending.fileName || "gravacao_ao_vivo.m4a";
-          const file = await nativeAudioRecorder.readAsFile(pending.filePath, fileName, pending.mimeType || "audio/mp4");
+          const parts = pending.parts ?? [pending];
+          const files = await Promise.all(parts.map(part => nativeAudioRecorder.readAsFile(
+            part.filePath!, part.fileName || "gravacao_ao_vivo.m4a", part.mimeType || "audio/mp4",
+          )));
           if (this.status !== "idle") return;
-          this.finalFile = file;
-          this.nativeFilePath = pending.filePath;
-          this.outputFilename = fileName;
-          this.elapsedSeconds = Math.round(pending.durationSeconds || 0);
+          this.finalFile = files.pop()!;
+          this.completedParts = files;
+          this.nativeFilePath = parts[parts.length - 1].filePath;
+          this.completedNativePaths = parts.slice(0, -1).map(part => part.filePath!);
+          this.outputFilename = this.finalFile.name;
+          this.nativePartNumber = Number(this.outputFilename.match(/--parte-(\d+)\.(?:m4a|aac)$/i)?.[1] ?? 0);
+          this.nativeBaseName = this.outputFilename.replace(/(?:--parte-\d+)?\.(?:m4a|aac)$/i, "");
+          this.recordingSessionId = this.nativeBaseName;
+          this.elapsedSeconds = Math.round(parts.reduce((duration, part) => duration + (part.durationSeconds ?? 0), 0));
           this.emit("durationChange", this.elapsedSeconds);
           this.setStatus("ready");
-          this.emit("error", "Recuperamos a gravação salva no aparelho após uma interrupção. Confira e salve antes de iniciar outra.");
+          this.emit("error", "Recuperamos a gravação salva no aparelho após uma interrupção.");
           return;
         }
       }
       const recovered = await this.backup.recover();
       if (!recovered || this.status !== "idle") return;
-      this.finalFile = recovered.file; this.outputFilename = recovered.file.name;
+      this.finalFile = recovered.files.pop()!; this.outputFilename = this.finalFile.name;
+      this.completedParts = recovered.files;
       this.recordingSessionId = recovered.id; this.elapsedSeconds = recovered.durationSeconds;
       this.emit("durationChange", this.elapsedSeconds); this.setStatus("ready");
-      this.emit("error", "Recuperamos o áudio salvo neste navegador após uma interrupção. Confira e salve a gravação antes de iniciar outra.");
+      this.emit("error", "Recuperamos o áudio salvo neste navegador após uma interrupção.");
     } catch (error) { console.warn("[recording] Não foi possível recuperar a cópia local:", error); }
   }
 

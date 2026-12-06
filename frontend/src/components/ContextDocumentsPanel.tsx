@@ -481,7 +481,7 @@ export function ContextDocumentsPanel({
                       #{idx + 1}
                     </span>
                     <span className="shrink-0">{getDocIcon(doc.doc_type)}</span>
-                    <span className="truncate text-[13px] font-semibold text-ink">
+                    <span className="[overflow-wrap:anywhere] text-[13px] font-semibold text-ink">
                       {doc.filename}
                     </span>
                     <span className="shrink-0 rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-faint">

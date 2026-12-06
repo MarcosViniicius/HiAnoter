@@ -47,6 +47,8 @@ flowchart LR
 | **Transcrição Nuvem** | OpenRouter, OpenAI, Groq, API customizada ou Gateway Patrocinado | Mesmos provedores + suporte a chave patrocinada AES-GCM ou Gateway |
 | **Áudio / Codecs** | **FFmpeg** (normalização FLAC/Opus/WAV + pré-processamento Silero VAD/DNSMOS) | **MediaCodec** (`AudioTools.java`) + pré-processamento offline (`android_audio_preprocessing.py`) |
 | **Documentos / PDF** | `PyMuPDF` / `pypdf` + Office + OCR opcional (`pytesseract`) | `pypdf` + `PdfRenderer` nativo (páginas escaneadas enviadas ao LLM multimodal) |
+
+No desktop, o OCR opcional de imagens usa o executável Tesseract. Instale o Tesseract no sistema e disponibilize o executável no `PATH`, com os idiomas `por` e `eng` para fotos e capturas em português e inglês. A extração corrige a orientação EXIF e tenta outra segmentação quando a primeira leitura sai vazia.
 | **Tempo Real** | SSE (`EventHub` + reconexão exponencial) | Mesmo SSE + Foreground Services (`microphone`, `mediaProcessing`/`dataSync`) |
 
 ---

@@ -2,13 +2,21 @@ import { useLayoutEffect, useRef } from "react";
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
+type Rect = Point & { width: number; height: number };
+type OpeningFocus = { zoom: number; root: Rect; group: Rect };
 const clampZoom = (zoom: number) => Math.max(0.05, Math.min(4, zoom));
+const centered = (area: Rect, width: number, height: number, zoom: number, top: number): View => ({
+  x: width / 2 - (area.x + area.width / 2) * zoom,
+  y: top + height / 2 - (area.y + area.height / 2) * zoom,
+  zoom,
+});
 
 /** Shared mouse, keyboard and touch navigation for the two SVG canvases. */
-export function useCanvasViewport(width: number, height: number, fullscreen: boolean) {
+export function useCanvasViewport(width: number, height: number, fullscreen: boolean, openingFocus?: OpeningFocus) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const zoomLabelRef = useRef<HTMLOutputElement>(null);
+  const fullMapRequested = useRef(false);
   const controls = useRef({ fit: () => {}, zoom: (_factor: number) => {} });
 
   useLayoutEffect(() => {
@@ -17,6 +25,7 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
     let view: View = { x: 0, y: 0, zoom: 1 };
     let frame = 0, autoFit = true;
     let size = { width: container.clientWidth, height: container.clientHeight };
+    const toolbar = openingFocus ? container.parentElement?.querySelector<HTMLElement>("[data-map-toolbar]") : null;
     let mouse: { id: number; point: Point } | null = null;
     let gesture: { ids: string; point: Point; distance: number; view: View } | null = null;
     let pendingTouch: { ids: string; point: Point; distance: number; view: View } | null = null;
@@ -40,10 +49,29 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
       autoFit = false;
       update({ zoom: nextZoom, x: point.x - (point.x - view.x) * ratio, y: point.y - (point.y - view.y) * ratio });
     };
-    const fit = () => {
+    const frameMap = () => {
       autoFit = true;
-      const zoom = clampZoom(Math.min(1, Math.max(1, container.clientWidth - 24) / width, Math.max(1, container.clientHeight - 96) / height));
-      update({ zoom, x: (container.clientWidth - width * zoom) / 2, y: 56 + (container.clientHeight - 96 - height * zoom) / 2 });
+      const { clientWidth, clientHeight } = container;
+      const zoom = clampZoom(Math.min(1, Math.max(1, clientWidth - 24) / width, Math.max(1, clientHeight - 96) / height));
+      if (openingFocus && !fullscreen && !fullMapRequested.current && clientWidth < 640 && zoom < openingFocus.zoom) {
+        const top = toolbar ? toolbar.offsetTop + toolbar.offsetHeight + 12 : 64;
+        const visibleHeight = Math.max(1, clientHeight - top - 36);
+        const { root, group } = openingFocus;
+        const focusZoom = clampZoom(Math.min(openingFocus.zoom, (clientWidth - 24) / root.width, visibleHeight / root.height));
+        const view = centered(group, clientWidth, visibleHeight, focusZoom, top);
+        // Include the neighboring branch where space allows while keeping the root inside the canvas.
+        update({
+          x: Math.min(clientWidth - 12 - (root.x + root.width) * focusZoom, Math.max(12 - root.x * focusZoom, view.x)),
+          y: Math.min(top + visibleHeight - (root.y + root.height) * focusZoom, Math.max(top - root.y * focusZoom, view.y)),
+          zoom: focusZoom,
+        });
+        return;
+      }
+      update(centered({ x: 0, y: 0, width, height }, clientWidth, clientHeight - 96, zoom, 56));
+    };
+    const fit = () => {
+      fullMapRequested.current = true;
+      frameMap();
     };
     const stop = () => {
       const pointerId = mouse?.id;
@@ -145,14 +173,15 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
     const observer = new ResizeObserver(() => {
       stop();
       const next = { width: container.clientWidth, height: container.clientHeight };
-      if (autoFit) fit();
+      if (autoFit) frameMap();
       else update({ ...view, x: view.x + (next.width - size.width) / 2, y: view.y + (next.height - size.height) / 2 });
       size = next;
     });
     controls.current = { fit, zoom: factor => zoomAt(view.zoom * factor, { x: container.clientWidth / 2, y: container.clientHeight / 2 }) };
-    fit();
+    frameMap();
     paint();
     observer.observe(container);
+    if (toolbar) observer.observe(toolbar);
     container.addEventListener("wheel", wheel, { passive: false });
     container.addEventListener("pointerdown", pointerDown);
     window.addEventListener("pointermove", pointerMove);
@@ -186,7 +215,7 @@ export function useCanvasViewport(width: number, height: number, fullscreen: boo
       window.removeEventListener("blur", stop);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [width, height, fullscreen]);
+  }, [width, height, fullscreen, openingFocus]);
 
   return { containerRef, svgRef, zoomLabelRef, fitView: () => controls.current.fit(), zoomBy: (factor: number) => controls.current.zoom(factor) };
 }

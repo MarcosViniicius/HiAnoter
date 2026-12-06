@@ -162,7 +162,7 @@ export function SummaryStyleSelector({
                 <span className="font-mono font-medium text-accent-deep/90">
                   {tr(style.badge)}
                 </span>
-                <span className="text-ink-faint truncate max-w-[120px] sm:max-w-none">{tr(style.domain)}</span>
+                <span className="text-ink-faint [overflow-wrap:anywhere]">{tr(style.domain)}</span>
               </div>
             </button>
           );

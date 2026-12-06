@@ -8,7 +8,7 @@ import {
   loadLiveSessionDraft,
   saveLiveSessionDraft,
 } from "@/lib/live-session-storage";
-import type { SummaryStyle } from "@/types";
+import type { SessionContext, SummaryStyle } from "@/types";
 import type { RecordingNotificationPermission } from "@/lib/recording-notifications";
 import type { RecordingProfileId } from "@/lib/recording-profiles";
 
@@ -34,6 +34,7 @@ interface LiveRecordingContextValue {
   selectedStyle: SummaryStyle;
   languageOverride: string | null;
   audioPreprocessing: boolean;
+  transcriptionDetails: SessionContext;
   recordingProfile: RecordingProfileId;
   isNativeRecorder: boolean;
   isStudioOpen: boolean;
@@ -42,18 +43,20 @@ interface LiveRecordingContextValue {
   notificationPermission: RecordingNotificationPermission;
   enableNotifications: () => Promise<RecordingNotificationPermission>;
 
-  startRecording: (deviceId?: string, profile?: RecordingProfileId) => Promise<void>;
+  startRecording: (deviceId?: string, profile?: RecordingProfileId, continuing?: boolean) => Promise<void>;
   setRecordingProfile: (profile: RecordingProfileId) => void;
   pauseRecording: () => void;
   resumeRecording: () => void;
   stopAndFinalize: () => Promise<{
     audioFile: File;
+    continuationFiles: File[];
     documents: File[];
     notes: LiveNote[];
     summaryStyle: SummaryStyle;
     title: string;
     languageOverride: string | null;
     audioPreprocessing: boolean;
+    transcriptionDetails: SessionContext;
   } | null>;
   cancelRecording: () => void;
   acknowledgeRecording: () => Promise<void>;
@@ -66,6 +69,7 @@ interface LiveRecordingContextValue {
   setSelectedStyle: (style: SummaryStyle) => void;
   setLanguageOverride: (language: string | null) => void;
   setAudioPreprocessing: (enabled: boolean) => void;
+  setTranscriptionDetails: (details: SessionContext) => void;
   openStudio: () => void;
   closeStudio: () => void;
   clearError: () => void;
@@ -82,6 +86,7 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   const [selectedStyle, setSelectedStyle] = useState<SummaryStyle>("ABSTRACT");
   const [languageOverride, setLanguageOverride] = useState<string | null>(null);
   const [audioPreprocessing, setAudioPreprocessing] = useState(false);
+  const [transcriptionDetails, setTranscriptionDetails] = useState<SessionContext>({});
   const [hydrated, setHydrated] = useState(false);
   const [draftBackupFailed, setDraftBackupFailed] = useState(false);
   const [recordingProfile, setRecordingProfileState] = useState<RecordingProfileId>(liveRecordingService.getProfile());
@@ -96,8 +101,8 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
   sessionNotesRef.current = sessionNotes;
   const selectedStyleRef = useRef<SummaryStyle>(selectedStyle);
   selectedStyleRef.current = selectedStyle;
-  const sessionSettingsRef = useRef({ title: customTitle, languageOverride, audioPreprocessing });
-  sessionSettingsRef.current = { title: customTitle, languageOverride, audioPreprocessing };
+  const sessionSettingsRef = useRef({ title: customTitle, languageOverride, audioPreprocessing, transcriptionDetails });
+  sessionSettingsRef.current = { title: customTitle, languageOverride, audioPreprocessing, transcriptionDetails };
   const resetVersionRef = useRef(0);
   const hydrationPromiseRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -138,6 +143,9 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         if (restored.audioPreprocessing) {
           setAudioPreprocessing((prev) => prev || restored.audioPreprocessing);
         }
+        if (restored.transcriptionDetails) {
+          setTranscriptionDetails((current) => ({ ...restored.transcriptionDetails, ...current }));
+        }
       })
       .finally(() => {
         setHydrated(true);
@@ -155,11 +163,12 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
       selectedStyle,
       languageOverride,
       audioPreprocessing,
+      transcriptionDetails,
     }).then((saved) => {
       if (current) setDraftBackupFailed(!saved && (attachedDocuments.length > 0 || sessionNotes.length > 0));
     });
     return () => { current = false; };
-  }, [hydrated, attachedDocuments, sessionNotes, customTitle, selectedStyle, languageOverride, audioPreprocessing]);
+  }, [hydrated, attachedDocuments, sessionNotes, customTitle, selectedStyle, languageOverride, audioPreprocessing, transcriptionDetails]);
 
   useEffect(() => {
     const unsubStatus = liveRecordingService.on("statusChange", (s) => {
@@ -196,11 +205,12 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
     };
   }, []);
 
-  const startRecording = async (deviceId?: string, profile?: RecordingProfileId) => {
+  const startRecording = async (deviceId?: string, profile?: RecordingProfileId, continuing = false) => {
     try {
       setErrorMessage(null);
       setIsStudioOpen(true);
-      await liveRecordingService.start(deviceId, profile ?? recordingProfile);
+      if (continuing) await liveRecordingService.continueRecording(deviceId, profile ?? recordingProfile);
+      else await liveRecordingService.start(deviceId, profile ?? recordingProfile);
     } catch (err: any) {
       setErrorMessage(err.message || "Erro ao iniciar gravação.");
       throw err;
@@ -221,11 +231,12 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
 
   const stopAndFinalize = async () => {
     await hydrationPromiseRef.current;
-    const audioFile = await liveRecordingService.stop();
+    const [audioFile, ...continuationFiles] = await liveRecordingService.finalizeParts();
     if (!audioFile) return null;
 
     return {
       audioFile,
+      continuationFiles,
       documents: attachedDocumentsRef.current.map((d) => d.file),
       notes: [...sessionNotesRef.current],
       summaryStyle: selectedStyleRef.current,
@@ -244,6 +255,7 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
     setSelectedStyle("ABSTRACT");
     setLanguageOverride(null);
     setAudioPreprocessing(false);
+    setTranscriptionDetails({});
     await clearLiveSessionDraft();
   };
 
@@ -264,12 +276,13 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
     // If idle, recording, paused, or ready, keep attachments & recording intact
     const current = liveRecordingService.getStatus();
     if (current === "starting") {
-      liveRecordingService.cancel();
+      if (!liveRecordingService.cancelContinuation()) liveRecordingService.cancel();
     }
     setIsStudioOpen(false);
   };
 
   const cancelRecording = () => {
+    if (liveRecordingService.cancelContinuation()) return;
     liveRecordingService.cancel();
     void clearContextDraft();
     setStatus("idle");
@@ -334,6 +347,7 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         selectedStyle,
         languageOverride,
         audioPreprocessing,
+        transcriptionDetails,
         recordingProfile,
         isNativeRecorder,
         isStudioOpen,
@@ -356,6 +370,7 @@ export function LiveRecordingProvider({ children }: { children: React.ReactNode 
         setSelectedStyle,
         setLanguageOverride,
         setAudioPreprocessing,
+        setTranscriptionDetails,
         openStudio,
         closeStudio,
         clearError,

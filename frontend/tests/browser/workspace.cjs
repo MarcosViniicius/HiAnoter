@@ -87,7 +87,7 @@ const server=http.createServer(async(req,res)=>{
       console.log('PASS: rebuilt production while this tab remained open; previous JS assets preserved');
     }
     await openAppSettings(page);
-    const dialog=page.getByRole('dialog',{name:'Configurações',exact:true});await dialog.waitFor();
+    const dialog=page.getByRole('region',{name:'Configurações',exact:true});await dialog.waitFor();
     await page.waitForTimeout(450);
     await chooseOption(dialog.getByLabel('Padrão de geração com IA', {exact:true}), 'custom');
     await page.getByText('Lista atualizada pela API',{exact:true}).waitFor();
@@ -97,7 +97,7 @@ const server=http.createServer(async(req,res)=>{
     await page.getByText('Configurações salvas com sucesso.',{exact:true}).waitFor();
     const saved=JSON.parse(calls.find(call=>call.method==='PATCH'&&call.path==='/api/settings').body).values;
     assert.equal(saved.default_llm_provider,'custom');assert.equal(saved.custom_llm_model,'model-custom');assert.ok(!('whisper_language' in saved));
-    await page.getByRole('button',{name:'Fechar configurações',exact:true}).click();
+    await page.getByRole('button',{name:'Voltar das configurações',exact:true}).click();
     records[0].summary_markdown='# Resumo recuperado após desconexão\n\nConteúdo sincronizado automaticamente.';
     unavailable=true;for(const res of streams)res.destroy();
     await page.getByText(/Reconectando ao servidor/).waitFor({timeout:5000});unavailable=false;
@@ -130,7 +130,7 @@ const server=http.createServer(async(req,res)=>{
     assert.equal(await page.evaluate(()=>window.documentIdentity),identity);
     assert.deepEqual(errors,[]);
     const recovery=await context.newPage();
-    await recovery.route('**/assets/SettingsPanel-*.js',route=>route.fulfill({status:404,body:'not found'}));
+    await recovery.route('**/assets/SettingsPage-*.js',route=>route.fulfill({status:404,body:'not found'}));
     await recovery.goto(base);
     await openAppSettings(recovery);
     await recovery.getByRole('button',{name:'Carregar versão atual',exact:true}).waitFor();

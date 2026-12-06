@@ -5,7 +5,6 @@ import {
   Bot,
   ChevronDown,
   Cpu,
-  ExternalLink,
   Eye,
   EyeOff,
   Globe,
@@ -15,6 +14,7 @@ import {
 } from "lucide-react";
 import { Select } from "./ui/select";
 import { FieldHelp } from "./ui/field-help";
+import { ApiKeyHelp } from "./ApiKeyHelp";
 import { api } from "@/lib/api";
 import { hasSavedKey, TEXT_ENGINES, type PersonalAiProvider } from "@/lib/engine-choices";
 import { cn } from "@/lib/utils";
@@ -97,14 +97,6 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   freellmapi: "http://localhost:3001/v1",
   custom: "http://localhost:11434/v1",
-};
-
-const KEY_LINKS: Record<string, { label: string; url: string }> = {
-  openrouter: { label: "Obter chave no OpenRouter", url: "https://openrouter.ai/keys" },
-  openai: { label: "Obter chave na OpenAI", url: "https://platform.openai.com/api-keys" },
-  gemini: { label: "Obter chave no Google AI Studio", url: "https://aistudio.google.com/app/apikey" },
-  freellmapi: { label: "Documentação do FreeLLMAPI", url: "https://github.com/tashfeenahmed/freellmapi/blob/main/docs/en/api/01-rest-api.md" },
-  custom: { label: "Documentação do Ollama / LM Studio", url: "https://ollama.ai" },
 };
 
 export function LLMConfigCard({
@@ -248,7 +240,6 @@ export function LLMConfigCard({
     return Array.from(map.values());
   }, [currentProvider, fetchedModels, currentModel]);
 
-  const keyLink = KEY_LINKS[currentProvider];
 
   return (
     <div className="space-y-4 rounded-xl border border-line bg-surface p-4 sm:p-5 relative focus-within:z-30">
@@ -294,8 +285,8 @@ export function LLMConfigCard({
             >
               <Cpu className="h-4 w-4 shrink-0 text-accent-ink" />
               <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{tr("Embutido no dispositivo")}</div>
-                <div className="text-[10.5px] text-ink-soft truncate">{tr("Grátis sem chave")}</div>
+                <div className="text-xs font-semibold [overflow-wrap:anywhere]">{tr("Embutido no dispositivo")}</div>
+                <div className="text-[10.5px] text-ink-soft [overflow-wrap:anywhere]">{tr("Grátis sem chave")}</div>
               </div>
             </button>
             <button
@@ -310,8 +301,8 @@ export function LLMConfigCard({
             >
               <Globe className="h-4 w-4 shrink-0 text-accent-ink" />
               <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{tr("Servidor externo")}</div>
-                <div className="text-[10.5px] text-ink-soft truncate">{tr("URL e chave próprias")}</div>
+                <div className="text-xs font-semibold [overflow-wrap:anywhere]">{tr("Servidor externo")}</div>
+                <div className="text-[10.5px] text-ink-soft [overflow-wrap:anywhere]">{tr("URL e chave próprias")}</div>
               </div>
             </button>
           </div>
@@ -344,30 +335,17 @@ export function LLMConfigCard({
 
       {/* 2. Chave de API */}
       {!isFreellmapiEmbedded && <div className="space-y-1.5 animate-fade-in">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-bold uppercase tracking-wider text-ink-soft flex items-center gap-1.5">
-            <Lock className="h-3.5 w-3.5 text-accent-ink" />
-            <span>{tr("2. Chave de API (")}{BASE_PROVIDER_OPTIONS.find((p) => p.value === currentProvider)?.label.split(" ")[0]}):</span>
-          </label>
-          {keyLink && (
-            <a
-              href={keyLink.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-ink hover:underline"
-            >
-              <span>{tr(keyLink.label)}</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-        </div>
+        <label htmlFor={`${providerId}-api-key`} className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+          <Lock className="size-3.5 text-accent-ink" aria-hidden="true" />
+          {tr("Chave de API")}
+        </label>
 
         {/* Banner de status criptografado da chave */}
         {isCurrentlyConfigured && (
           <div className="flex items-center justify-between rounded-xl bg-success-bg/60 border border-success-line px-3 py-1.5 text-[11px] text-success-fg">
-            <div className="flex items-center gap-1.5 font-medium truncate">
+            <div className="flex items-center gap-1.5 font-medium [overflow-wrap:anywhere]">
               <ShieldCheck className="h-3.5 w-3.5 text-success shrink-0" />
-              <span className="truncate">
+              <span className="[overflow-wrap:anywhere]">
                 {tr("Chave salva no banco (Criptografada)")}
                 {keyStatus?.masked && <span className="ml-1 font-mono font-bold text-[10.5px]">[{keyStatus.masked}]</span>}
               </span>
@@ -382,9 +360,10 @@ export function LLMConfigCard({
 
         <div className="relative">
           <input
+            id={`${providerId}-api-key`}
             type={revealKey ? "text" : "password"}
             value={currentApiKey}
-            aria-label={tr("Chave de API")}
+            aria-describedby={`${providerId}-api-key-help`}
             autoComplete="new-password"
             onChange={(e) => onChange(engine.key, e.target.value)}
             placeholder={
@@ -411,14 +390,18 @@ export function LLMConfigCard({
             {revealKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         </div>
+        <ApiKeyHelp provider={currentProvider} baseUrl={currentBaseUrl} descriptionId={`${providerId}-api-key-help`} />
       </div>}
 
       {/* 3. Seleção do Modelo com Busca e Digitação Direta */}
       <div className="relative z-10 space-y-1.5 animate-fade-in">
         <div className="flex items-center justify-between">
-          <label htmlFor={`${providerId}-model`} className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-            {tr("3. Modelo de Linguagem (LLM):")}{" "}<FieldHelp k="llm_model" />
-          </label>
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <label htmlFor={`${providerId}-model`} className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+              {tr("3. Modelo de Linguagem (LLM):")}
+            </label>
+            <FieldHelp k="llm_model" />
+          </span>
           <button type="button" onClick={() => void handleFetchLiveModels(true)} disabled={isFetchingModels} className="inline-flex items-center gap-1 rounded-lg p-2 text-xs text-accent-ink disabled:opacity-50">
             <RefreshCw className={cn("h-3.5 w-3.5", isFetchingModels && "animate-spin")} />
             {tr("Atualizar modelos")}

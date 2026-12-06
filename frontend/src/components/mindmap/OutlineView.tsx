@@ -221,7 +221,7 @@ export function OutlineView({
             return (
               <section
                 key={originalIndex}
-                className="overflow-hidden rounded-2xl border border-line bg-surface shadow-soft transition-shadow hover:shadow-md"
+                className="liquid-surface overflow-hidden rounded-2xl border border-line bg-surface"
                 style={{ borderLeftWidth: "4px", borderLeftColor: color }}
               >
                 <button

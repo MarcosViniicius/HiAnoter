@@ -430,12 +430,6 @@ export function resolveSvgThemeForExport(
     document.documentElement.classList.contains("dark") ||
     document.documentElement.dataset.theme === "dark";
 
-  const card = pick("--diagram-card", isDark ? "#28231c" : "#ffffff");
-  const cardSub = pick("--diagram-card-sub", isDark ? "#211d17" : "#fbf9f5");
-  const border = pick("--diagram-border", isDark ? "#4a4235" : "#dbd4c5");
-  const ink = pick("--diagram-ink", isDark ? "#f4f1ea" : "#1d1a15");
-  const inkSoft = pick("--diagram-ink-soft", isDark ? "#c0b7a8" : "#5a544a");
-  const pillBg = pick("--diagram-pill-bg", isDark ? "#342e25" : "#f1ede4");
   const paperRgb = pick("--bg-paper", isDark ? "20 18 14" : "245 242 237");
   const bgHex = paperRgb.startsWith("#") ? paperRgb : `rgb(${paperRgb.split(/\s+/).join(", ")})`;
 
@@ -447,13 +441,7 @@ export function resolveSvgThemeForExport(
   clone.removeAttribute("style");
 
   const raw = new XMLSerializer().serializeToString(clone);
-  const resolved = raw
-    .replace(/var\(--diagram-card\)/g, card)
-    .replace(/var\(--diagram-card-sub\)/g, cardSub)
-    .replace(/var\(--diagram-border\)/g, border)
-    .replace(/var\(--diagram-ink\)/g, ink)
-    .replace(/var\(--diagram-ink-soft\)/g, inkSoft)
-    .replace(/var\(--diagram-pill-bg\)/g, pillBg);
+  const resolved = raw.replace(/var\((--diagram-[\w-]+)\)/g, (property, name: string) => pick(name, property));
 
   return { svgString: resolved, bgHex };
 }

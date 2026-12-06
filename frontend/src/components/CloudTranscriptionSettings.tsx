@@ -1,16 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { transcriptionChoice } from "@/lib/transcription";
+import { tr, useUiLanguage } from "@/lib/ui-language";
 import type { ModelsResponse, SettingsResponse } from "@/types";
 import { Select } from "./ui/select";
 import { Button } from "./ui/button";
+import { ApiKeyHelp } from "./ApiKeyHelp";
 
 export function CloudTranscriptionSettings({ values, onChange, settings }: {
   values: Record<string, string>;
   onChange: (key: string, value: string) => void;
   settings?: SettingsResponse;
 }) {
+  useUiLanguage();
+  const keyId = useId();
+  const helpId = `${keyId}-help`;
   const choice = transcriptionChoice(values);
   const { provider, model, modelKey, keyName } = choice;
   const key = values[keyName] || "";
@@ -40,10 +45,11 @@ export function CloudTranscriptionSettings({ values, onChange, settings }: {
 
   return <div className="space-y-3">
     <div className="space-y-1.5">
-      <label htmlFor={`audio-key-${provider}`} className="block text-xs font-semibold text-ink">Chave de API · {choice.label}</label>
-      <input id={`audio-key-${provider}`} type="password" autoComplete="new-password" value={key} onChange={event => onChange(keyName, event.target.value)}
-        placeholder={configuredKey ? "Chave salva · preencha somente para alterar" : provider === "custom" ? "Opcional se o seu endpoint não exigir autenticação" : "Cole a chave deste provedor"}
+      <label htmlFor={keyId} className="block text-xs font-semibold text-ink">{tr("Chave de API · {0}", { 0: tr(choice.label) })}</label>
+      <input id={keyId} aria-describedby={helpId} type="password" autoComplete="new-password" value={key} onChange={event => onChange(keyName, event.target.value)}
+        placeholder={tr(configuredKey ? "Chave salva · preencha somente para alterar" : provider === "custom" ? "Opcional se o seu endpoint não exigir autenticação" : "Cole a chave deste provedor")}
         className="w-full rounded-xl border border-line bg-surface2 px-3 py-2.5 text-sm text-ink focus:border-accent focus:outline-none" />
+      <ApiKeyHelp provider={provider} baseUrl={baseUrl} descriptionId={helpId} />
     </div>
     {provider === "custom" && <div className="space-y-1.5">
       <label htmlFor="audio-api-base" className="block text-xs font-semibold text-ink">URL base da API de áudio</label>
