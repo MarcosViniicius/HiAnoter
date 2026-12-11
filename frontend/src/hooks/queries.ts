@@ -1,6 +1,6 @@
 import type { AudioAiProvider, SummaryAiProvider } from "@/lib/engine-choices";
 import type { TranscriptionProvider } from "@/lib/transcription";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { DOCUMENT_WRITE_KEY, beginDocumentWrite, finishDocumentWrite, hasPendingDocumentWrites, mergePendingDocuments, mergePendingRecording, type DocumentWriteContext } from "@/lib/document-cache";
 import type {
@@ -51,18 +51,6 @@ export function useRecordings() {
       )
         ? 10_000
         : 30_000,
-  });
-}
-
-/** Busca server-side (título, transcrição e resumo) com debounce no chamador. */
-export function useRecordingSearch(rawQuery: string, enabled = true) {
-  const q = rawQuery.trim();
-  return useQuery({
-    queryKey: ["recordings_search", q],
-    queryFn: () => api.recordings({ q, limit: 80 }),
-    enabled: enabled && q.length >= 2,
-    staleTime: 15_000,
-    placeholderData: keepPreviousData,
   });
 }
 

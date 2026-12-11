@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Download, X } from "lucide-react";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { useRecordingDocuments } from "@/hooks/queries";
+import { isNativeApp } from "@/lib/platform";
 import { exportSession, getExportContent, type ExportFormat, type ExportSection } from "@/lib/session-export";
 import { tr } from "@/lib/ui-language";
 import type { Recording } from "@/types";
@@ -28,7 +29,8 @@ function SessionExportDialog({ recording, onClose }: { recording: Recording; onC
   const heading = useId();
   const panel = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportAction, setExportAction] = useState<"save" | "share" | null>(null);
+  const exporting = exportAction !== null;
   const [notice, setNotice] = useState("");
   const [format, setFormat] = useState<ExportFormat>("pdf");
   const [excluded, setExcluded] = useState<Set<ExportSection>>(new Set());
@@ -46,20 +48,21 @@ function SessionExportDialog({ recording, onClose }: { recording: Recording; onC
   const close = () => { if (!busy.current) onClose(); };
   useFocusTrap(true, panel, close);
 
-  const download = async () => {
+  const download = async (action: "save" | "share") => {
     if (busy.current || !selected.size) return;
     busy.current = true;
-    setExporting(true);
+    setExportAction(action);
     setNotice("");
     try {
-      const omitted = await exportSession(recording, available, selected, format);
-      if (omitted) setNotice(tr("PDF gerado. Imagens incompatíveis com o PDF podem ser baixadas no pacote Markdown."));
+      const { saved, omittedImages } = await exportSession(recording, available, selected, format, action === "share");
+      if (!saved) return;
+      if (omittedImages) setNotice(tr("Arquivo gerado. Algumas imagens não puderam ser incluídas."));
       else onClose();
     } catch {
       setNotice(tr("Não foi possível exportar a sessão. Tente novamente."));
     } finally {
       busy.current = false;
-      setExporting(false);
+      setExportAction(null);
     }
   };
 
@@ -80,7 +83,7 @@ function SessionExportDialog({ recording, onClose }: { recording: Recording; onC
             <div className="grid grid-cols-2 gap-2">
               {(["pdf", "md"] as const).map((option) => (
                 <Button key={option} variant={format === option ? "primary" : "surface"} aria-pressed={format === option}
-                  className="min-h-11" onClick={() => setFormat(option)}>
+                  className="min-h-11" onClick={() => { setFormat(option); setNotice(""); }}>
                   {option === "pdf" ? "PDF" : "Markdown"}
                 </Button>
               ))}
@@ -109,16 +112,23 @@ function SessionExportDialog({ recording, onClose }: { recording: Recording; onC
             {documents.isError && <Button variant="ghost" size="sm" onClick={() => void documents.refetch()}>
               {tr("Tentar carregar documentos novamente")}
             </Button>}
+            {!choices.some(([, , exists]) => exists) && !documents.isPending && !documents.isError && (
+              <p role="status" className="mt-2 text-sm text-ink-soft">{tr("Esta sessão ainda não tem conteúdo para exportar.")}</p>
+            )}
           </fieldset>
           {format === "md" && selected.has("images") && <p className="text-sm text-ink-soft">
             {tr("O ZIP inclui o arquivo Markdown e as imagens. Extraia tudo na mesma pasta.")}
           </p>}
           {notice && <p role="status" className="text-sm text-ink-soft">{notice}</p>}
         </div>
-        <footer className="flex justify-end gap-2 border-t border-line p-3">
+        <footer className="flex flex-wrap justify-end gap-2 border-t border-line p-3">
           <Button variant="ghost" className="min-h-11" disabled={exporting} onClick={close}>{tr("Fechar")}</Button>
-          <Button className="min-h-11" loading={exporting} disabled={!selected.size || documents.isPending}
-            onClick={() => void download()}>{tr("Baixar arquivo")}</Button>
+          {isNativeApp() && (
+            <Button variant="surface" className="min-h-11" loading={exportAction === "share"} disabled={exporting || !selected.size}
+              onClick={() => void download("share")}>{tr("Compartilhar arquivo")}</Button>
+          )}
+          <Button className="min-h-11" loading={exportAction === "save"} disabled={exporting || !selected.size}
+            onClick={() => void download("save")}>{tr("Baixar arquivo")}</Button>
         </footer>
       </div>
     </div>,

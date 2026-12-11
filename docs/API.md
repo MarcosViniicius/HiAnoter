@@ -16,6 +16,8 @@ Formas aceitas para envio do token (token de sessão obtido em `/api/auth/login`
 2. Header `X-Auth-Token: <token>`
 3. Query parameter `?token=<token>` (usado por `EventSource`/SSE, `<audio>` e links de download)
 
+No Android, a troca de servidor encerra a sessão de acesso anterior. A fila offline preserva a captura se o envio receber HTTP 401 e volta a usar o mesmo ID após a autenticação.
+
 ---
 
 ## 2. Endpoints do Servidor Principal
@@ -36,7 +38,7 @@ Formas aceitas para envio do token (token de sessão obtido em `/api/auth/login`
 |---|---|---|
 | `POST` | `/api/recordings/upload` | Upload multipart de áudio/vídeo (`mp3`, `m4a`, `wav`, `ogg`, `webm`, `mp4`, `flac`, `aac`, `wma`); aceita modo rascunho ou processamento imediato, idioma, provedor/modelo e `audio_preprocessing` |
 | `POST` | `/api/recordings/materials` | Cria sessão de estudo baseada em documentos/PDFs/notas (sem áudio) |
-| `GET` | `/api/recordings` | Lista gravações paginadas (`limit`, `offset`, busca full-text `?q=`) com prévia do resumo e `queue_position` |
+| `GET` | `/api/recordings` | Lista gravações com `limit` e `offset`, prévia do resumo e `queue_position`. A busca literal `q` e os filtros de status, materiais, projeto, grupo e data são aplicados antes da paginação. `active_only=true` inclui sessões na fila, transcrevendo ou resumindo. |
 | `GET` | `/api/recordings/{id}` | Detalhe completo (transcrição, segmentos, resumo, mapa mental, documentos, versões) |
 | `POST` | `/api/recordings/{id}/process` | Inicia o processamento de um rascunho (`DRAFT`) |
 | `POST` | `/api/recordings/{id}/transcribe` | Cria uma nova versão com o provedor, modelo, idioma, pré-processamento e IA de geração escolhidos |
@@ -140,9 +142,9 @@ data: {"status": "FAILED", "error_message": "..."}
 | `GET` | `/api/backup/settings/export` | Exporta configurações (JSON) |
 | `POST` | `/api/backup/settings/validate` | Valida pacote de configurações antes de importar |
 | `POST` | `/api/backup/settings/import` | Importa configurações validadas |
-| `GET` | `/api/backup/full/export` | Exporta backup completo (banco + arquivos) em ZIP |
+| `GET` | `/api/backup/full/export` | Exporta o banco, os áudios disponíveis, os anexos e as páginas ou imagens renderizadas em ZIP |
 | `POST` | `/api/backup/full/validate` | Valida arquivo ZIP de backup completo |
-| `POST` | `/api/backup/full/import` | Restaura backup completo |
+| `POST` | `/api/backup/full/import` | Restaura o ZIP. Se a biblioteca falhar ao persistir, os arquivos existentes são preservados e as configurações ficam como estavam. |
 
 - `format=original` entrega o upload original quando disponível e recorre à cópia armazenada. `format=stored` prioriza a cópia armazenada. A conversão é feita no GET, usa arquivo temporário e preserva a sessão. O HEAD informa nome e tipo sem converter. Navegadores e clientes podem ler o nome no `Content-Disposition` e o cliente Android também usa `X-HiAnoter-Filename` em UTF-8 percent-encoded.
 - `auto_compact_days` vai de 0 a 365, com padrão 0 (desativado). Ao habilitar ou mudar o intervalo, o próximo vencimento é contado a partir da mudança. O processo verifica o vencimento enquanto roda e guarda o horário em `DATA_DIR` para retomar após reiniciar. `GET /api/storage/usage` retorna `last_auto_compaction_at` após uma execução automática. A rotina periódica só compacta o áudio de sessões concluídas, preserva originais conforme `keep_original_upload` ou proteção do áudio e evita recomprimir fontes já comprimidas com perda.

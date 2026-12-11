@@ -19,7 +19,6 @@ export function useUpdateSession() {
     onSuccess: (recording) => {
       client.setQueryData(["recording", recording.id], recording);
       void client.invalidateQueries({ queryKey: ["recordings"] });
-      void client.invalidateQueries({ queryKey: ["recordings_search"] });
       void client.invalidateQueries({ queryKey: ["recordings_scoped"] });
     },
   });

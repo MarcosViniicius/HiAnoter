@@ -12,6 +12,7 @@ import {
   ServiceType,
 } from "@capawesome-team/capacitor-android-foreground-service";
 import { isNativeApp } from "@/lib/native";
+import { safeExportName, saveBlobToDevice, shareFile, withStagedExport } from "@/lib/native-files";
 import { transcriptionNotifications } from "@/lib/recording-notifications";
 import type { RecordingProfileId } from "@/lib/recording-profiles";
 
@@ -26,7 +27,7 @@ export {
   resolveApiBase,
   setServerUrlOverride,
 } from "@/lib/native";
-export { saveBlobToDevice, shareFile } from "@/lib/native-files";
+export { safeExportName } from "@/lib/native-files";
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "3.0.0";
@@ -34,6 +35,43 @@ export const APP_VERSION: string =
 const audioDownloadPlugin = registerPlugin<{
   save(options: { url: string }): Promise<{ saved: boolean }>;
 }>("HiAnoterAudioDownload");
+
+const documentExportPlugin = registerPlugin<{
+  save(options: { uri: string; mimeType: string }): Promise<{ saved: boolean }>;
+  print(options: { title: string }): Promise<void>;
+}>("HiAnoterDocumentExport");
+
+export async function downloadExportBlob(blob: Blob, filename: string, share = false): Promise<boolean> {
+  if (isNativeApp()) {
+    if (share) {
+      const uri = await saveBlobToDevice(blob, filename);
+      try {
+        await shareFile(uri, filename);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.message === "Share canceled") return false;
+        throw error;
+      }
+    }
+    return withStagedExport(blob, filename, async (uri) =>
+      (await documentExportPlugin.save({ uri, mimeType: blob.type.split(";")[0] })).saved);
+  }
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return true;
+}
+
+export async function printExport(title: string): Promise<void> {
+  if (isNativeApp()) await documentExportPlugin.print({ title: safeExportName(title) });
+  else window.print();
+}
 
 const interfaceLanguagePlugin = registerPlugin<{
   setLanguage(options: { language: "pt-BR" | "en" }): Promise<void>;

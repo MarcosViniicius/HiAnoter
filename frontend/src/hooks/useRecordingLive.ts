@@ -23,7 +23,7 @@ export function useGlobalLiveEvents(onSelectRecording?: (id: string) => void) {
       listRefreshTimer = window.setTimeout(() => {
         listRefreshTimer = undefined;
         void queryClient.invalidateQueries({ queryKey: ["recordings"] });
-        void queryClient.invalidateQueries({ queryKey: ["recordings_search"] });
+        void queryClient.invalidateQueries({ queryKey: ["recordings_scoped"] });
       }, 150);
     };
     const dispose = createReconnectingSse({

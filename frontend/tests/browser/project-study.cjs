@@ -205,6 +205,17 @@ runCase({ mobile: true, cloud: true, allowReload: true, recordings: [saved, spon
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('hianoter:position::study:legacy') || '{}').reading?.segment > 3);
   await page.reload();
   await page.getByRole('button', { name: 'Retomar áudio em 00:17' }).waitFor();
+  await page.evaluate(() => {
+    window.hiddenPlayerShortcuts = 0;
+    document.querySelector('audio').play = () => { window.hiddenPlayerShortcuts++; return Promise.resolve(); };
+  });
+  await page.getByRole('button', { name: 'Exportar sessão', exact: true }).click();
+  const exportDialog = page.getByRole('dialog', { name: 'Exportar sessão', exact: true });
+  await exportDialog.evaluate(dialog => { dialog.tabIndex = -1; dialog.focus(); });
+  await page.keyboard.press('Space');
+  assert.equal(await page.evaluate(() => window.hiddenPlayerShortcuts), 0, 'Space inside the dialog must not play background audio');
+  await page.keyboard.press('Escape');
+  await exportDialog.waitFor({ state: 'hidden' });
   await page.getByRole('tab', { name: 'Transcrição', exact: true }).click();
   await page.getByRole('button', { name: 'Retomar leitura' }).click();
   assert.ok(await page.evaluate(() => document.querySelector('main').scrollTop > 200));
@@ -213,4 +224,24 @@ runCase({ mobile: true, cloud: true, allowReload: true, recordings: [saved, spon
   await page.getByText('API do HiAnoter', { exact: true }).waitFor();
   assert.equal(await page.getByText('internal-progress-model').count(), 0);
   console.log('PASS: project and group, Library filters, session context, study review, editable diagrams and audio/reading resume');
+}).then(() => {
+  const recent = Array.from({ length: 200 }, (_, index) => detail(`recent-${index}`, `Sessão ${index + 1}`));
+  const oldest = { ...detail('oldest', 'Sessão antiga 100%'), status: 'FAILED' };
+  return runCase({ recordings: [...recent, oldest] }, async ({ page }) => {
+    await page.evaluate(() => { location.hash = '#/library'; });
+    const filter = page.getByRole('combobox', { name: 'Filtrar gravações' });
+    const result = page.getByRole('button', { name: /Sessão antiga 100%/ });
+    await chooseOption(filter, 'FAILED');
+    await result.waitFor();
+    await chooseOption(filter, 'ALL');
+    const search = page.getByRole('textbox', { name: 'Buscar gravações' });
+    await search.fill('%');
+    await result.waitFor();
+    await page.getByRole('button', { name: /Sessão 1 Áudio/ }).waitFor({ state: 'hidden' });
+    await search.fill('Sessão');
+    await page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === 'Sessão');
+    await page.getByRole('button', { name: 'Carregar mais' }).click();
+    await result.waitFor();
+    console.log('PASS: filters reach older sessions, literal search works and search results are paginated');
+  });
 }).catch((error) => { console.error(error); process.exitCode = 1; });

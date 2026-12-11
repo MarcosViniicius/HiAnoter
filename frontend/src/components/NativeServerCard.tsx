@@ -3,13 +3,13 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, HardDriveDownload, Loader2, Server, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { switchApiServer } from "@/lib/api";
 import {
   LOCAL_SERVER_URL,
   getServerUrlOverride,
   isNativeApp,
   normalizeServerUrl,
   probeHianoterServer,
-  setServerUrlOverride,
 } from "@/lib/native";
 
 type TestState = { kind: "idle" | "testing" | "ok" | "error"; detail?: string };
@@ -53,8 +53,8 @@ export function NativeServerCard() {
 
   const save = async (url: string) => {
     await queryClient.cancelQueries();
-    setServerUrlOverride(url);
-    setOverride(normalizeServerUrl(url));
+    switchApiServer(url);
+    setOverride(getServerUrlOverride());
     setEditing(false);
     queryClient.removeQueries({ type: "inactive" });
     window.dispatchEvent(new CustomEvent("hinoter:server-changed"));

@@ -56,15 +56,31 @@ export async function saveUrlToDevice(url: string, filename?: string): Promise<s
 
 /** Salva um Blob no cache do app e abre o compartilhamento nativo. */
 export async function saveBlobToDevice(blob: Blob, filename: string): Promise<string> {
+  return writeCachedFile(blob, `hianoter-exports/${safeExportName(filename)}`);
+}
+
+export function safeExportName(name: string): string {
+  return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().replace(/^\.+|[. ]+$/g, "") || "hianoter";
+}
+
+async function writeCachedFile(blob: Blob, path: string): Promise<string> {
   const data = await blobToBase64(blob);
-  const safeName = filename.replace(/[\\/:*?"<>|]+/g, "_");
   const written = await Filesystem.writeFile({
-    path: `hianoter-exports/${safeName}`,
+    path,
     data,
     directory: Directory.Cache,
     recursive: true,
   });
   return written.uri;
+}
+
+export async function withStagedExport<T>(blob: Blob, filename: string, save: (uri: string) => Promise<T>): Promise<T> {
+  const directory = `hianoter-save/${crypto.randomUUID()}`;
+  try {
+    return await save(await writeCachedFile(blob, `${directory}/${safeExportName(filename)}`));
+  } finally {
+    await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => undefined);
+  }
 }
 
 /** Abre a folha de compartilhamento para um arquivo já salvo no cache. */

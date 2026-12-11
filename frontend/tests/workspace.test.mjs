@@ -20,13 +20,13 @@ test("progress updates list, search and details without fetching or erasing text
   const item = {id:"one",title:"Primeira",status:"COMPLETED",progress_pct:100,raw_transcript:"Texto completo"};
   client.setQueryData(["recording","one"],item);
   client.setQueryData(["recordings"],[item]);
-  client.setQueryData(["recordings_search","texto"],[item]);
+  client.setQueryData(["recordings_scoped","texto"], {pages:[[item]],pageParams:[0]});
   let refreshed = 0;
   applyRecordingEvent(client,"progress",JSON.stringify({id:"one",status:"SUMMARIZING",progress_pct:100}),()=>refreshed++);
   assert.equal(client.getQueryData(["recording","one"]).status,"SUMMARIZING");
   assert.equal(client.getQueryData(["recording","one"]).raw_transcript,"Texto completo");
-  assert.equal(client.getQueryData(["recordings_search","texto"])[0].status,"SUMMARIZING");
-  assert.equal(refreshed,0);
+  assert.equal(client.getQueryData(["recordings_scoped","texto"]).pages[0][0].status,"SUMMARIZING");
+  assert.equal(refreshed,1);
   client.clear();
 });
 

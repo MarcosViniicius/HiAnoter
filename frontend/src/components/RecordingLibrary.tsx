@@ -14,7 +14,6 @@ import {
   useDeleteRecordings,
   useLoadMoreRecordings,
   useRecordings,
-  useRecordingSearch,
 } from "@/hooks/queries";
 import { formatDate, formatDuration, stripMarkdownPreview } from "@/lib/format";
 import { isActive } from "@/lib/status";
@@ -51,7 +50,7 @@ let memoryLibraryState: PersistedLibraryState = (() => {
     const raw = sessionStorage.getItem(LIBRARY_STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedLibraryState>;
-      const validFilter = parsed.filter && parsed.filter in filters ? parsed.filter : "ALL";
+      const validFilter = parsed.filter && Object.prototype.hasOwnProperty.call(filters, parsed.filter) ? parsed.filter : "ALL";
       return {
         search: typeof parsed.search === "string" ? parsed.search : "",
         filter: validFilter,
@@ -117,30 +116,27 @@ export function RecordingLibrary({
     setSearchState(memoryLibraryState.search);
     setFilterState(memoryLibraryState.filter);
   }, []);
-  const term = search.trim().toLowerCase();
-  const debouncedSearch = useDebouncedValue(search.trim(), 300);
-  const scoped = Object.values(scope).some(Boolean);
-  const searchResults = useRecordingSearch(debouncedSearch, !scoped);
+  const term = search.trim();
+  const debouncedSearch = useDebouncedValue(term, 300);
+  const waitingForSearch = term !== debouncedSearch;
+  const scoped = Boolean(term) || filter !== "ALL" || Object.values(scope).some(Boolean);
   const scopedQuery = useInfiniteQuery({
     queryKey: ["recordings_scoped", scope, debouncedSearch, filter],
-    enabled: scoped,
+    enabled: scoped && !waitingForSearch,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.recordings({
-      ...scope, q: debouncedSearch.length >= 2 ? debouncedSearch : undefined,
+    queryFn: ({ pageParam, signal }) => api.recordings({
+      ...scope, q: debouncedSearch || undefined,
       status_filter: ["COMPLETED", "FAILED", "DRAFT"].includes(filter) ? filter : undefined,
+      active_only: filter === "ACTIVE",
       materials_only: filter === "MATERIALS",
       limit: RECORDINGS_PAGE_SIZE, offset: pageParam,
-    }),
+    }, signal),
     getNextPageParam: (last, pages) => last.length === RECORDINGS_PAGE_SIZE ? pages.length * RECORDINGS_PAGE_SIZE : undefined,
     refetchInterval: 20_000,
   });
-  const normalQuery = term.length >= 2 && debouncedSearch.length >= 2 ? searchResults : recordingsQuery;
-  const listQuery = scoped ? scopedQuery : normalQuery;
-  const listRecords = scoped ? scopedQuery.data?.pages.flat() : normalQuery.data;
-  const filtered = (listRecords ?? emptyRecordings).filter((rec) =>
-    filters[filter](rec) && (term.length !== 1 ||
-      [rec.title, rec.original_filename, rec.summary_preview].some((value) => value?.toLowerCase().includes(term))),
-  );
+  const listQuery = scoped ? scopedQuery : recordingsQuery;
+  const listRecords = scoped ? scopedQuery.data?.pages.flat() : recordings;
+  const filtered = scoped && waitingForSearch ? emptyRecordings : (listRecords ?? emptyRecordings).filter(filters[filter]);
   const confirm = useConfirm();
   const toast = useToast();
   const deleteSelected = useDeleteRecordings();
@@ -148,7 +144,7 @@ export function RecordingLibrary({
   const loadMore = useLoadMoreRecordings();
   const deleting = deleteSelected.isPending || deleteAll.isPending;
   const countMayBePartial = recordings.length >= RECORDINGS_PAGE_SIZE && (loadMore.data?.length ?? RECORDINGS_PAGE_SIZE) >= RECORDINGS_PAGE_SIZE;
-  const canLoadMore = scoped ? scopedQuery.hasNextPage : !term && countMayBePartial;
+  const canLoadMore = scoped ? !waitingForSearch && scopedQuery.hasNextPage : countMayBePartial;
   const loadingMore = scoped ? scopedQuery.isFetchingNextPage : loadMore.isPending;
 
   const stopManaging = () => {
@@ -185,7 +181,6 @@ export function RecordingLibrary({
     try {
       if (all) await deleteAll.mutateAsync();
       else await deleteSelected.mutateAsync(ids);
-      await queryClient.invalidateQueries({ queryKey: ["recordings_search"] });
       await queryClient.invalidateQueries({ queryKey: ["recordings_scoped"] });
       stopManaging();
     } catch {
@@ -277,7 +272,7 @@ export function RecordingLibrary({
         </div>
       )}
 
-      {listQuery.isFetching && filtered.length === 0 && (
+      {(listQuery.isFetching || (scoped && waitingForSearch)) && filtered.length === 0 && (
         <p role="status" className="text-sm text-ink-soft">{tr("Carregando…")}</p>
       )}
       {listQuery.isError && (
@@ -286,7 +281,7 @@ export function RecordingLibrary({
           <Button variant="surface" size="sm" onClick={() => void listQuery.refetch()}>{tr("Tentar novamente")}</Button>
         </div>
       )}
-      {!listQuery.isFetching && !listQuery.isError && filtered.length === 0 && (
+      {!listQuery.isFetching && !(scoped && waitingForSearch) && !listQuery.isError && filtered.length === 0 && (
         <p className="rounded-xl border border-line bg-surface px-4 py-5 text-sm text-ink-soft">
           {term
             ? tr('Nenhuma gravação encontrada com "{0}".', { 0: search })

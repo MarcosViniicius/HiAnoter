@@ -6,6 +6,8 @@ import mimetypes
 import os
 import re
 import shutil
+from collections.abc import Iterator
+from html import escape
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -64,7 +66,7 @@ from ..services.extractors import (
     fetch_url_content,
 )
 from ..services.document_processors import process_universal_document
-from ..services.document_processors.vision import IMAGE_EXTENSIONS, snapshot_document
+from ..services.document_processors.vision import IMAGE_EXTENSIONS, document_asset_root, snapshot_document
 from ..services.notion import NotionConfigError, NotionExportError, export_to_notion
 from ..services.summarize import (
     chat_with_recording_context,
@@ -618,11 +620,10 @@ async def get_document_asset(
     clean_type = os.path.basename(asset_type)
     clean_filename = os.path.basename(filename)
 
-    s = get_settings()
-    doc_dir = s.documents_path / document_id
-    asset_path = doc_dir / clean_type / clean_filename
+    doc_dir = document_asset_root(doc, get_settings().documents_path)
+    asset_path = (doc_dir / clean_type / clean_filename).resolve()
 
-    if not asset_path.exists() or not asset_path.is_file():
+    if not asset_path.is_relative_to(doc_dir) or not asset_path.is_file():
         raise HTTPException(status_code=404, detail="Recurso não encontrado")
 
     media_type = "image/png"
@@ -718,19 +719,7 @@ async def delete_document(
     if doc is None or doc.recording_id != recording_id:
         raise HTTPException(status_code=404, detail="Documento não encontrado")
 
-    if doc.file_path:
-        try:
-            import shutil
-            p = Path(doc.file_path).resolve()
-            base = get_settings().data_path.resolve()
-            if str(p).startswith(str(base)):
-                doc_dir = p.parent
-                if doc_dir.name == document_id and doc_dir.is_dir():
-                    shutil.rmtree(doc_dir, ignore_errors=True)
-                else:
-                    p.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("[api] nao conseguiu apagar documento %s", doc.file_path)
+    await asyncio.to_thread(_remove_document_files, doc)
 
     await db.delete(doc)
     await db.commit()
@@ -1167,6 +1156,7 @@ async def list_recordings(
     start_date: Annotated[dt.date | None, Query()] = None,
     end_date: Annotated[dt.date | None, Query()] = None,
     status_filter: Annotated[RecordingStatus | None, Query()] = None,
+    active_only: Annotated[bool, Query()] = False,
     materials_only: Annotated[bool, Query()] = False,
 ) -> list[RecordingListItem]:
     limit = max(1, min(limit, 200))
@@ -1189,11 +1179,12 @@ async def list_recordings(
         document_count.label("documents_count"),
     )
     if q and q.strip():
-        term = f"%{q.strip()}%"
+        term = q.strip()
         stmt = stmt.where(or_(
-            Recording.title.ilike(term), Recording.raw_transcript.ilike(term),
-            Recording.summary_markdown.ilike(term), Recording.original_filename.ilike(term),
-            Recording.transcription_context.ilike(term),
+            *(column.icontains(term, autoescape=True) for column in (
+                Recording.title, Recording.raw_transcript, Recording.summary_markdown,
+                Recording.original_filename, Recording.transcription_context,
+            )),
         ))
     if project_id == "unassigned":
         stmt = stmt.where(Recording.project_id.is_(None))
@@ -1207,6 +1198,10 @@ async def list_recordings(
         stmt = stmt.where(Recording.created_at <= dt.datetime.combine(end_date, dt.time.max, tzinfo=dt.timezone.utc))
     if status_filter:
         stmt = stmt.where(Recording.status == status_filter.value)
+    if active_only:
+        stmt = stmt.where(Recording.status.in_([
+            RecordingStatus.QUEUED.value, RecordingStatus.TRANSCRIBING.value, RecordingStatus.SUMMARIZING.value,
+        ]))
     if materials_only:
         stmt = stmt.where(Recording.execution_mode == "MATERIALS")
     result = await db.execute(stmt.order_by(desc(Recording.created_at), desc(Recording.id)).offset(offset).limit(limit))
@@ -1252,22 +1247,27 @@ def _format_vtt_time(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
 
 
+def _subtitle_cues(recording: Recording) -> Iterator[tuple[float, float, str]]:
+    segments = recording.transcript_segments or []
+    if not segments and recording.raw_transcript:
+        segments = [{"start": 0.0, "end": recording.duration_seconds or 10.0, "text": recording.raw_transcript}]
+
+    for segment in segments:
+        # Blank lines end the cue in SRT and WebVTT.
+        text = "\n".join(line.strip() for line in str(segment.get("text") or "").splitlines() if line.strip())
+        if text:
+            yield float(segment.get("start", 0)), float(segment.get("end", 0)), text
+
+
 @router.get("/{recording_id}/export/srt")
 async def export_srt(recording_id: str, db: DbSession):
     rec = await db.get(Recording, recording_id)
     if rec is None:
         raise _raise_not_found()
 
-    segments = rec.transcript_segments or []
-    if not segments and rec.raw_transcript:
-        segments = [{"start": 0.0, "end": rec.duration_seconds or 10.0, "text": rec.raw_transcript}]
-
     srt_lines: list[str] = []
-    for i, seg in enumerate(segments, start=1):
-        start_t = _format_srt_time(float(seg.get("start", 0)))
-        end_t = _format_srt_time(float(seg.get("end", 0)))
-        text = str(seg.get("text", "")).strip()
-        srt_lines.append(f"{i}\n{start_t} --> {end_t}\n{text}\n")
+    for i, (start, end, text) in enumerate(_subtitle_cues(rec), start=1):
+        srt_lines.append(f"{i}\n{_format_srt_time(start)} --> {_format_srt_time(end)}\n{text}\n")
 
     content = "\n".join(srt_lines)
     safe_title = "".join(c for c in (rec.title or "transcricao") if c not in '"\r\n').strip() or "transcricao"
@@ -1284,16 +1284,9 @@ async def export_vtt(recording_id: str, db: DbSession):
     if rec is None:
         raise _raise_not_found()
 
-    segments = rec.transcript_segments or []
-    if not segments and rec.raw_transcript:
-        segments = [{"start": 0.0, "end": rec.duration_seconds or 10.0, "text": rec.raw_transcript}]
-
     vtt_lines: list[str] = ["WEBVTT\n"]
-    for i, seg in enumerate(segments, start=1):
-        start_t = _format_vtt_time(float(seg.get("start", 0)))
-        end_t = _format_vtt_time(float(seg.get("end", 0)))
-        text = str(seg.get("text", "")).strip()
-        vtt_lines.append(f"{start_t} --> {end_t}\n{text}\n")
+    for start, end, text in _subtitle_cues(rec):
+        vtt_lines.append(f"{_format_vtt_time(start)} --> {_format_vtt_time(end)}\n{escape(text, quote=False)}\n")
 
     content = "\n".join(vtt_lines)
     safe_title = "".join(c for c in (rec.title or "transcricao") if c not in '"\r\n').strip() or "transcricao"
@@ -1649,6 +1642,23 @@ async def export_notion(recording_id: str, db: DbSession) -> RecordingDetail:
 
 # ---------------------------------------------------------------- delete
 
+def _remove_document_files(doc: RecordingDocument) -> None:
+    if not doc.file_path:
+        return
+    try:
+        settings = get_settings()
+        path = Path(doc.file_path).resolve()
+        if not path.is_relative_to(settings.data_path.resolve()):
+            return
+        directory = document_asset_root(doc, settings.documents_path)
+        if path.parent == directory and directory.name == doc.id and directory.is_dir():
+            shutil.rmtree(directory)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("[api] nao conseguiu apagar documento %s", doc.file_path)
+
+
 async def _remove_files(rec: Recording) -> None:
     """Remove uploads/áudio/documentos do disco com segurança (nunca fora do DATA_DIR)."""
     base = get_settings().data_path.resolve()
@@ -1661,19 +1671,13 @@ async def _remove_files(rec: Recording) -> None:
             continue
         try:
             p = Path(path).resolve()
-            if str(p).startswith(str(base)):
+            if p.is_relative_to(base):
                 p.unlink(missing_ok=True)
         except OSError:
             logger.warning("[api] nao conseguiu apagar arquivo %s", path)
 
     for doc in (rec.documents or []):
-        if doc.file_path:
-            try:
-                p = Path(doc.file_path).resolve()
-                if str(p).startswith(str(base)):
-                    p.unlink(missing_ok=True)
-            except OSError:
-                logger.warning("[api] nao conseguiu apagar documento %s", doc.file_path)
+        await asyncio.to_thread(_remove_document_files, doc)
 
 
 @router.delete("/{recording_id}", status_code=200)

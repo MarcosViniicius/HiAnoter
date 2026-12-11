@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AdMobPlugin.class);
         registerPlugin(AudioDownloadPlugin.class);
+        registerPlugin(DocumentExportPlugin.class);
         registerPlugin(InterfaceLanguagePlugin.class);
         registerPlugin(NativeAudioRecorderPlugin.class);
         super.onCreate(savedInstanceState);

@@ -2,7 +2,7 @@ import type { Content, TDocumentDefinitions } from "pdfmake/interfaces";
 import type { Recording, RecordingDocument } from "@/types";
 import { api } from "./api";
 import { formatTimestamp } from "./format";
-import { isNativeApp, saveBlobToDevice, shareFile } from "./platform";
+import { downloadExportBlob, safeExportName } from "./platform";
 import { tr } from "./ui-language";
 
 export type ExportSection = "summary" | "transcript" | "notes" | "links" | "images";
@@ -10,7 +10,7 @@ export type ExportFormat = "pdf" | "md";
 
 const isImage = (doc: RecordingDocument) => doc.doc_type === "image";
 const isLink = (doc: RecordingDocument) => ["url", "youtube"].includes(doc.doc_type);
-const cleanName = (name: string) => name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^\.+|[. ]+$/g, "").slice(0, 100) || "hianoter";
+const cleanName = (name: string) => safeExportName(name.slice(0, 100));
 
 export function getExportContent(recording: Recording, documents = recording.documents ?? []) {
   const transcript = recording.transcript_segments?.filter((segment) => segment.text.trim()).map((segment) =>
@@ -54,7 +54,9 @@ async function pdfImage(blob: Blob) {
   } finally { bitmap.close(); }
 }
 
-export async function exportSession(recording: Recording, documents: RecordingDocument[], selected: Set<ExportSection>, format: ExportFormat) {
+export async function exportSession(
+  recording: Recording, documents: RecordingDocument[], selected: Set<ExportSection>, format: ExportFormat, share = false,
+) {
   const content = getExportContent(recording, documents);
   const title = recording.title || tr("Gravação");
   const filename = cleanName(title);
@@ -77,7 +79,7 @@ export async function exportSession(recording: Recording, documents: RecordingDo
     if (content.summary) paragraph(content.summary);
     if (content.tasks.length) {
       markdown.push(content.tasks.map((task) => `- [ ] ${task}`).join("\n"));
-      pdf.push({ ul: content.tasks });
+      pdf.push({ ul: content.tasks.map((task) => ({ text: task })) });
     }
   }
   if (selected.has("transcript")) {
@@ -107,21 +109,22 @@ export async function exportSession(recording: Recording, documents: RecordingDo
   if (selected.has("images")) {
     heading(tr("Imagens anexadas"));
     for (const [index, doc] of content.images.entries()) {
-      const blob = await api.originalDocument(recording.id, doc.id);
-      if (format === "md") {
-        const name = `${index + 1}-${cleanName(doc.filename)}`;
-        attachments[`imagens/${name}`] = new Uint8Array(await blob.arrayBuffer());
-        const alt = doc.filename.replace(/[\[\]\r\n]/g, " ");
-        markdown.push(`![${alt}](imagens/${encodeURIComponent(name)})`);
-      } else {
-        try {
+      try {
+        const blob = await api.originalDocument(recording.id, doc.id);
+        if (format === "md") {
+          const name = `${index + 1}-${cleanName(doc.filename)}`;
+          attachments[`imagens/${name}`] = new Uint8Array(await blob.arrayBuffer());
+          const alt = doc.filename.replace(/[\[\]\r\n]/g, " ");
+          markdown.push(`![${alt}](imagens/${encodeURIComponent(name)})`);
+        } else {
           pdf.push({ ...await pdfImage(blob), margin: [0, 8, 0, 0] });
-        } catch {
-          omittedImages++;
+          pdf.push({ text: doc.filename, color: "#53635f", fontSize: 9, margin: [0, 2, 0, 8] });
         }
-        pdf.push({ text: doc.filename, color: "#53635f", fontSize: 9, margin: [0, 2, 0, 8] });
+      } catch {
+        omittedImages++;
       }
     }
+    if (selected.size === 1 && omittedImages === content.images.length) throw new Error("No exportable images");
   }
 
   let blob: Blob;
@@ -152,17 +155,6 @@ export async function exportSession(recording: Recording, documents: RecordingDo
     blob = new Blob([markdown.join("\n\n") + "\n"], { type: "text/markdown;charset=utf-8" });
   }
 
-  const outputName = `${filename}.${extension}`;
-  if (isNativeApp()) {
-    const uri = await saveBlobToDevice(blob, outputName);
-    await shareFile(uri, outputName);
-  } else {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = outputName;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  }
-  return omittedImages;
+  const saved = await downloadExportBlob(blob, `${filename}.${extension}`, share);
+  return { saved, omittedImages };
 }

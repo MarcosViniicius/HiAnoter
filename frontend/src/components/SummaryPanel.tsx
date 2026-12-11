@@ -1,5 +1,5 @@
 import { tr, useUiLanguage } from "@/lib/ui-language";
-import { Children, cloneElement, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Children, cloneElement, Fragment, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -26,7 +26,9 @@ import { ReconfigureSummaryModal } from "./ReconfigureSummaryModal";
 import { RecordingChatDrawer } from "./RecordingChatDrawer";
 import { formatCost } from "@/lib/format";
 import { normalizeMathMarkdown } from "@/lib/math";
+import { downloadExportBlob, printExport, safeExportName } from "@/lib/platform";
 import { Button } from "./ui/button";
+import { useToast } from "./ui/toast";
 import { cn } from "@/lib/utils";
 import type { Recording } from "@/types";
 
@@ -67,16 +69,18 @@ function renderWithClickableTimestamps(node: ReactNode): ReactNode {
         const label = match[1];
         const secs = parseTimestampToSeconds(label);
         parts.push(
-          <button
-            key={`ts-${idx}-${match.index}`}
-            type="button"
-            onClick={() => seekMainPlayer(secs)}
-            title={tr("Pular áudio para este instante")}
-            className="mx-0.5 inline-flex items-center gap-0.5 rounded-md border border-accent/25 bg-accent-soft/60 px-1.5 py-0.5 align-baseline font-mono text-[11px] font-semibold leading-none text-accent-ink transition-colors hover:bg-accent hover:text-white no-print"
-          >
-            <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            {label}
-          </button>,
+          <Fragment key={`ts-${idx}-${match.index}`}>
+            <button
+              type="button"
+              onClick={() => seekMainPlayer(secs)}
+              title={tr("Pular áudio para este instante")}
+              className="mx-0.5 inline-flex items-center gap-0.5 rounded-md border border-accent/25 bg-accent-soft/60 px-1.5 py-0.5 align-baseline font-mono text-[11px] font-semibold leading-none text-accent-ink transition-colors hover:bg-accent hover:text-white no-print"
+            >
+              <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              {label}
+            </button>
+            <span className="hidden print:inline">[{label}]</span>
+          </Fragment>,
         );
         lastIndex = match.index + match[0].length;
       }
@@ -110,6 +114,8 @@ export const SummaryPanel = memo(function SummaryPanel({
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
+  const [exporting, setExporting] = useState<"md" | "pdf" | null>(null);
+  const toast = useToast();
 
   const summarizeMutation = useSummarizeRecording();
 
@@ -218,21 +224,21 @@ export const SummaryPanel = memo(function SummaryPanel({
     } catch { setCopyError("Não foi possível copiar. Tente baixar o resumo em Markdown."); }
   };
 
-  const handleDownloadMarkdown = () => {
-    if (!markdown) return;
-    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${recording.title || "resumo"}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const handlePrintPdf = () => {
-    window.print();
+  const exportSummary = async (format: "md" | "pdf") => {
+    if (!markdown || exporting) return;
+    setExporting(format);
+    const title = safeExportName((recording.title || tr("Resumo")).slice(0, 100));
+    try {
+      if (format === "pdf") {
+        await printExport(title);
+      } else {
+        await downloadExportBlob(new Blob([markdown], { type: "text/markdown;charset=utf-8" }), `${title}.md`);
+      }
+    } catch {
+      toast.error(tr("Não foi possível exportar o resumo. Tente novamente."));
+    } finally {
+      setExporting(null);
+    }
   };
 
   const toggleCheckItem = (idx: number) => {
@@ -364,7 +370,7 @@ export const SummaryPanel = memo(function SummaryPanel({
       {/* folha do documento */}
       <section
         aria-label={tr("Conteúdo do Resumo")}
-        className="min-w-0 space-y-5 rounded-2xl border border-line bg-surface p-4 sm:space-y-6 sm:p-8 shadow-soft"
+        className="summary-printable min-w-0 space-y-5 rounded-2xl border border-line bg-surface p-4 sm:space-y-6 sm:p-8 shadow-soft"
       >
         <header className="flex flex-col gap-3.5 sm:gap-4 border-b border-line pb-4 sm:pb-5">
           <div className="space-y-2">
@@ -418,7 +424,9 @@ export const SummaryPanel = memo(function SummaryPanel({
             <Button
               variant="surface"
               size="sm"
-              onClick={handleDownloadMarkdown}
+              onClick={() => void exportSummary("md")}
+              loading={exporting === "md"}
+              disabled={exporting !== null}
               className="text-xs min-h-[38px] sm:min-h-[36px]"
               title={tr("Baixar resumo como arquivo Markdown (.md)")}
             >
@@ -428,7 +436,9 @@ export const SummaryPanel = memo(function SummaryPanel({
             <Button
               variant="surface"
               size="sm"
-              onClick={handlePrintPdf}
+              onClick={() => void exportSummary("pdf")}
+              loading={exporting === "pdf"}
+              disabled={exporting !== null}
               className="text-xs min-h-[38px] sm:min-h-[36px]"
               title={tr("Salvar ou imprimir como documento PDF")}
             >
@@ -515,7 +525,7 @@ export const SummaryPanel = memo(function SummaryPanel({
       </section>
 
       {/* exportação */}
-      <ExportPanel recording={recording} onPrintPdf={handlePrintPdf} />
+      <ExportPanel recording={recording} onExport={exportSummary} busy={exporting !== null} />
 
       <RecordingChatDrawer
         recording={recording}
@@ -662,10 +672,12 @@ function SummaryMissing({
 
 function ExportPanel({
   recording,
-  onPrintPdf,
+  onExport,
+  busy,
 }: {
   recording: Recording;
-  onPrintPdf: () => void;
+  onExport: (format: "md" | "pdf") => Promise<void>;
+  busy: boolean;
 }) {
   useUiLanguage();
 
@@ -681,19 +693,8 @@ function ExportPanel({
         {/* Baixar Markdown */}
         <button
           type="button"
-          onClick={() => {
-            const blob = new Blob([recording.summary_markdown || ""], {
-              type: "text/markdown;charset=utf-8",
-            });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `${recording.title || "resumo"}.md`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-          }}
+          disabled={busy}
+          onClick={() => void onExport("md")}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
           <FileText className="h-4 w-4 text-accent-ink shrink-0" />
@@ -706,7 +707,8 @@ function ExportPanel({
         {/* Salvar como PDF */}
         <button
           type="button"
-          onClick={onPrintPdf}
+          disabled={busy}
+          onClick={() => void onExport("pdf")}
           className="flex items-center gap-2.5 rounded-xl border border-line bg-surface2 p-3 text-left hover:border-accent hover:bg-accent-soft/30 transition-all text-xs font-medium text-ink"
         >
           <Printer className="h-4 w-4 text-accent-ink shrink-0" />

@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { Recording } from "@/types";
 import { mergePendingRecording } from "./document-cache";
 
@@ -10,7 +10,7 @@ type RecordingEvent = Partial<Recording> & {
 };
 
 export function resyncWorkspace(client: QueryClient) {
-  for (const key of ["recordings", "recordings_search", "recording", "recording_history", "recording_documents"]) {
+  for (const key of ["recordings", "recordings_scoped", "recording", "recording_history", "recording_documents"]) {
     void client.invalidateQueries({ queryKey: [key] });
   }
 }
@@ -44,8 +44,8 @@ export function applyRecordingEvent(
   }
   if (!patch.id) return null;
   const id = patch.id;
-  const list = client.getQueryData<Recording[]>(["recordings"]);
-  if (!list?.some((item) => item.id === id)) refreshList();
+  const previous = client.getQueryData<Recording[]>(["recordings"])?.find((item) => item.id === id);
+  if (!previous || (patch.status !== undefined && previous.status !== patch.status)) refreshList();
 
   // Só metadados no cache de listas: transcrições e versões podem ser muito grandes.
   const metadata: Partial<Recording> = {};
@@ -58,7 +58,9 @@ export function applyRecordingEvent(
   const merge = (item: Recording) => item.id === id ? { ...item, ...metadata } : item;
   client.setQueryData<Recording>(["recording", id], (old) => old ? mergePendingRecording(client, merge(old)) : old);
   client.setQueryData<Recording[]>(["recordings"], (old) => old?.map(merge));
-  client.setQueriesData<Recording[]>({ queryKey: ["recordings_search"] }, (old) => old?.map(merge));
+  client.setQueriesData<InfiniteData<Recording[]>>({ queryKey: ["recordings_scoped"] }, (old) =>
+    old && { ...old, pages: old.pages.map((page) => page.map(merge)) },
+  );
 
   const terminal = eventType === "done" || eventType === "error" || eventType === "notion_updated";
   if (terminal || eventType === "document_updated") {

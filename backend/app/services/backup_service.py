@@ -8,6 +8,7 @@ Suporta:
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import io
 import json
@@ -16,12 +17,13 @@ import os
 import shutil
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import __version__
 from ..config import (
     get_settings,
     is_real_secret,
@@ -37,6 +39,7 @@ from ..models import (
     SummaryVersion,
     TranscriptionVersion,
 )
+from .document_processors.vision import document_asset_root
 
 logger = logging.getLogger("hinoter.backup")
 
@@ -45,6 +48,7 @@ SETTINGS_FORMAT_VERSION = 1
 
 FULL_BACKUP_FORMAT_ID = "hianoter-full-backup"
 FULL_BACKUP_FORMAT_VERSION = 1
+DOCUMENT_ASSET_DIRS = ("pages", "formulas", "tables", "figures", "images")
 
 
 # ==============================================================================
@@ -359,7 +363,7 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
         filename = f"hianoter_backup_{timestamp_str}.zip"
         temp_dir = Path(tempfile.gettempdir()) / "hianoter_backups"
         temp_dir.mkdir(parents=True, exist_ok=True)
-        target_path = temp_dir / filename
+        target_path = temp_dir / f"{Path(filename).stem}-{os.urandom(8).hex()}.zip"
     else:
         filename = target_path.name
 
@@ -386,7 +390,7 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
                 audio_paths.append((r.file_path, "audio"))
             elif r.original_file_path and Path(r.original_file_path).is_file():
                 audio_paths.append((r.original_file_path, "audio"))
-            if r.original_audio_protected and r.original_file_path and all(path != r.original_file_path for path, _ in audio_paths):
+            if r.original_file_path and all(path != r.original_file_path for path, _ in audio_paths):
                 audio_paths.append((r.original_file_path, "original-audio"))
 
             for disk_path_str, folder in audio_paths:
@@ -411,20 +415,36 @@ async def create_full_backup_zip(db: AsyncSession, target_path: Path | None = No
                 sz = p.stat().st_size
                 zf.write(p, zip_dest)
                 total_binary_bytes += sz
-                doc_files_mapped.append({
+                item: dict[str, Any] = {
                     "documentId": d.id,
                     "recordingId": d.recording_id,
                     "filename": d.filename,
                     "zipPath": zip_dest,
                     "sizeBytes": sz,
-                })
+                }
+                root = document_asset_root(d, s.documents_path)
+                if root.is_dir():
+                    assets = []
+                    paths = [root / "document.json"]
+                    for directory in DOCUMENT_ASSET_DIRS:
+                        paths.extend(sorted((root / directory).glob("*")))
+                    for asset in paths:
+                        if not asset.is_file() or not asset.resolve().is_relative_to(root):
+                            continue
+                        relative = asset.relative_to(root).as_posix()
+                        zf.write(asset, f"files/document-assets/{d.id}/{relative}")
+                        total_binary_bytes += asset.stat().st_size
+                        assets.append(relative)
+                    if assets:
+                        item["assets"] = assets
+                doc_files_mapped.append(item)
 
         # D. Cria e escreve o manifest.json
         manifest = {
             "format": FULL_BACKUP_FORMAT_ID,
             "version": FULL_BACKUP_FORMAT_VERSION,
             "exportedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "appVersion": "3.0.0",
+            "appVersion": __version__,
             "stats": {
                 "recordingsCount": len(recordings_data),
                 "transcriptionsCount": len(transcriptions_data),
@@ -515,6 +535,10 @@ async def validate_full_backup_zip(zip_path: Path, db: AsyncSession) -> dict[str
         for d in manifest_docs:
             if d.get("zipPath") not in namelist:
                 missing_files.append(d.get("zipPath"))
+            for asset in d.get("assets", []):
+                entry = f"files/document-assets/{d.get('documentId')}/{asset}"
+                if entry not in namelist:
+                    missing_files.append(entry)
 
         has_settings = "data/settings.json" in namelist
 
@@ -558,16 +582,31 @@ async def restore_full_backup_zip(
     documents_dir.mkdir(parents=True, exist_ok=True)
     restored_audio: dict[str, str] = {}
     restored_original: dict[str, str] = {}
+    restored_documents: dict[str, str] = {}
+    restored_manifests: dict[str, str] = {}
 
     extracted_files: list[Path] = []
+    extracted_directories: list[Path] = []
+    committed = False
+
+    def extract_file(archive: zipfile.ZipFile, entry: str, directory: Path) -> str:
+        if not _is_safe_zip_path(data_dir, entry):
+            raise ValueError(f"Caminho inseguro detectado no arquivo ZIP: '{entry}'")
+        # Nunca sobrescreva arquivos referenciados pelo banco antes do commit.
+        with archive.open(entry) as src, tempfile.NamedTemporaryFile(
+            mode="wb", prefix="restored-", suffix=Path(entry).suffix, dir=directory, delete=False,
+        ) as dst:
+            extracted_files.append(Path(dst.name))
+            shutil.copyfileobj(src, dst)
+            return dst.name
 
     try:
+        settings_payload = None
         with zipfile.ZipFile(zip_path, "r") as zf:
-            # 1. Restauração de Configurações (se solicitado)
+            # Aplique configurações somente depois de persistir a biblioteca.
             if restore_settings and "data/settings.json" in zf.namelist():
                 try:
-                    settings_json = json.loads(zf.read("data/settings.json").decode("utf-8"))
-                    import_settings(settings_json)
+                    settings_payload = json.loads(zf.read("data/settings.json"))
                 except Exception as exc:
                     logger.warning("[backup] aviso ao importar configurações do zip: %s", exc)
 
@@ -579,21 +618,13 @@ async def restore_full_backup_zip(
                 if not zip_path_entry or zip_path_entry not in zf.namelist():
                     continue
 
-                if not _is_safe_zip_path(data_dir, zip_path_entry):
-                    raise ValueError(f"Caminho inseguro detectado no arquivo ZIP: '{zip_path_entry}'")
-
-                # Grava no diretório de áudio definitivo
-                dest_filename = Path(zip_path_entry).name
                 is_original = zip_path_entry.startswith("files/original-audio/")
                 if is_original:
                     s.uploads_path.mkdir(parents=True, exist_ok=True)
-                dest_file = (s.uploads_path if is_original else audio_dir) / dest_filename
-                with zf.open(zip_path_entry) as src, open(dest_file, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                extracted_files.append(dest_file)
+                dest_file = extract_file(zf, zip_path_entry, s.uploads_path if is_original else audio_dir)
                 recording_id = item.get("recordingId")
                 if isinstance(recording_id, str):
-                    (restored_original if is_original else restored_audio)[recording_id] = str(dest_file)
+                    (restored_original if is_original else restored_audio)[recording_id] = dest_file
 
             # 3. Extração segura de arquivos de documentos
             doc_maps = manifest.get("files", {}).get("documents", [])
@@ -602,14 +633,38 @@ async def restore_full_backup_zip(
                 if not zip_path_entry or zip_path_entry not in zf.namelist():
                     continue
 
-                if not _is_safe_zip_path(data_dir, zip_path_entry):
-                    raise ValueError(f"Caminho inseguro detectado no arquivo ZIP: '{zip_path_entry}'")
-
-                dest_filename = Path(zip_path_entry).name
-                dest_file = documents_dir / dest_filename
-                with zf.open(zip_path_entry) as src, open(dest_file, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                extracted_files.append(dest_file)
+                document_id = item.get("documentId")
+                if not isinstance(document_id, str):
+                    continue
+                directory = documents_dir
+                assets = item.get("assets", [])
+                if assets:
+                    if (
+                        PurePosixPath(document_id).name != document_id or "\\" in document_id
+                        or not document_id or not _is_safe_zip_path(documents_dir, document_id)
+                    ):
+                        raise ValueError("Identificador de documento inválido no backup.")
+                    folder = Path(tempfile.mkdtemp(prefix="restored-", dir=documents_dir))
+                    extracted_directories.append(folder)
+                    directory = folder / document_id
+                    directory.mkdir()
+                    for asset in assets:
+                        relative = PurePosixPath(asset)
+                        if not _is_safe_zip_path(directory, asset) or (
+                            relative.parts != ("document.json",)
+                            and not (len(relative.parts) == 2 and relative.parts[0] in DOCUMENT_ASSET_DIRS)
+                        ):
+                            raise ValueError(f"Recurso de documento inválido no backup: '{asset}'")
+                        entry = f"files/document-assets/{document_id}/{asset}"
+                        if entry not in zf.namelist():
+                            continue
+                        target = directory.joinpath(*relative.parts)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(entry) as src, target.open("wb") as dst:
+                            extracted_files.append(target)
+                            shutil.copyfileobj(src, dst)
+                    restored_manifests[document_id] = str(directory / "document.json")
+                restored_documents[document_id] = extract_file(zf, zip_path_entry, directory)
 
             # 4. Leitura dos dados JSON
             recs_data = json.loads(zf.read("data/recordings.json").decode("utf-8"))
@@ -774,9 +829,7 @@ async def restore_full_backup_zip(
                 d_id = d["id"]
                 existing_d = await db.get(RecordingDocument, d_id)
 
-                # Busca arquivo em documents_dir
-                doc_file_candidates = list(documents_dir.glob(f"{d_id}_*"))
-                file_path = str(doc_file_candidates[0]) if doc_file_candidates else None
+                file_path = restored_documents.get(d_id)
 
                 if existing_d:
                     for k, v in d.items():
@@ -785,6 +838,7 @@ async def restore_full_backup_zip(
                         setattr(existing_d, k, v)
                     if file_path:
                         existing_d.file_path = file_path
+                        existing_d.manifest_path = restored_manifests.get(d_id)
                 else:
                     new_d = RecordingDocument(
                         id=d_id,
@@ -792,6 +846,7 @@ async def restore_full_backup_zip(
                         doc_type=d.get("doc_type") or "text",
                         filename=d.get("filename") or "documento",
                         file_path=file_path,
+                        manifest_path=restored_manifests.get(d_id),
                         content_text=d.get("content_text"),
                         token_count=d.get("token_count") or 0,
                         pages_count=d.get("pages_count") or 1,
@@ -807,8 +862,20 @@ async def restore_full_backup_zip(
                     due_at=_parse_datetime(row.get("due_at")) or dt.datetime.now(dt.timezone.utc),
                     interval_days=row.get("interval_days", 0),
                 ))
-            await db.commit()
+            commit = asyncio.create_task(db.commit())
+            try:
+                await asyncio.shield(commit)
+            except asyncio.CancelledError:
+                await commit
+                committed = True
+                raise
+            committed = True
 
+        if settings_payload is not None:
+            try:
+                import_settings(settings_payload)
+            except Exception as exc:
+                logger.warning("[backup] aviso ao importar configurações do zip: %s", exc)
         logger.info(
             "[backup] restauração concluída com sucesso (%d gravações restauradas)",
             imported_rec_count,
@@ -827,3 +894,12 @@ async def restore_full_backup_zip(
         await db.rollback()
         logger.error("[backup] erro durante a restauração do backup, rollback executado: %s", exc)
         raise ValueError(f"Falha ao restaurar backup: {exc}") from exc
+    finally:
+        if not committed:
+            for path in extracted_files:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("[backup] não foi possível remover arquivo parcial: %s", path)
+            for directory in extracted_directories:
+                shutil.rmtree(directory, ignore_errors=True)

@@ -34,6 +34,7 @@ export function Player({
   const [isMuted, setIsMuted] = useState(false);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const speedMenuRef = useRef<HTMLDivElement | null>(null);
+  const source = api.audioUrl(recordingId);
 
   // Atalho global de Espaço (ignora quando o usuário está digitando ou num botão)
   useEffect(() => {
@@ -42,15 +43,14 @@ export function Player({
         setShowSpeedMenu(false);
         return;
       }
-      if (e.code !== "Space" || e.repeat) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable;
-      const isButton = tag === "BUTTON" || target?.getAttribute?.("role") === "button";
-      if (isTyping || isButton) return;
-      e.preventDefault();
+      if (e.code !== "Space" || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.isContentEditable || target?.closest(
+        "input, textarea, select, button, a[href], [role=button], [role=tab], [role=option], [role=dialog], [role=alertdialog]",
+      )) return;
       const audio = audioRef.current;
       if (!audio) return;
+      e.preventDefault();
       if (audio.paused) void audio.play().catch(() => undefined);
       else audio.pause();
     };
@@ -73,6 +73,7 @@ export function Player({
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    if (audio.getAttribute("src") !== source) audio.setAttribute("src", source);
     const saved = readSessionPosition(recordingId).audio;
     const usablePosition = Number.isFinite(saved) && (saved ?? 0) >= 3 ? saved! : 0;
     let lastWrite = 0;
@@ -129,7 +130,7 @@ export function Player({
         audio.load();
       } catch {}
     };
-  }, [recordingId]);
+  }, [recordingId, source]);
 
   const togglePlay = () => {
     const audio = audioRef.current;
@@ -181,7 +182,7 @@ export function Player({
         ref={audioRef}
         preload="metadata"
         data-player="main-recording-player"
-        src={api.audioUrl(recordingId)}
+        src={source}
       />
       {resumeAt > 0 && (
         <button type="button" className="self-start min-h-11 rounded-xl px-3 text-sm font-semibold text-accent-ink hover:bg-accent-soft"

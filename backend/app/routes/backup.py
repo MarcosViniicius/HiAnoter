@@ -104,10 +104,18 @@ async def export_full_backup_endpoint(
     try:
         async with audio_files.change_lock:
             zip_path, filename = await create_full_backup_zip(db)
+
+        def remove_export() -> None:
+            try:
+                zip_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("[backup] não foi possível limpar o ZIP temporário: %s", zip_path)
+
         return audio_files.LeasedAudioResponse(
             path=zip_path,
             filename=filename,
             media_type="application/zip",
+            cleanup=remove_export,
         )
     except Exception as exc:
         logger.error("[backup] erro ao gerar backup completo: %s", exc)

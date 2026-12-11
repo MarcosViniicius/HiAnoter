@@ -11,6 +11,7 @@ const { runCase, detail, openRecordingStudio } = require('./fixture.cjs');
     ...detail('export', 'Aula de revisão'), status: 'COMPLETED',
     summary_markdown: '# Síntese\n\nRevisão da matéria.',
     raw_transcript: 'Transcrição completa.',
+    action_items: ['Revisar as notas da aula.'],
     documents: [
       { id: 'photo', filename: 'lousa.png', doc_type: 'image' },
       { id: 'note', filename: 'Pontos da aula', doc_type: 'text', content_text: 'Minha anotação.' },
@@ -44,7 +45,56 @@ const { runCase, detail, openRecordingStudio } = require('./fixture.cjs');
     assert.equal((await fs.readFile(await pdf.path())).subarray(0, 5).toString(), '%PDF-');
     await pdf.saveAs(path.join(artifacts, 'session-export.pdf'));
     await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: 'Transcrição' }).click();
+    await page.getByRole('tab', { name: 'Resumo' }).click();
+    await page.getByRole('region', { name: 'Conteúdo do Resumo' }).getByText('Revisar as notas da aula.').waitFor();
     console.log('PASS: selected Markdown archive has images, notes and links, and PDF downloads in mobile browser');
+
+    await page.route('**/documents/photo/original', route => route.fulfill({ status: 404 }));
+    await open();
+    const [partialPdf] = await Promise.all([
+      page.waitForEvent('download', { timeout: 8000 }), dialog.getByRole('button', { name: 'Baixar arquivo' }).click(),
+    ]);
+    assert.equal((await fs.readFile(await partialPdf.path())).subarray(0, 5).toString(), '%PDF-');
+    await dialog.getByRole('status').filter({ hasText: /Algumas imagens não puderam ser incluídas/ }).waitFor();
+    await dialog.getByRole('button', { name: 'Markdown' }).click();
+    const [partialMarkdown] = await Promise.all([
+      page.waitForEvent('download'), dialog.getByRole('button', { name: 'Baixar arquivo' }).click(),
+    ]);
+    assert.match(partialMarkdown.suggestedFilename(), /\.md$/);
+    assert.match(await fs.readFile(await partialMarkdown.path(), 'utf8'), /Transcrição completa/);
+    await dialog.getByRole('status').filter({ hasText: /Algumas imagens não puderam ser incluídas/ }).waitFor();
+    console.log('PASS: a missing original image does not block PDF or Markdown text');
+  });
+
+  const longSummary = [
+    '# Resumo com fórmulas',
+    '$$\nx^2 + y^2 = z^2\n$$',
+    ...Array.from({ length: 80 }, (_, index) => `Parágrafo ${index + 1}. ${'Trecho de uma revisão de álgebra. '.repeat(3)}`),
+    '[07:49] Última linha da síntese longa.',
+  ].join('\n\n');
+  await runCase({ recordings: [{ ...recording, summary_markdown: longSummary }] }, async ({ page }) => {
+    await page.evaluate(() => {
+      location.hash = '#/recording/export';
+      window.print = () => { window.printInvoked = true; };
+    });
+    const summary = page.getByRole('region', { name: 'Conteúdo do Resumo' });
+    await summary.getByRole('button', { name: 'PDF', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.printInvoked), true);
+    const [markdown] = await Promise.all([
+      page.waitForEvent('download'), summary.getByRole('button', { name: '.md', exact: true }).click(),
+    ]);
+    assert.match(markdown.suggestedFilename(), /\.md$/);
+    assert.equal(await fs.readFile(await markdown.path(), 'utf8'), longSummary);
+    await page.emulateMedia({ media: 'print' });
+    assert.equal(await page.locator('.liquid-topbar').isVisible(), false);
+    assert.equal(await page.getByRole('tablist').isVisible(), false);
+    assert.equal(await page.locator('main').evaluate(main => getComputedStyle(main).overflow), 'visible');
+    assert.equal(await summary.locator('.katex-display').isVisible(), true);
+    assert.equal(await summary.getByText('[07:49]', { exact: true }).isVisible(), true);
+    const printed = await page.pdf({ format: 'A4', path: path.join(artifacts, 'summary-printed.pdf') });
+    assert.ok(printed.toString('latin1').match(/\/Type \/Page\b/g)?.length > 2, 'long summary spans multiple A4 pages');
+    console.log('PASS: summary Markdown downloads and print preserves math and flows across multiple pages');
   });
 
   await runCase({ allowReload: true, mobile: true }, async ({ page, context, calls }) => {
@@ -79,6 +129,27 @@ const { runCase, detail, openRecordingStudio } = require('./fixture.cjs');
     assert.equal(JSON.parse(process.body).only_draft, true);
     await reopened.getByRole('heading', { name: 'Fila offline' }).waitFor({ state: 'hidden' });
     console.log('PASS: imported audio stays on the device offline and resumes automatically after reopening');
+  });
+
+  await runCase({ mobile: true, expireUpload: true }, async ({ page, context, calls }) => {
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: 'fila autenticada.wav', mimeType: 'audio/wav', buffer: Buffer.from('audio-preservado'),
+    });
+    await page.getByRole('button', { name: 'Adicionar à fila offline' }).click();
+    await page.getByRole('heading', { name: 'Fila offline' }).waitFor();
+    await context.setOffline(false);
+    const auth = page.getByRole('dialog', { name: 'Acesso protegido' });
+    await auth.locator('input').fill('test-renewed-token');
+    await auth.getByRole('button', { name: 'Entrar', exact: true }).click();
+    await auth.waitFor({ state: 'hidden' });
+    await page.getByRole('heading', { name: 'Fila offline' }).waitFor({ state: 'hidden' });
+    const uploads = calls.filter(call => call.path === '/api/recordings/upload');
+    assert.equal(uploads.length, 2);
+    assert.equal(uploads[0].query.offline_id, uploads[1].query.offline_id);
+    assert.equal(uploads[1].token, 'test-renewed-token');
+    console.log('PASS: offline upload resumes after sign-in with the same recording ID');
   });
 
   await runCase({ mobile: true }, async ({ page, context, calls }) => {

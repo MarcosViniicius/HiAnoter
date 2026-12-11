@@ -61,7 +61,7 @@ class ProjectStudyTests(unittest.IsolatedAsyncioTestCase):
                 recording = await session.get(Recording, rid)
                 with wave.open(recording.original_file_path, "rb") as audio:
                     self.assertEqual(audio.readframes(32000), b"\x01\x00" * 16000 + b"\x02\x00" * 16000)
-                recording.raw_transcript = "As células dividem seu material genético durante a mitose."
+                recording.raw_transcript = "As células dividem seu material genético durante a mitose.\r\n \r\nA --> B & x < y."
                 recording.summary_markdown = "## Divisão celular\n\nA mitose separa as cromátides."
                 recording.mindmap_json = '{"name":"Original","subbranches":[{"name":"Mitose"}]}'
                 recording.transcription_provider = "hianoter"
@@ -72,7 +72,17 @@ class ProjectStudyTests(unittest.IsolatedAsyncioTestCase):
                     SummaryVersion(recording_id=rid, provider="openrouter", model_name="user-model"),
                 ])
                 session.add(Recording(title="Sem vínculo"))
+                session.add(Recording(title="Relatório 100% conferido", status="QUEUED"))
                 await session.commit()
+            literal = await client.get("/api/recordings", params={"q": "%", "active_only": True})
+            self.assertEqual([recording["title"] for recording in literal.json()], ["Relatório 100% conferido"])
+            self.assertEqual((await client.get("/api/recordings", params={"q": "_"})).json(), [])
+            subtitles = await client.get(f"/api/recordings/{rid}/export/srt")
+            self.assertEqual(subtitles.status_code, 200)
+            self.assertIn("mitose.\nA --> B & x < y.", subtitles.text)
+            subtitles = await client.get(f"/api/recordings/{rid}/export/vtt")
+            self.assertEqual(subtitles.status_code, 200)
+            self.assertIn("mitose.\nA --&gt; B &amp; x &lt; y.", subtitles.text)
             filtered = await client.get("/api/recordings", params={
                 "group_id": group["id"], "project_id": project["id"], "start_date": created.date().isoformat(),
             })

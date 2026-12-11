@@ -5,6 +5,20 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ---
 
+## [1.3.3] — 2026-12-11
+
+- Uma restauração de backup que falha preserva os áudios, os anexos e as configurações existentes. O ZIP inclui o áudio original separado sempre que ele ainda estiver armazenado.
+- O backup inclui as páginas renderizadas e as imagens dos documentos. Ao excluir uma sessão, o app limpa esses arquivos junto com o anexo.
+- A Biblioteca aplica busca e filtros ao acervo inteiro e pagina os resultados.
+- A fila offline retoma o envio com a mesma sessão depois de renovar o acesso.
+- Ao trocar de servidor no Android, o app encerra a sessão do servidor anterior antes de fazer novas chamadas.
+- A barra de espaço fica com o diálogo aberto. O player recupera a fonte do áudio ao reabrir.
+- Corrigida a impressão em PDF dos resumos no Android e a paginação de resumos longos.
+- Exportações de sessão mantêm os textos quando o original de uma imagem está indisponível. O Android permite escolher onde salvar o arquivo.
+- Exportar um PDF com tarefas preserva a lista de tarefas e o acesso à aba Resumo.
+- Os dois atalhos de Markdown do resumo usam o mesmo download no navegador e no Android.
+- As legendas SRT e WebVTT preservam o texto após linhas em branco. O WebVTT mantém símbolos matemáticos e caracteres especiais como texto.
+
 ## [1.3.2] — 2026-12-05
 
 - Download de áudio em formatos selecionáveis, compactação automática opcional e remoção individual de modelos locais.

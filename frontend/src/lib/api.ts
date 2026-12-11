@@ -10,7 +10,7 @@ import type {
   SettingsTestResult,
   UploadResponse,
 } from "@/types";
-import { resolveApiBase } from "@/lib/native";
+import { getServerUrlOverride, LOCAL_SERVER_URL, resolveApiBase, setServerUrlOverride } from "@/lib/native";
 import type { ChartEntry, Flashcard, MindmapNode, Project, ProjectGroup, SessionContext } from "@/types";
 
 const TOKEN_KEY = "hinoter_token";
@@ -71,6 +71,13 @@ export function lockSession(): void {
   window.dispatchEvent(new CustomEvent("hinoter:unauthorized"));
 }
 
+export function switchApiServer(url: string): void {
+  const previous = getServerUrlOverride() || LOCAL_SERVER_URL;
+  setServerUrlOverride(url);
+  const current = getServerUrlOverride() || LOCAL_SERVER_URL;
+  if (current !== previous) setAuthToken("");
+}
+
 /** Acrescenta ?token= a URLs usadas por <audio>/<a>/EventSource (não aceitam header). */
 export function withToken(url: string): string {
   const token = getAuthToken();
@@ -95,8 +102,9 @@ export class ApiError extends Error {
 
 async function http<T>(url: string, init?: RequestInit, base = resolveApiBase()): Promise<T> {
   const resp = await fetch(`${base}${url}`, mergeAuthHeaders(init));
-  if (resp.status === 401) {
-    const interruptedUpload = init?.method === "POST" && init.body instanceof FormData && url.startsWith("/api/recordings/");
+  if (resp.status === 401 && base === resolveApiBase()) {
+    const interruptedUpload = init?.method === "POST" && init.body instanceof FormData && url.startsWith("/api/recordings/") &&
+      !new URLSearchParams(url.split("?")[1]).has("offline_id");
     window.dispatchEvent(new CustomEvent("hinoter:unauthorized", { detail: { interruptedUpload } }));
   }
   if (resp.status === 204) return undefined as T;
@@ -179,16 +187,16 @@ export const api = {
     }),
 
   recordings: (params?: { q?: string; limit?: number; offset?: number; project_id?: string; group_id?: string;
-    start_date?: string; end_date?: string; status_filter?: string; materials_only?: boolean }) => {
+    start_date?: string; end_date?: string; status_filter?: string; active_only?: boolean; materials_only?: boolean }, signal?: AbortSignal) => {
     const query = new URLSearchParams();
     if (params?.q) query.set("q", params.q);
     if (params?.limit != null) query.set("limit", String(params.limit));
     if (params?.offset != null) query.set("offset", String(params.offset));
-    for (const key of ["project_id", "group_id", "start_date", "end_date", "status_filter", "materials_only"] as const) {
+    for (const key of ["project_id", "group_id", "start_date", "end_date", "status_filter", "active_only", "materials_only"] as const) {
       if (params?.[key]) query.set(key, String(params[key]));
     }
     const qs = query.toString() ? `?${query.toString()}` : "";
-    return http<Recording[]>(`/api/recordings${qs}`);
+    return http<Recording[]>(`/api/recordings${qs}`, { signal });
   },
   recording: (id: string, signal?: AbortSignal) => http<Recording>(`/api/recordings/${id}`, { signal }),
   audioUrl: (id: string) => withToken(`${resolveApiBase()}/api/recordings/${id}/audio`),
@@ -244,7 +252,8 @@ export const api = {
     }
     return new Promise<UploadResponse>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${resolveApiBase()}${endpoint}`);
+      const base = resolveApiBase();
+      xhr.open("POST", `${base}${endpoint}`);
       const token = getAuthToken();
       if (token) xhr.setRequestHeader("X-Auth-Token", token);
       xhr.responseType = "json";
@@ -255,7 +264,7 @@ export const api = {
         }
       };
       xhr.onload = () => {
-        if (xhr.status === 401) {
+        if (xhr.status === 401 && base === resolveApiBase()) {
           window.dispatchEvent(new CustomEvent("hinoter:unauthorized", { detail: { interruptedUpload: true } }));
         }
         if (xhr.status >= 200 && xhr.status < 300) {

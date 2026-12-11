@@ -395,6 +395,10 @@ body:has([aria-modal="true"]:not(#mobile-library)) [data-ad-placement] {
 
 /* ------------------------------------------------ Print / PDF Styles */
 @media print {
+  @page {
+    margin: 12mm 14mm;
+  }
+
   body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -430,6 +434,43 @@ body:has([aria-modal="true"]:not(#mobile-library)) [data-ad-placement] {
 
   .katex {
     color: #000000 !important;
+  }
+
+  html:has(.summary-printable),
+  body:has(.summary-printable),
+  #root:has(.summary-printable),
+  #root :has(.summary-printable) {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    width: auto !important;
+    max-width: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  #root:has(.summary-printable) :not(.summary-printable, .summary-printable *, :has(.summary-printable)) {
+    display: none !important;
+  }
+
+  .summary-printable {
+    color-scheme: light;
+    --text-ink: 29 26 21;
+    --text-ink-soft: 65 60 52;
+    --text-ink-faint: 90 84 74;
+    --accent-ink: 10 91 81;
+    --bg-surface: 255 255 255;
+    --bg-surface2: 252 250 246;
+    --bg-subtle: 237 233 224;
+    --border-line: 220 215 205;
+  }
+
+  .summary-printable pre {
+    overflow: visible !important;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }
 

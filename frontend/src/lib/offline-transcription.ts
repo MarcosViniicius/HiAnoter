@@ -1,4 +1,4 @@
-import { api, ApiError } from "./api";
+import { api, ApiError, getAuthToken } from "./api";
 import { isEmbeddedServer, probeHianoterServer, resolveApiBase } from "./native";
 import { tr } from "./ui-language";
 import { getAdMobStatus } from "./admob";
@@ -112,7 +112,9 @@ export async function changeOfflineCapture(id: string, remove: boolean) {
 
 export function watchOfflineQueue(onSent: (id: string) => void) {
   let running = false;
+  let pending = false;
   let disposed = false;
+  let rejectedAuth: { server: string; token: string } | undefined;
 
   const drain = async () => {
     if (disposed || running) return;
@@ -122,6 +124,8 @@ export function watchOfflineQueue(onSent: (id: string) => void) {
       for (const item of captures) {
         if (disposed || item.server !== resolveApiBase()) break;
         if (item.error || (item.waitForNetwork && !navigator.onLine)) continue;
+        let token = getAuthToken();
+        if (rejectedAuth?.server === item.server && rejectedAuth.token === token) break;
         sending = item.id;
         notify();
         try {
@@ -138,6 +142,7 @@ export function watchOfflineQueue(onSent: (id: string) => void) {
           filename: note.filename, doc_type: note.docType, content_text: note.contentText,
         }));
         try {
+          token = getAuthToken();
           const uploaded = await api.uploadOfflineCapture(item.server, item.id, item.audio, item.files, notes, {
             ...settings, title: item.title,
           }, item.continuationFiles);
@@ -147,6 +152,7 @@ export function watchOfflineQueue(onSent: (id: string) => void) {
             const sponsored = settings.transcription_provider === "hianoter" || settings.llm_provider === "hianoter";
             if (!sponsored || !ads.supported || ads.working) {
               try {
+                token = getAuthToken();
                 await api.processOfflineCapture(item.server, item.id, settings);
               } catch (error) {
                 if (!sponsored || !(error instanceof ApiError) || error.status !== 400 || !/anúncios/i.test(error.message)) throw error;
@@ -154,6 +160,10 @@ export function watchOfflineQueue(onSent: (id: string) => void) {
             }
           }
         } catch (error) {
+          if (error instanceof ApiError && error.status === 401) {
+            rejectedAuth = { server: item.server, token };
+            break;
+          }
           if (!(error instanceof ApiError) || error.status >= 500 || [408, 429].includes(error.status)) break;
           await transaction("readwrite", (store) => store.put({ ...item, error: error.message }));
           continue;
@@ -168,11 +178,20 @@ export function watchOfflineQueue(onSent: (id: string) => void) {
   };
 
   const wake = () => {
-    if (running || disposed) return;
+    if (disposed) return;
+    if (running) {
+      pending = true;
+      return;
+    }
     const task = navigator.locks
       ? navigator.locks.request("hianoter-offline-queue", { ifAvailable: true }, (lock) => lock ? drain() : undefined)
       : drain();
-    void task.catch(() => undefined);
+    void task.catch(() => undefined).finally(() => {
+      if (pending) {
+        pending = false;
+        wake();
+      }
+    });
   };
   const events = ["online", "focus", "hinoter:server-changed", "hinoter:auth-changed", "hianoter:offline-queue-changed"];
   events.forEach((event) => window.addEventListener(event, wake));

@@ -116,7 +116,7 @@ function AppContent() {
   useEffect(() => watchOfflineQueue((id) => {
     void queryClient.invalidateQueries({ queryKey: ["recordings"] });
     void queryClient.invalidateQueries({ queryKey: ["recording", id] });
-    void queryClient.invalidateQueries({ queryKey: ["recordings_search"] });
+    void queryClient.invalidateQueries({ queryKey: ["recordings_scoped"] });
   }), [queryClient]);
   useUiLanguage();
   const [hash, setHash] = useState(() => window.location.hash);

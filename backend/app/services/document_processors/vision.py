@@ -19,6 +19,15 @@ VISION_PROVIDERS = frozenset({"openrouter", "openai", "gemini", "custom"})
 VISION_MODEL_REQUIRED = "O modelo selecionado não aceitou as imagens e os anexos não têm texto extraído. Escolha um modelo de geração com entrada de imagem."
 
 
+def document_asset_root(document: RecordingDocument, documents_path: Path) -> Path:
+    root = documents_path.resolve()
+    if document.manifest_path:
+        directory = Path(document.manifest_path).resolve().parent
+        if directory.name == document.id and directory.is_relative_to(root):
+            return directory
+    return root / document.id
+
+
 def snapshot_document(document: RecordingDocument) -> dict:
     """Keep text and references to local image files in a generation job."""
     structure = document.structure_json or {}
@@ -27,7 +36,7 @@ def snapshot_document(document: RecordingDocument) -> dict:
     if is_image and document.file_path:
         assets.append((document.filename, Path(document.file_path)))
     elif document.doc_type == "pdf":
-        directory = get_settings().documents_path / document.id
+        directory = document_asset_root(document, get_settings().documents_path)
         for page in structure.get("pages") or []:
             image = page.get("page_image_rel_path")
             if image and (page.get("is_scanned") or page.get("has_text") is False):

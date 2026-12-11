@@ -99,7 +99,17 @@ async function runCase(options, test) {
     if (url.pathname === '/api/recordings') {
       const offset = Number(url.searchParams.get('offset')) || 0;
       const limit = Number(url.searchParams.get('limit')) || 200;
-      return json(res, records.slice(offset, offset + limit).map(({ documents, raw_transcript, transcript_segments, ...metadata }) => metadata));
+      const status = url.searchParams.get('status_filter');
+      const active = url.searchParams.get('active_only') === 'true';
+      const materials = url.searchParams.get('materials_only') === 'true';
+      const q = url.searchParams.get('q')?.toLowerCase();
+      const filtered = records.filter(record => (!status || record.status === status) &&
+        (!active || ['QUEUED', 'TRANSCRIBING', 'SUMMARIZING'].includes(record.status)) &&
+        (!materials || record.execution_mode === 'MATERIALS') &&
+        (!q || [record.title, record.raw_transcript, record.summary_markdown, record.original_filename]
+          .some(value => value?.toLowerCase().includes(q))));
+      return json(res, filtered.slice(offset, offset + limit)
+        .map(({ documents, raw_transcript, transcript_segments, ...metadata }) => metadata));
     }
     const match = url.pathname.match(/^\/api\/recordings\/([^/]+)(?:\/(.*))?$/);
     if (match) {

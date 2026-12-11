@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -143,8 +144,13 @@ async def test_full_backup_export_and_restore():
         original_file.write_bytes(b"MOCK_ORIGINAL_AUDIO_FOR_BACKUP_TEST")
 
         doc_id = "test-doc-backup-456"
-        doc_file = s.documents_path / f"{doc_id}_aula.pdf"
+        doc_dir = s.documents_path / doc_id
+        (doc_dir / "pages").mkdir(parents=True, exist_ok=True)
+        doc_file = doc_dir / "original_aula.pdf"
         doc_file.write_bytes(b"MOCK_PDF_DATA_FOR_BACKUP_TEST")
+        (doc_dir / "pages" / "001.png").write_bytes(b"MOCK_PREVIEW_DATA")
+        doc_manifest = doc_dir / "document.json"
+        doc_manifest.write_text('{"pages":[]}', encoding="utf-8")
 
         db.add(ProjectGroup(id="study-group", name="Faculdade"))
         await db.flush()
@@ -190,10 +196,19 @@ async def test_full_backup_export_and_restore():
             doc_type="pdf",
             filename="algebra.pdf",
             file_path=str(doc_file),
+            manifest_path=str(doc_manifest),
             content_text="Notas de aula de Álgebra Linear.",
         )
         db.add(doc)
 
+        retained_audio = s.audio_path / "ordinary.wav"
+        retained_original = s.uploads_path / "ordinary.m4a"
+        retained_audio.write_bytes(b"stored version")
+        retained_original.write_bytes(b"retained original")
+        db.add(Recording(
+            id="ordinary", title="Original mantido", status="COMPLETED",
+            file_path=str(retained_audio), original_file_path=str(retained_original),
+        ))
         await db.commit()
 
     # 2. Gera o ZIP de backup completo
@@ -201,6 +216,8 @@ async def test_full_backup_export_and_restore():
         zip_path, filename = await create_full_backup_zip(db)
         assert zip_path.is_file()
         assert filename.endswith(".zip")
+        with zipfile.ZipFile(zip_path) as archive:
+            assert archive.read("files/original-audio/ordinary.m4a") == b"retained original"
 
     # 3. Valida o ZIP gerado
     async with async_session() as db:
@@ -210,6 +227,34 @@ async def test_full_backup_export_and_restore():
         assert val_report["version"] == FULL_BACKUP_FORMAT_VERSION
         assert val_report["totalRecordings"] >= 1
         assert val_report["existingConflictsCount"] >= 1
+
+    failed_backup = TEST_DIR / "failed_restore.zip"
+    before_files = set(s.data_path.rglob("*"))
+    assert s.theme == "dark"
+    with zipfile.ZipFile(zip_path) as source, zipfile.ZipFile(failed_backup, "w") as destination:
+        for name in source.namelist():
+            payload = source.read(name)
+            if name.startswith(("files/audio/", "files/original-audio/", "files/documents/")):
+                payload = b"contents that must not replace the existing files"
+            elif name == "data/settings.json":
+                settings = json.loads(payload)
+                settings["settings"]["appearance"]["theme"] = "light"
+                payload = json.dumps(settings)
+            elif name == "data/library.json":
+                library = json.loads(payload)
+                del library["projects"][0]["glossary"]
+                payload = json.dumps(library)
+            destination.writestr(name, payload)
+
+    async with async_session() as db:
+        with unittest.TestCase().assertRaisesRegex(ValueError, "Falha ao restaurar"):
+            await restore_full_backup_zip(failed_backup, db, restore_settings=True)
+
+    assert audio_file.read_bytes() == b"MOCK_AUDIO_DATA_FOR_BACKUP_TEST"
+    assert original_file.read_bytes() == b"MOCK_ORIGINAL_AUDIO_FOR_BACKUP_TEST"
+    assert doc_file.read_bytes() == b"MOCK_PDF_DATA_FOR_BACKUP_TEST"
+    assert get_settings().theme == "dark"
+    assert set(s.data_path.rglob("*")) - before_files == {failed_backup}
 
     # 4. Restaura em modo limpo ("clean") para testar reconstrução total
     async with async_session() as db:
@@ -242,11 +287,17 @@ async def test_full_backup_export_and_restore():
         restored_doc = await db.get(RecordingDocument, doc_id)
         assert restored_doc is not None
         assert restored_doc.filename == "algebra.pdf"
+        restored_dir = Path(restored_doc.manifest_path).parent
+        assert restored_dir != doc_dir
+        assert (restored_dir / "pages" / "001.png").read_bytes() == b"MOCK_PREVIEW_DATA"
 
         # Verifica se o arquivo de áudio existe no disco
         assert Path(restored_rec.file_path).is_file()
         assert Path(restored_rec.original_file_path).read_bytes() == b"MOCK_ORIGINAL_AUDIO_FOR_BACKUP_TEST"
         assert restored_rec.audio_preprocessing and restored_rec.original_audio_protected
+        ordinary = await db.get(Recording, "ordinary")
+        assert ordinary is not None and not ordinary.original_audio_protected
+        assert Path(ordinary.original_file_path).read_bytes() == b"retained original"
 
 
 def test_api_endpoints():
@@ -275,6 +326,15 @@ def test_api_endpoints():
         res_zip_val = client.post("/api/backup/full/validate", files=files)
         assert res_zip_val.status_code == 200
         assert res_zip_val.json()["valid"] is True
+
+        endpoint = "/api/recordings/test-rec-backup-123"
+        res_preview = client.get(f"{endpoint}/documents/test-doc-backup-456/assets/pages/001.png")
+        assert res_preview.status_code == 200
+        assert res_preview.content == b"MOCK_PREVIEW_DATA"
+        restored_paths = list(get_settings().documents_path.glob("restored-*/test-doc-backup-456/pages/001.png"))
+        assert len(restored_paths) == 1
+        assert client.delete(endpoint).status_code == 200
+        assert not restored_paths[0].exists()
 
 
 if __name__ == "__main__":
